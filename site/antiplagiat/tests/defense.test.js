@@ -23,11 +23,32 @@ const types = {'.js':'text/javascript','.mjs':'text/javascript','.html':'text/ht
   let browser;
   try {
     browser=await chromium.launch(process.env.CHROME?{executablePath:process.env.CHROME}:{});
-    const context=await browser.newContext({viewport:{width:390,height:844},acceptDownloads:true});
+    const context=await browser.newContext({viewport:{width:390,height:844},acceptDownloads:true,reducedMotion:'reduce'});
     await context.route('**/*',route=>new URL(route.request().url()).origin===local?route.continue():route.abort());
     const page=await context.newPage(), errors=[];
     page.on('pageerror',e=>errors.push(e.message));
     await page.goto(local+'/antiplagiat/#zashita');
+    await page.locator('#modes [data-mode="zashita"]').click();
+    assert.ok(await page.locator('#zHeading').isVisible());
+    await page.waitForFunction(()=>{
+      const top=document.querySelector('#zHeading').getBoundingClientRect().top;
+      return top>=document.querySelector('#modes').getBoundingClientRect().bottom && top<innerHeight;
+    },null,{timeout:5000});
+
+    assert.equal(await page.locator('#stoZTop').isDisabled(),true);
+    assert.ok(await page.locator('#zTheme').evaluate(el=>el.getBoundingClientRect().bottom <
+      document.querySelector('#zDrop').getBoundingClientRect().top),'Themes go before the file input');
+    let dialogs=0;page.on('filechooser',()=>dialogs++);
+    await page.locator('#zExample summary').click();
+    await page.locator('.z-demo-slide [class*=z-text]').first().waitFor();
+    assert.match(await page.locator('[data-demo-position]').innerText(),/Пример 1 из 3/);
+    await page.locator('[data-demo-next]').click();
+    assert.match(await page.locator('[data-demo-position]').innerText(),/Пример 2 из 3/);
+    await page.locator('#zTheme input[value="forest"]').check();
+    assert.equal(await page.locator('.z-demo-slide').getAttribute('data-theme'),'forest');
+    assert.equal(await page.locator('#payModal.on').count(),0);
+    assert.equal(dialogs,0);
+    await page.locator('#zExample summary').click();
     const sample=await page.evaluate(async()=>{
       const W='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
       const PR='http://schemas.openxmlformats.org/officeDocument/2006/relationships';
@@ -121,10 +142,17 @@ const types = {'.js':'text/javascript','.mjs':'text/javascript','.html':'text/ht
     await page.locator('#stoZTop').click();
     await page.locator('#payModal.on').waitFor();
     assert.equal(await page.locator('.z-studio').count(),0,'Keep the existing unlock before generation');
+    assert.match(await page.locator('#zBuildGate').innerText(),/нужен код с «Защитой»/);
     // Keep requests isolated: change only the test context back to the free test mode.
     await page.evaluate(()=>{ PAY.on=false; document.querySelector('#payModal').classList.remove('on'); });
     await page.locator('#stoZTop').click();
     await page.locator('.z-studio').waitFor();
+    assert.equal(await page.locator('.z-preview').evaluate(el=>document.activeElement===el),true);
+    assert.ok(await page.locator('.z-preview').isVisible());
+    await page.waitForFunction(()=>{
+      const view=document.querySelector('.z-preview')?.getBoundingClientRect();
+      return view && view.top>=document.querySelector('#modes').getBoundingClientRect().bottom && view.bottom<=innerHeight;
+    },null,{timeout:5000});
     assert.match(await page.locator('.z-position').innerText(),/Слайд 1 из/);
     await page.locator('[data-z-next]').click();
     assert.match(await page.locator('.z-position').innerText(),/Слайд 2 из/);

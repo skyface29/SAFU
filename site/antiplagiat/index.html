@@ -907,7 +907,7 @@ body.dragging .flood{opacity:1}body.dragging .flood b{transform:none}
 @keyframes sonar{from{transform:scale(.4);opacity:.9}to{transform:scale(9);opacity:0}}
 @media (prefers-reduced-motion:reduce){.cracks path{transition:none}.fly,.ring,.spray,.sonar{display:none}.berg.bob{animation:none}}
 </style>
-<link rel="stylesheet" href="zashita.css?v=2">
+<link rel="stylesheet" href="zashita.css?v=3">
 </head>
 <body>
 <div class="grain" aria-hidden="true"></div>
@@ -1076,26 +1076,37 @@ body.dragging .flood{opacity:1}body.dragging .flood b{transform:none}
   </div>
 </section>
 
-<section class="sec" id="zashita">
-  <div class="panel sto-one">
-    <div class="sto-drop" id="zDrop" tabindex="0" role="button" aria-label="Выбрать DOCX или PDF">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/></svg>
-      <div><b id="zName">Выбрать DOCX или PDF</b><small id="zHint">или перетащи её сюда</small></div>
-      <span class="sto-swap">Другой файл</span>
+<section class="sec" id="zashita" aria-labelledby="zHeading">
+  <div class="panel sto-one z-workspace">
+    <header class="z-start">
+      <h2 id="zHeading">Презентация к защите</h2>
+      <p>Выбери тему, посмотри пример и собери слайды и доклад по своей работе.</p>
+    </header>
+    <fieldset class="z-theme-field"><legend>Тема презентации</legend>
+      <div id="zTheme" class="z-theme-grid"></div>
+    </fieldset>
+    <details id="zExample" class="z-example">
+      <summary>Посмотреть пример без файла</summary>
+      <div class="z-demo-slide z-slide" tabindex="0" role="group" aria-label="Пример слайда"></div>
+      <div class="z-control">
+        <button type="button" class="btn" data-demo-prev aria-label="Предыдущий слайд примера">←</button>
+        <span data-demo-position role="status"></span>
+        <button type="button" class="btn" data-demo-next aria-label="Следующий слайд примера">→</button>
+      </div>
+    </details>
+    <div class="z-file">
+      <button class="btn z-file-action" id="zDrop" type="button" aria-describedby="zHint"><b id="zName">Добавить свою работу</b></button>
+      <p class="muted" id="zHint">DOCX или PDF. Можно перетащить файл сюда.</p>
+      <div class="muted hide" id="zImport" role="status" aria-live="polite"></div>
+      <div class="err" id="zImportErr" role="alert"></div>
+      <button class="btn hide" id="zCancelPdf" type="button">Отменить импорт PDF</button>
+      <button class="btn hide" id="zSourcePdf" type="button">Скачать исходный PDF для сверки</button>
     </div>
-    <div class="muted hide" id="zImport" role="status" aria-live="polite"></div>
-    <div class="err" id="zImportErr" role="alert"></div>
-    <button class="btn hide" id="zCancelPdf" type="button">Отменить импорт PDF</button>
-    <button class="btn hide" id="zSourcePdf" type="button">Скачать исходный PDF для сверки</button>
-    <p class="zget">Слайды, доклад по слайдам и вопросы для репетиции. Всё из твоей работы, без отправки файла на сервер.</p>
     <div class="z-setup">
       <label class="z-field">Время на выступление<select id="zMinutes"><option value="3">3 минуты</option><option value="5">5 минут</option><option value="7" selected>7 минут</option><option value="10">10 минут</option></select></label>
     </div>
-    <fieldset class="z-theme-field"><legend>Тема презентации</legend>
-      <p>Выбери оформление. Его можно поменять и после сборки.</p>
-      <div id="zTheme" class="z-theme-grid"></div>
-    </fieldset>
     <button class="primary block" id="stoZTop" disabled type="button">Собрать защиту<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+    <p class="muted hide z-access" id="zBuildGate" role="status"></p>
     <div id="stoZOut"></div>
   </div>
 </section>
@@ -1788,7 +1799,7 @@ async function stoPick(source){
   }
   if(selection !== stoSelection) return false;
   tellProgress();
-  $('stoRes').innerHTML = ''; $('stoZOut').innerHTML = ''; if(defenseTheme) defenseTheme.onChoice = null;
+  $('stoRes').innerHTML = ''; $('stoZOut').innerHTML = ''; $('zBuildGate').classList.add('hide'); if(defenseTheme) defenseTheme.onChoice = null;
   if(STO.url){ URL.revokeObjectURL(STO.url); STO.url = null; }
   STO.source = source; STO.file = file; STO.last = null; $('stoName').textContent = file.name; $('stoHint').textContent = 'проверь вид работы и титульник ниже';
   $('stoDrop').classList.add('has'); $('stoGo').disabled = false;
@@ -2286,7 +2297,10 @@ function dockTake(file, from){
 /** Шаг выбран: если брошен файл — сразу отдаём его этому шагу и запускаем. */
 async function goStep(m){
   const f = DOCK.file;
-  setMode(m, !!f, true);
+  if(m==='zashita'){
+    setMode(m,false,false);
+    $('zashita').scrollIntoView({block:'start',behavior:calm?'auto':'smooth'});
+  }else setMode(m,!!f,true);
   if(!f) return;
   DOCK.file = null; $('modes').classList.remove('has-file');
   $('dockHint').textContent = 'Передал «' + (m === 'check' ? 'Проверке' : m === 'sto' ? 'Оформлению' : 'Защите') + '». Можно бросить следующий файл';
@@ -2333,16 +2347,15 @@ setMode(MODES.includes(location.hash) ? location.hash.slice(1) : (() => { try{ r
 /* шаг 3 «Защита»: тот же файл, что и в оформлении (STO.file) — выбранный там виден здесь, и наоборот */
 window.zSync = zSync;
 function zSync(){
-  $('zName').textContent=STO.source?.name || 'Выбрать DOCX или PDF';
-  $('zHint').textContent=STO.source && StoInput.isPdf(STO.source) ? StoInput.note(STO.file) :
-    STO.file ? (STO.last ? 'берётся оформленная версия' : 'файл из шага 2. Можно взять другой.') : 'или перетащи её сюда';
-  $('zDrop').classList.toggle('has',!!STO.file);
+  $('zName').textContent=STO.source ? 'Заменить файл' : 'Добавить свою работу';
+  const note=STO.source && StoInput.isPdf(STO.source) ? StoInput.note(STO.file) : '';
+  $('zHint').textContent=STO.source ? [STO.source.name,STO.last?'Используется оформленная версия.':'',note].filter(Boolean).join(' · ') :
+    'DOCX или PDF. Можно перетащить файл сюда.';
 }
 for(const id of ['zSourcePdf','stoSourcePdf']) $(id).onclick=()=>{
   if(STO.source && StoInput.isPdf(STO.source)) saveBlob(STO.source,STO.source.name);
 };
 $('zDrop').onclick = () => $('stoFile').click();
-$('zDrop').onkeydown = e => { if(e.key === 'Enter' || e.key === ' '){ e.preventDefault(); $('stoFile').click(); } };
 ['dragenter','dragover'].forEach(ev => $('zDrop').addEventListener(ev, e => { e.preventDefault(); $('zDrop').classList.add('over'); }));
 ['dragleave','drop'].forEach(ev => $('zDrop').addEventListener(ev, e => { e.preventDefault(); $('zDrop').classList.remove('over'); }));
 $('zDrop').addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if(f) stoPick(f); });
@@ -2378,24 +2391,40 @@ function saveBlob(blob, name){ const a = document.createElement('a'); a.href = U
    Работает и от оформленного файла (STO.last), и от только что загруженного (STO.file). */
 let zBuilding = false;
 const defenseTheme = window.ZashitaUI?.themePicker($('zTheme'));
+if(defenseTheme) ZashitaUI.examplePreview($('zExample'),defenseTheme,$('zTheme'));
 async function stoZashita(){
   const file=STO.file, src=STO.last?.blob || file;
   const out=$('stoZOut');
   if (zBuilding || stoLoading || !src || !file || !window.ZashitaUI) return;
   const buttons=[$('stoZTop'),$('stoZBtn')].filter(Boolean);
+  if(document.body.dataset.mode!=='zashita') setMode('zashita',false,false);
   const minutes=Number($('zMinutes').value);
+  const gate=$('zBuildGate');
+  gate.classList.add('hide');
   zBuilding=true;
   buttons.forEach(b=>b.disabled=true);
   try {
-    if (!(await payUnlock('defense',file)) || file!==STO.file || stoLoading) return;
+    const unlocked=await payUnlock('defense',file);
+    if(file!==STO.file || stoLoading) return;
+    if(!unlocked){
+      gate.textContent='Для слайдов по своей работе нужен код с «Защитой». После ввода кода нажми «Собрать защиту» ещё раз. Пример можно смотреть без кода.';
+      gate.classList.remove('hide');
+      return;
+    }
     await STO.titleP;
     if(file!==STO.file || stoLoading) return;
+    const bringIntoView=()=>{ if(document.body.dataset.mode==='zashita') out.scrollIntoView({block:'start',behavior:calm?'auto':'smooth'}); };
     out.innerHTML='<div class="muted" role="status">Собираю слайды, реплики и вопросы…</div>';
+    bringIntoView();
     const r=await Zashita.build(await src.arrayBuffer(),{minutes,theme:defenseTheme.value,title:titleData(),previewOnly:true});
     if (file!==STO.file) return;
     if(STO.source && StoInput.isPdf(STO.source)) r.warnings.unshift(StoInput.note(file));
     const filename=(STO.source || file).name.replace(/\.(?:docx|pdf)$/i,'');
     ZashitaUI.studio(out,r,{filename, save:saveBlob, picker:defenseTheme});
+    if(document.body.dataset.mode==='zashita'){
+      out.querySelector('.z-preview')?.focus({preventScroll:true});
+      requestAnimationFrame(bringIntoView);
+    }
   } catch(e) {
     if (file===STO.file) out.innerHTML='<div class="err" role="alert">Не получилось собрать защиту: '+esc(e.message || e)+'</div>';
   } finally {

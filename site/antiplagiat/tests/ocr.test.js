@@ -170,6 +170,7 @@ function pdf(pages) {
     await defense.evaluate(()=>{PAY.on=false;document.querySelector('#payModal').classList.remove('on');});
     await defense.locator('#stoZTop').click();
     await defense.locator('.z-studio').waitFor();
+    await defense.locator('.z-studio summary').filter({hasText:'Что сверить'}).click();
     assert.match(await defense.locator('.z-studio-warnings').innerText(),/рисунков 1, таблиц 1/);
     const before=await defense.locator('#zName').innerText();
     // Hold the byte read so the cancel control is observable even with a warm OCR worker.
