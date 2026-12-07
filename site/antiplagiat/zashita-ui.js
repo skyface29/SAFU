@@ -58,17 +58,44 @@ function themePicker(host) {
     inputs.get(selected).checked=true;
     try { localStorage.setItem(storageKey,selected); } catch {}
     picker.onChoice?.();
+    host.dispatchEvent(new CustomEvent('zthemechange'));
   }
   host.addEventListener('change',e=>{ if(inputs.get(e.target.value)===e.target) select(e.target.value); });
   const picker={get value(){return selected;},select,onChoice:null};
   return picker;
 }
 
+function examplePreview(box,picker,host) {
+  const slides=[
+    {kind:'title',title:'Как сэкономить время сборки проекта',body:['Учебный пример','Сравнение двух запусков','2026']},
+    {kind:'process',title:'Порядок эксперимента',body:['Подготовить один набор файлов','Запустить сборку без кэша','Повторить запуск с кэшем']},
+    {kind:'result',title:'Что получилось',body:['Повторный запуск занял 12 секунд','Без кэша сборка заняла 34 секунды','Это пример оформления, не данные вашей работы.']}
+  ];
+  const slide=box.querySelector('.z-demo-slide'), counter=box.querySelector('[data-demo-position]');
+  const prev=box.querySelector('[data-demo-prev]'), next=box.querySelector('[data-demo-next]');
+  let i=0;
+  function paint(){
+    if(!box.open) return;
+    const s=slides[i];
+    slideView(slide,s,i,slides.length,picker.value);
+    slide.setAttribute('aria-label','Пример: '+s.title);
+    counter.textContent='Пример '+(i+1)+' из '+slides.length;
+    prev.disabled=i===0; next.disabled=i===slides.length-1;
+  }
+  function move(step){i=Math.max(0,Math.min(slides.length-1,i+step));paint();}
+  prev.onclick=()=>move(-1);next.onclick=()=>move(1);
+  slide.onkeydown=e=>{
+    if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();move(e.key==='ArrowLeft'?-1:1);}
+  };
+  host.addEventListener('zthemechange',paint);
+  box.addEventListener('toggle',paint);
+  paint();
+}
+
 function studio(out, r, { filename, save, picker }) {
-  const warnings=r.warnings.length?'<ul class="z-studio-warnings">'+r.warnings.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>':'';
+  const warnings=r.warnings.length?'<details class="z-questions"><summary>Что сверить · '+r.warnings.length+'</summary><ul class="z-studio-warnings">'+r.warnings.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul></details>':'';
   out.innerHTML = `<div class="z-studio">
-    <div class="z-studio-head"><div><small>ПАКЕТ К ЗАЩИТЕ</small><h3>Готово к репетиции</h3></div><div class="z-studio-stats"><span>${r.slides.length} слайдов</span><span>≈ ${clock(r.speech.estimate)} речи</span></div></div>
-    ${warnings}
+    <div class="z-studio-head"><div><small>ПАКЕТ К ЗАЩИТЕ</small><h3>Презентация готова</h3></div><div class="z-studio-stats"><span>${r.slides.length} слайдов</span><span>≈ ${clock(r.speech.estimate)} речи</span></div></div>
     <label class="z-field z-live-theme">Тема презентации<select data-z-theme></select></label>
     <div class="z-rehearse">
       <div class="z-preview z-slide" tabindex="0" role="group" aria-label="Предпросмотр слайдов; стрелки листают"></div>
@@ -84,6 +111,7 @@ function studio(out, r, { filename, save, picker }) {
       <button type="button" class="btn" data-z-doc>Доклад и вопросы <small>DOCX</small></button>
     </div>
     <p class="z-export-error" role="status" hidden></p>
+    ${warnings}
     <details class="z-questions"><summary>Вопросы для репетиции · ${r.questions.length}</summary>
       <div class="z-questions-list">${r.questions.map(q=>'<details><summary>'+esc(q.q)+'</summary><p>'+esc(q.a)+'</p><small>'+esc(q.source)+'</small></details>').join('')}</div>
     </details>
@@ -154,5 +182,5 @@ function makeDoc(r) {
   return global.StoTools.docxFromBody(body);
 }
 
-global.ZashitaUI={studio,makeDoc,themePicker};
+global.ZashitaUI={studio,makeDoc,themePicker,examplePreview};
 })(window);
