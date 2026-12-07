@@ -193,6 +193,10 @@ function pdf(pages) {
     await page.locator('#stoFile').setInputFiles(upload);
     await page.waitForFunction(() => /OCR: 1 стр/.test(document.querySelector('#stoHint').textContent), null, { timeout:120000 });
     await page.locator('#stoGo').waitFor();
+    if(await page.locator('#kConfirm').isVisible()){
+      assert.equal(await page.locator('#stoGo').isDisabled(), true);
+      await page.locator('#kConfirm').click();
+    }
     assert.equal(await page.locator('#stoGo').isEnabled(), true);
     console.log('✓ СТО accepts the scan via its upload control and displays OCR status');
 

@@ -971,7 +971,8 @@ body.dragging .flood{opacity:1}body.dragging .flood b{transform:none}
         <button class="link" id="kChange" type="button">Изменить</button>
       </div>
       <div class="kpick hide" id="kPick"><div class="kchips few" id="kChips" role="radiogroup" aria-label="Вид работы"></div><button class="link kmore" id="kMore" type="button">Все виды работ ›</button></div>
-      <small class="knote" id="kNote"></small>
+      <small class="knote" id="kNote" aria-live="polite"></small>
+      <button class="btn hide" id="kConfirm" type="button">Подтвердить вид работы</button>
     </div>
     <details class="sto-card sto-title" id="stoTitle"><summary><span class="sto-ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="5" y="3" width="14" height="18" rx="2"/><path d="M9 8h6M9 12h6M9 16h3"/></svg></span>
         <div class="kf-txt"><span class="kf-l">Титульный лист</span><div id="tSum"></div><small id="stoTitleNote"></small></div><span class="link">Редактировать</span></summary>
@@ -1710,7 +1711,7 @@ function renderGost(){
 document.addEventListener('click', e => { const h = e.target.closest('[data-gost]'); if(h) h.parentElement.classList.toggle('closed'); });
 
 /* ---------- оформление по СТО САФУ ---------- */
-const STO = { file: null, url: null, kind: null };
+const STO = { file: null, url: null, kind: null, kindReady: false, kindConfirmed: false };
 function stoStep(n){ document.querySelectorAll('#stoSteps li').forEach((li, i) => { li.classList.toggle('done', i < n - 1); li.classList.toggle('on', i === n - 1); }); }
 /* ---------- вид работы ---------- */
 function kindChips(){
@@ -1725,39 +1726,68 @@ function kindChips(){
    Учитываем, только если внутри файла нет ни титула, ни шапки — их слово главнее */
 function byFileName(g, name){
   if(!g || g.by === 'title' || g.by === 'header' || g.by === 'cover') return g;
-  const n = String(name || '').replace(/\.docx$/i, '').replace(/[_\-.]+/g, ' ');
-  const R = [[/(^|[^а-яёa-z])(лр|лаб|лабораторн\S*)\s*№?\s*(\d{1,3})?/i, 'laba'], [/(^|[^а-яёa-z])(пр|практическ\S*|практ)\s*№?\s*(\d{1,3})?(?![а-яё])/i, 'prakt'],
-    [/курсов\S*\s*проект/i, 'kproekt'], [/курсов/i, 'kursovaya'], [/реферат/i, 'referat'], [/(^|[^а-яёa-z])(кр|контрольн\S*)\s*№?\s*(\d{1,3})?(?![а-яё])/i, 'kontrol'],
-    [/эссе/i, 'esse'], [/доклад/i, 'doklad'], [/ргр/i, 'rgr'], [/вкр|диплом/i, 'vkr'], [/отч[её]т.{0,20}практик/i, 'praktika']];
-  for(const [re, k] of R){ const m = re.exec(n); if(!m || !WorkKinds.KINDS[k]) continue;
-    if(g.by === 'structure' && g.conf >= .8 && g.kind !== k && !(['laba','prakt'].includes(g.kind) && ['laba','prakt'].includes(k))) return g;
-    const r = Object.assign({}, g, { kind: k, by: 'filename', conf: .88, why: 'по названию файла' });
-    if(m[3] && (k === 'laba' || k === 'prakt' || k === 'kontrol')) r.header = Object.assign({}, g.header || {}, { kind: k, num: m[3] });
-    return r; }
-  return g;
+  const n = StoInput.stem(String(name || '')).replace(/[_\-.]+/g, ' ');
+  const kinds = [
+    [/(?<![а-яёa-z0-9])(?:лр|лаб|лабораторная(?:\s+работа)?)\s*№?\s*(\d{1,3})?(?![а-яёa-z0-9])/iu,'laba'],
+    [/(?<![а-яёa-z0-9])(?:пр|практ|практическая\s+(?:работа|занятие))\s*№?\s*(\d{1,3})?(?![а-яёa-z0-9])/iu,'prakt'],
+    [/(?<![а-яёa-z0-9])(?:кр|контрольная(?:\s+работа)?)\s*№?\s*(\d{1,3})?(?![а-яёa-z0-9])/iu,'kontrol'],
+    [/(?<![а-яёa-z0-9])курсовой\s+проект(?![а-яёa-z0-9])/iu,'kproekt'],
+    [/(?<![а-яёa-z0-9])курсовая(?:\s+работа)?(?![а-яёa-z0-9])/iu,'kursovaya'],
+    [/(?<![а-яёa-z0-9])отч[её]т\s+(?:о\s+)?(?:прохождении\s+)?(?:\S+\s+){0,2}практик[аеуыи]?(?![а-яёa-z0-9])/iu,'praktika'],
+    [/(?<![а-яёa-z0-9])магистерская\s+диссертация(?![а-яёa-z0-9])/iu,'magistr'],
+    [/(?<![а-яёa-z0-9])дипломный\s+проект(?![а-яёa-z0-9])/iu,'specialist'],
+    [/(?<![а-яёa-z0-9])(?:вкр|диплом)(?![а-яёa-z0-9])/iu,'vkr'],
+    ...Object.entries({реферат:'referat',эссе:'esse',доклад:'doklad',ргр:'rgr',нир:'nir',статья:'statya',тезисы:'tezisy'}).map(([label,k])=>[new RegExp('(?<![а-яёa-z0-9])'+label+'(?![а-яёa-z0-9])','iu'),k])
+  ];
+  const hits=kinds.map(([re,k])=>[re.exec(n),k]).filter(([m])=>m);
+  if(!hits.length) return g;
+  if(hits.length>1) return {...g,conf:Math.min(.7,g.conf),why:'в имени файла указано несколько видов'};
+  const [[m,k]]=hits;
+  if(g.by==='structure' && g.conf>=.8 && g.kind!==k) return {...g,conf:.74,why:'название файла и структура указывают на разные виды'};
+  const r={...g,kind:k,by:'filename',conf:.88,why:'по названию файла'};
+  if(m[1]) r.header={...(g.header||{}),kind:k,num:m[1]};
+  return r;
+}
+function syncStoGo(){
+  $('stoGo').disabled=!STO.file || !STO.kindReady || !STO.kindConfirmed || stoLoading || stoRunning;
+}
+function invalidateStoResult(){
+  if(!STO.last) return;
+  if(STO.url) URL.revokeObjectURL(STO.url);
+  STO.url=null; STO.last=null; STO.share=null;
+  $('stoRes').textContent='Вид работы изменён. Нажми «Оформить» ещё раз, чтобы скачать новую версию.';
+  $('stoZOut').replaceChildren(); if(defenseTheme) defenseTheme.onChoice=null;
+  if(window.zSync) zSync();
 }
 function setKind(k, auto, info){
   if(!WorkKinds.KINDS[k]) k = 'referat';
+  if(!auto && STO.kind!==k) invalidateStoResult();
   STO.kind = k; const K = WorkKinds.KINDS[k];
+  STO.kindConfirmed = !auto || Boolean(info && info.conf >= .85);
+  $('kConfirm').classList.toggle('hide',STO.kindConfirmed);
+  $('kConfirm').textContent='Использовать: '+K.name;
   $('stoToc').checked = !!K.toc;   // содержание — только там, где оно нужно
   const sure = auto && info && info.conf >= .85, why = auto && info && info.why ? info.why : '';
   $('kNote').textContent = (K.toc ? 'Содержание добавлю автоматически' : 'Содержание для этого вида не нужно') +
     (K.pages ? ', обычный объём ' + K.pages[0] + '–' + K.pages[1] + ' стр.' : '') + (K.src ? ', источников от ' + K.src : '') + '.';
   $('kNote').textContent = $('kNote').textContent.replace(/\.\.$/, '.');
   $('kFound').innerHTML = '<b>' + esc(K.name) + (STO.header && STO.header.num && (k === 'laba' || k === 'prakt') ? ' №' + esc(STO.header.num) : '') + '</b>' +
-    '<small>' + (auto ? (sure ? 'определил ' : 'похоже, определил ') + esc(why || 'по тексту') : 'выбрано вручную') + '</small>';
+    '<small>' + (auto ? (sure ? 'Предложение: ' : 'Нужно подтвердить: ') + esc(why || 'явных признаков в документе нет') : 'выбрано вручную') + '</small>';
   $('kFoundBox').classList.toggle('unsure', !!auto && !sure);
   if(auto && !sure){ $('kPick').classList.remove('hide'); $('kChange').textContent = 'Готово'; }
   else if(auto){ $('kPick').classList.add('hide'); $('kChange').textContent = 'Изменить'; }
   // вид титульного листа идёт за видом работы, если титул не взят из файла
-  const tt = WorkKinds.TO_TITLE[k]; if(tt && !STO.fileTitleType){ $('tType').value = tt; titleSync(); }
+  const tt = WorkKinds.TO_TITLE[k]; if(tt && (!auto || !STO.fileTitleType)) $('tType').value = tt;
+  titleSync();
   kindChips();
   const w = { kursovaya: 'курсовую', kproekt: 'курсовой проект', referat: 'реферат', esse: 'эссе', doklad: 'доклад', kontrol: 'контрольную', laba: 'лабораторную', prakt: 'практическую', rgr: 'РГР', praktika: 'отчёт о практике', nir: 'отчёт о НИР', statya: 'статью', tezisy: 'тезисы', vkr: 'ВКР', specialist: 'дипломный проект', magistr: 'диссертацию' }[k];
   $('stoGo').firstChild.textContent = 'Оформить ' + (w || 'работу') + ' по СТО';
   if(!STO.last) stoStep(2);
   if(STO.last) stoKindReport();
+  syncStoGo();
 }
-$('kChips').addEventListener('click', e => { const b = e.target.closest('[data-kind]'); if(b){ setKind(b.dataset.kind); try{ localStorage.setItem('sto.kind', b.dataset.kind); }catch(x){} } });
+$('kConfirm').onclick = () => { if(STO.kindReady && !stoRunning && !stoLoading) setKind(STO.kind); };
+$('kChips').addEventListener('click', e => { const b = e.target.closest('[data-kind]'); if(b && STO.kindReady && !stoLoading && !stoRunning) setKind(b.dataset.kind); });
 $('kMore').onclick = () => { const c = $('kChips'); c.classList.toggle('few'); $('kMore').textContent = c.classList.contains('few') ? 'Все виды работ ›' : 'Свернуть'; };
 let stoSelection=0, stoRunning=false, stoLoading=false, stoImport;
 for(const id of ['zCancelPdf','stoCancelPdf']) $(id).onclick=()=>stoImport?.abort();
@@ -1797,7 +1827,7 @@ async function stoPick(source){
       tellProgress();
       const reason=e.name==='AbortError' ? 'Импорт PDF отменён.' : e.message;
       tellError(reason+(STO.source ? ' Текущий файл не изменился.' : ''));
-      $('stoGo').disabled=!STO.file;
+      syncStoGo();
       $('stoZTop').disabled=!STO.file||zBuilding;
     }
     return false;
@@ -1806,12 +1836,13 @@ async function stoPick(source){
   tellProgress();
   $('stoRes').innerHTML = ''; $('stoZOut').innerHTML = ''; $('zBuildGate').classList.add('hide'); if(defenseTheme) defenseTheme.onChoice = null;
   if(STO.url){ URL.revokeObjectURL(STO.url); STO.url = null; }
-  STO.source = source; STO.file = file; STO.last = null; $('stoName').textContent = file.name; $('stoHint').textContent = 'проверь вид работы и титульник ниже';
-  $('stoDrop').classList.add('has'); $('stoGo').disabled = false;
+  STO.source = source; STO.file = file; STO.last = null; STO.kindReady=false; STO.kindConfirmed=false; $('stoName').textContent = file.name; $('stoHint').textContent = 'проверь вид работы и титульник ниже';
+  $('stoDrop').classList.add('has'); syncStoGo();
   if($('stoZTop') && window.Zashita) $('stoZTop').disabled = zBuilding;
   STO.fileTitle = false;
   // данные со старого титульника работы: собираем титул по форме СТО без ручного ввода
-  $('stoKind').classList.remove('hide');
+  $('stoKind').classList.add('hide');
+  $('stoHint').textContent='Определяю вид работы…';
   STO.before = null; $('errSum').classList.add('hide'); $('errView').classList.add('hide'); $('errView').innerHTML = ''; delete $('errView').dataset.file;
   if (!StoInput.isPdf(source)) file.arrayBuffer().then(b => StoInspect.inspect(b, { all: true })).then(r => { if(STO.file === file){ STO.before = r; errSummary(); } }).catch(() => {});
   // поля конкретной работы — только из этого файла: тема и дисциплина прошлой работы сюда не переезжают
@@ -1833,9 +1864,14 @@ async function stoPick(source){
     }
     titleSync();
     if(!STO.useTitle) $('stoTitle').open = true;   // не хватает ФИО или темы — сразу показываем поля
-  }).catch(() => titleSync());
+  }).catch(() => { if(STO.file===file) {setKind('referat',true,{conf:0});titleSync();} }).finally(()=>{
+    if(STO.file!==file) return;
+    STO.kindReady=true;
+    $('stoKind').classList.remove('hide');
+    $('stoHint').textContent=StoInput.isPdf(source) ? StoInput.note(file) : 'Проверь вид работы и титульник ниже.';
+    syncStoGo();
+  });
   const pdf=StoInput.isPdf(source);
-  if(pdf) $('stoHint').textContent=StoInput.note(file);
   for(const id of ['zSourcePdf','stoSourcePdf']) $(id).classList.toggle('hide',!pdf);
   return true;
 }
@@ -2138,7 +2174,7 @@ async function stoShare(){
 }
 document.addEventListener('click', e => { if (e.target.closest('#stoShare')) stoShare(); });
 async function stoRun(){
-  if(!STO.file || stoRunning) return;
+  if(!STO.file || !STO.kindReady || !STO.kindConfirmed || stoLoading || stoRunning) return;
   stoRunning = true;
   const btn = $('stoGo'); btn.disabled = true; $('stoErr').textContent = '';
   // сцена оформления: этапы идут, пока работает оформитель; цифры в подписях — из этой работы
@@ -2211,7 +2247,7 @@ async function stoRun(){
     else $('stoReady').insertAdjacentHTML('beforebegin', '<div class="paynote">Файл оформлен — посмотри, что исправлено, ниже. Скачать готовый .docx можно по коду: «Оформление» входит в пакеты ' + payFrom('fmt') + '.</div>');
   }catch(e){ $('stoRes').innerHTML = ''; $('stoErr').textContent = e.message || 'Не получилось оформить файл.'; }
   stoRunning = false;
-  btn.disabled = false;
+  syncStoGo();
 }
 $('stoDrop').onclick = () => $('stoFile').click();
 $('stoDrop').onkeydown = e => { if(e.key === 'Enter' || e.key === ' '){ e.preventDefault(); $('stoFile').click(); } };
@@ -2220,7 +2256,7 @@ $('stoFile').onchange = e => { stoPick(e.target.files[0]); e.target.value = ''; 
 ['dragleave','drop'].forEach(ev => $('stoDrop').addEventListener(ev, e => { e.preventDefault(); $('stoDrop').classList.remove('over'); }));
 $('stoDrop').addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if(f) stoPick(f); });
 $('stoGo').onclick = stoRun;
-document.addEventListener('click', async e => { if(e.target.id === 'btnStoFix' && S.docx){ setMode('sto'); await stoPick(S.docx); $('sto').scrollIntoView({behavior: calm ? 'auto' : 'smooth'}); stoRun(); } });
+document.addEventListener('click', async e => { if(e.target.id === 'btnStoFix' && S.docx){ setMode('sto'); if(await stoPick(S.docx)) { await STO.titleP; $('stoKind').scrollIntoView({block:'center',behavior: calm ? 'auto' : 'smooth'}); } } });
 $('kChange').onclick = () => { const k = $('kPick'); k.classList.toggle('hide'); $('kChange').textContent = k.classList.contains('hide') ? 'Изменить' : 'Готово'; };
 /* ---------- режим страницы: оформление по СТО или проверка ---------- */
 const TOOL = {sto: 'sto', check: 'checkHead', zashita: 'zashita'};
@@ -2312,7 +2348,7 @@ async function goStep(m){
   if(m === 'check'){ await takeFile(f); if($('text').value.trim()) $('btnCheck').click(); return; }
   if(!StoInput.accepts(f)){ (m === 'sto' ? $('stoErr') : $('stoZOut')).textContent = 'Для этого шага нужен DOCX или PDF.'; return; }
   if(!await stoPick(f)) return;
-  if(m === 'sto'){ await new Promise(r => setTimeout(r, 60)); try{ await STO.titleP; }catch(e){} $('stoGo').click(); }
+  if(m === 'sto'){ await STO.titleP; $('stoKind').scrollIntoView({block:'center',behavior:calm?'auto':'smooth'}); }
   else { $('stoZTop').focus({ preventScroll:true }); }
 }
 $('dock').onclick = () => $('dockFile').click();
@@ -2380,8 +2416,10 @@ function titleSync(){
   document.querySelectorAll('#tForm .tnp').forEach(e => e.classList.toggle('hide', pr));
   document.querySelectorAll('#tForm .tnum').forEach(e => e.classList.toggle('hide', !(StoTools.TITLE_TYPES[d.type] || {}).numbered));
   const ready = !!(d.student && (pr || d.topic));
-  STO.useTitle = ready || !!STO.fileTitle;
-  $('stoTitleNote').textContent = STO.fileTitle ? 'взят из твоей работы и будет пересобран по форме СТО' : ready ? (STO.header ? 'собран из заголовка работы — заменит шапку в тексте' : 'заполнен — встанет первой страницей') : !d.student ? 'впиши своё ФИО — и титульник по форме СТО встанет первой страницей' : 'впиши тему — и титульник встанет первой страницей';
+  const hasTemplate=!STO.kind || Boolean(WorkKinds.TO_TITLE[STO.kind]);
+  STO.useTitle = hasTemplate && (ready || !!STO.fileTitle);
+  $('tDl').disabled=!hasTemplate;
+  $('stoTitleNote').textContent = !hasTemplate ? 'Для этого вида нет шаблона титула. Сохраню титул из исходника, если он есть.' : STO.fileTitle ? 'взят из твоей работы и будет пересобран по форме СТО' : ready ? (STO.header ? 'собран из заголовка работы — заменит шапку в тексте' : 'заполнен — встанет первой страницей') : !d.student ? 'впиши своё ФИО — и титульник по форме СТО встанет первой страницей' : 'впиши тему — и титульник встанет первой страницей';
   const tt = StoTools.TITLE_TYPES[d.type] || {}, card = $('stoTitle');
   $('tSum').innerHTML = '<b>' + esc((tt.name || 'Титульный лист') + (tt.numbered && d.num ? ' №' + d.num : '')) + '</b><small>' +
     esc(pr ? (d.place || 'место практики не указано') : (d.topic ? '«' + d.topic + '»' : STO.file ? 'тема не найдена' : 'тема не указана')) + ' · ' + esc(d.student || 'ФИО не заполнено') + (d.group ? ', гр. ' + esc(d.group) : '') + '</small>';

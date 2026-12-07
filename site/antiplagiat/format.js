@@ -500,7 +500,7 @@ function docHeader(lines) {
     const m = /№\s*([\dA-Za-zА-Яа-я]+(?:[.\-]\d+)?)/.exec(L[i]) || /(?:работа|занятие|проект)\s+(\d{1,3})(?!\S)/i.exec(L[i]);
     const r = { kind, num: m ? m[1] : '', topic: '', head: i + 1 };
     const t = L[i + 1];
-    if (t && t.length <= 260 && !/:$/.test(t) && !/^(\d+[.)]?\s*|цель|задани|вариант|выполнил|студент|по дисциплине|ход\s|теорет)/i.test(t)) {
+    if (t && t.length <= 260 && !/[.!?:;]$/.test(t) && !/^(\d+[.)]?\s*|введение|заключение|цель|задани|вариант|выполнил|студент|по дисциплине|ход\s|теорет|в этой работе|в ходе работы|мы |результат)/i.test(t)) {
       r.topic = t.replace(/^(?:на\s+тему|тема(?:\s+работы)?)\s*[:.]?\s*/i, '').replace(/^[«"“]|[»"”]$/g, '').replace(/\.$/, '').trim();
       r.head = i + 2;
     } else if (t && /^(?:на\s+тему|тема(?:\s+работы)?)\s*[:.]/i.test(t)) {
@@ -694,7 +694,7 @@ function unwrapPdf(body) {
 /** Сколько первых абзацев занимает шапка «Практическая работа №10 / тема», чтобы убрать её, когда собран титульный лист. */
 function headerParas(B) {
   const ps = [];
-  for (const b of B) { if (b.localName !== 'p') break; ps.push(b); if (ps.length > 12) break; }
+  for (const b of B) { if (b.localName !== 'p' || hasDrawing(b) || hasMath(b)) break; ps.push(b); if (ps.length > 12) break; }
   const texts = ps.map(p => paraText(p).replace(/\s+/g, ' ').trim());
   const h = docHeader(texts); if (!h) return [];
   for (let k = 1; k <= ps.length; k++) {
@@ -803,7 +803,7 @@ async function formatOnce(buf, opts) {
     const inToc = /\bTOC\b/.test(instr) || (() => { for (let a = b.parentNode; a && a !== body; a = a.parentNode) if (a.localName === 'sdt') { const g = a.getElementsByTagNameNS(W, 'docPartGallery')[0]; if (g && /Table of Contents/i.test(attr(g, 'val') || '')) return true; } return false; })();
     if (inToc) tocField = true;
     const x = { kind: 'body', text, raw };
-    if (!text) x.kind = hasDrawing(b) ? 'figure' : 'empty';
+    if (!text) x.kind = hasDrawing(b) ? 'figure' : hasMath(b) ? 'formula' : 'empty';
     else if (hasDrawing(b) && text.length < 4) x.kind = 'figure';
     else if (hasMath(b) && text.replace(/\(\s*[\dА-ЯA-Z.]+\s*\)/g, '').trim().length < 4) x.kind = 'formula';
     else if (structName(text, raw) && !titleWord(structName(text, raw), i)) { x.kind = 'struct'; x.name = structName(text, raw); }
@@ -1175,7 +1175,7 @@ async function formatOnce(buf, opts) {
     for (let j = i - 1; j >= 0; j--) {
       const q = B[j], qx = info.get(q);
       if (q.localName === 'tbl') break;
-      if (qx && qx.kind === 'break' && !kid(kid(q, 'pPr'), 'sectPr')) { removePageBreaks(q); if (!paraText(q).trim() && !hasDrawing(q)) { q.parentNode.removeChild(q); stats.breaks++; } continue; }
+      if (qx && qx.kind === 'break' && !kid(kid(q, 'pPr'), 'sectPr')) { removePageBreaks(q); if (!paraText(q).trim() && !hasDrawing(q) && !hasMath(q)) { q.parentNode.removeChild(q); stats.breaks++; } continue; }
       if (qx && qx.zone === 'title' && qx.kind !== 'break') { break; }
       const n = removePageBreaks(q); stats.breaks += n ? 1 : 0;
       break;
@@ -1756,8 +1756,7 @@ function instrRun(doc, s) { const r = mk(doc, 'r'), t = r.appendChild(mk(doc, 'i
 /* ------------------- данные со старого титульного листа ------------------- */
 /** Читает титульник работы: вид, дисциплина, тема, ФИО, группа, руководитель… Чтобы собрать титул по форме СТО без ручного ввода. */
 async function readTitle(buf) {
-  const entries = await unzip(buf);
-  const e = entries.find(x => x.name === 'word/document.xml'); if (!e) return null;
+  const [e] = await unzip(buf,'word/document.xml'); if (!e) return null;
   const doc = new DOMParser().parseFromString(new TextDecoder().decode(e.data), 'application/xml');
   const body = doc.getElementsByTagNameNS(W, 'body')[0]; if (!body) return null;
   const lines = [];

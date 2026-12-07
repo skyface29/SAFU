@@ -82,7 +82,7 @@ const norm = s => s.toLowerCase().replace(/ё/g, 'е').replace(/[\s ]+/g, ' ').
 const plural = (n, a, b, c) => { const m10 = n % 10, m100 = n % 100; return m10 === 1 && m100 !== 11 ? a : (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? b : c); };
 
 async function docXml(buf) {
-  const e = (await global.Formatter.unzip(buf)).find(x => x.name === 'word/document.xml');
+  const e = (await global.Formatter.unzip(buf,'word/document.xml'))[0];
   if (!e) throw new Error('В файле нет word/document.xml — это не .docx');
   return new TextDecoder().decode(e.data);
 }
@@ -223,12 +223,14 @@ async function guessDetailed(buf, titleType) {
   if (titleType && FROM_TITLE[titleType]) return { kind: FROM_TITLE[titleType], by: 'title', conf: .97, why: 'по титульному листу' };
   let xml; try { xml = await docXml(buf); } catch (e) { return { kind: 'referat', by: 'default', conf: .2, why: '' }; }
   const F = global.Formatter;
-  const P = readParas(xml), texts = P.map(x => x.text).filter(Boolean);
-  // 1) шапка без титульника
-  const header = F && F.docHeader ? F.docHeader(texts.slice(0, 40)) : null;
-  if (header && KINDS[header.kind]) return { kind: header.kind, by: 'header', conf: .95, why: 'по заголовку «' + texts.find(t => F.kindOfLine(t)) + '»', header };
+  const P = readParas(xml), texts = P.filter(x=>!x.toc).map(x => x.text).filter(Boolean);
+  const boundary=texts.findIndex(t=>/^(?:введение|оглавление|содержание|заключение|глава\s+\d+)\s*[:.]?$/iu.test(t));
+  const front=boundary<0?texts.slice(0,12):texts.slice(0,Math.min(boundary,12));
+  // Тип с титула или из шапки: не из оглавления и не из заголовков внутри работы.
+  const header = F && F.docHeader ? F.docHeader(front) : null;
+  if (header && KINDS[header.kind]) return { kind: header.kind, by: 'header', conf: .95, why: 'по заголовку «' + front.find(t => F.kindOfLine(t)) + '»', header };
   // 2) строка вида среди первых строк (титульник, который не разобрался целиком)
-  if (F && F.kindOfLine) for (const t of texts.slice(0, 45)) { const k = F.kindOfLine(t); if (k && KINDS[k]) return { kind: k, by: 'cover', conf: .9, why: 'по строке «' + t.trim() + '» в начале работы' }; }
+  if (F && F.kindOfLine) for (const t of front) { const k = F.kindOfLine(t); if (k && KINDS[k]) return { kind: k, by: 'cover', conf: .9, why: 'по строке «' + t.trim() + '» в начале работы' }; }
   // 3) структура
   const isHeadLike = x => x.text && x.text.length <= 120 && (x.head || !/[.;,]$/.test(x.text) && x.text.split(' ').length <= 12);
   const has = {};
@@ -248,10 +250,10 @@ async function guessDetailed(buf, titleType) {
     const v = (has.intro ? 2 : 0) + (has.concl ? 2 : 0) + (has.bib ? 1 : 0) + (has.toc ? 1 : 0) + (has.chapter ? 1 : 0);
     add(chars > 45000 || has.chapter >= 3 && chars > 30000 ? 'kursovaya' : 'referat', v);
   }
-  const best = Object.entries(S).sort((a, b) => b[1] - a[1])[0];
+  const [best,second] = Object.entries(S).sort((a, b) => b[1] - a[1]);
   if (best && best[1] >= 4) {
     const why = { laba: 'есть цель работы и ход работы', prakt: 'есть цель работы, задание и вывод', kontrol: 'есть варианты и задачи', statya: 'есть аннотация и ключевые слова', referat: 'есть введение, заключение и список литературы', kursovaya: 'введение, главы и объём как у курсовой' }[best[0]] || '';
-    return { kind: best[0], by: 'structure', conf: Math.min(.9, .5 + best[1] / 20), why: why ? 'по структуре: ' + why : 'по структуре', scores: S };
+    return { kind: best[0], by: 'structure', conf: Math.min(second && best[1]-second[1]<=1 ? .74 : .9, .5 + best[1] / 20), why: why ? 'по структуре: ' + why : 'по структуре', scores: S };
   }
   // 4) слова в начале текста
   const t = all.slice(0, 6000), hasW = re => re.test(t);
