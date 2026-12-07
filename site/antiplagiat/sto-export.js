@@ -11,11 +11,12 @@ const el = (tag, text) => {
   return node;
 };
 
-async function plainPreview(host, blob) {
+async function plainPreview(host, blob, manual) {
   const surface=el('div');
   surface.style.cssText='padding:14px;border:1px solid var(--line2,#ccd5e2);border-radius:10px';
   surface.append(el('strong','Текстовый предпросмотр'));
-  const note=el('p','Страницы не загрузились. Здесь только текст и простые таблицы, без вёрстки. Для точных переносов открой скачанный DOCX.');
+  const note=el('p',(manual ? '' : 'Страницы не загрузились. ') +
+    'Здесь только текст и простые таблицы, без вёрстки. Для точных переносов открой скачанный DOCX.');
   note.className='muted';
   const content=el('div','Читаю текст документа…');
   content.setAttribute('role','region');
@@ -123,24 +124,17 @@ function makeFrame(blob, name, printing, onReady, onFail) {
     }
   };
   window.addEventListener('message',receive);
-  timer=setTimeout(failed,4000);
-  frame.src = 'sto-print.html?viewer=2' + (printing ? '' : '&inline=1');
+  timer=setTimeout(failed,7500);
+  frame.src = 'sto-print.html?viewer=3' + (printing ? '' : '&inline=1');
   return {frame,dispose};
 }
 
-function loader(text, alternate) {
+function loader(text) {
   const cover=el('div');
   cover.style.cssText='position:absolute;inset:0;z-index:1;display:grid;align-content:center;justify-items:center;gap:8px;box-sizing:border-box;padding:16px;text-align:center;border-radius:10px;background:var(--bg2,#f3f5f9)';
   const status=el('div',text);
   status.setAttribute('role','status');
   cover.append(status);
-  if(alternate){
-    const button=el('button','Показать текст');
-    button.type='button';
-    button.className='btn';
-    button.onclick=alternate;
-    cover.append(button);
-  }
   return cover;
 }
 
@@ -148,20 +142,38 @@ let preview;
 globalThis.StoExport = {
   inline(host, blob, name) {
     if (!host) return;
-    host.style.position='relative';
-    host.setAttribute('aria-busy','true');
-    const fallback=()=>{
-      viewer.dispose();
-      host.removeAttribute('aria-busy');
-      plainPreview(host,blob).catch(()=>{ host.textContent='Не удалось открыть предпросмотр. Скачай DOCX.'; });
+    const toggle=el('button','Показать текст');
+    toggle.type='button';
+    toggle.className='btn sto-preview-switch';
+    const panel=el('div');
+    panel.style.position='relative';
+    host.replaceChildren(toggle,panel);
+    let viewer, mode, cycle=0;
+    const showText=manual=>{
+      if(mode==='text')return;
+      ++cycle;
+      viewer?.dispose();
+      mode='text';
+      toggle.textContent='Показать страницы';
+      panel.removeAttribute('aria-busy');
+      void plainPreview(panel,blob,manual);
     };
-    const loading=loader('Готовлю страницы документа…',fallback);
-    const viewer=makeFrame(blob,name,false,()=>{
-      host.removeAttribute('aria-busy');
-      loading.remove();
-    },fallback);
-    viewer.frame.className='sto-inline-frame';
-    host.replaceChildren(viewer.frame,loading);
+    const showPages=()=>{
+      const run=++cycle;
+      mode='pages';
+      toggle.textContent='Показать текст';
+      panel.setAttribute('aria-busy','true');
+      const loading=loader('Готовлю страницы документа…');
+      viewer=makeFrame(blob,name,false,()=>{
+        if(run!==cycle)return;
+        panel.removeAttribute('aria-busy');
+        loading.remove();
+      },()=>{ if(run===cycle)showText(false); });
+      viewer.frame.className='sto-inline-frame';
+      panel.replaceChildren(viewer.frame,loading);
+    };
+    toggle.onclick=()=> mode==='pages' ? showText(true) : showPages();
+    showPages();
   },
   show(blob, name) {
     if (preview?.open) return;

@@ -25,9 +25,10 @@ const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html
     const origin='http://127.0.0.1:'+server.address().port;
     for(const [viewport,blocked] of [[{width:360,height:800},false],[{width:1240,height:900},false],[{width:390,height:844},true]]){
       const ctx=await browser.newContext({viewport,reducedMotion:'reduce'});
-      await ctx.route('**/*',r=>{
+      await ctx.route('**/*',async r=>{
         const url=new URL(r.request().url());
         if(url.origin!==origin || (blocked && url.pathname.endsWith('/sto-print.js')))return r.abort();
+        if(viewport.width===360 && url.pathname.endsWith('/paged.min.js'))await new Promise(resolve=>setTimeout(resolve,8200));
         return r.continue();
       });
       const p=await ctx.newPage(), errors=[];
@@ -45,12 +46,21 @@ const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html
       await upload('Первый реферат.docx');
       await p.locator('#stoKind').waitFor();
       if(await p.locator('#kConfirm').isVisible())await p.locator('#kConfirm').click();
+      // A failed optional report must leave a completed result on screen.
+      if(viewport.width===360)await p.evaluate(()=>{
+        window.stoKindReport=()=>new Promise((resolve,reject)=>{
+          window.finishReport=()=>reject(new Error('Report unavailable in regression test'));
+        });
+      });
+      let downloads=0, pickers=0;
+      p.on('download',()=>downloads++);
+      p.on('filechooser',()=>pickers++);
       await p.locator('#stoGo').click();
       const host=p.locator('#stoInline iframe');
       await host.waitFor();
       if(blocked){
         await p.locator('#stoInline').getByText('Готовлю страницы документа…').waitFor();
-        await p.getByText('Текстовый предпросмотр',{exact:true}).waitFor({timeout:8000});
+        await p.getByText('Текстовый предпросмотр',{exact:true}).waitFor({timeout:11000});
         const text=p.getByRole('region',{name:'Текст готового документа'});
         await text.getByRole('heading',{name:'Введение',exact:true}).waitFor();
         await text.locator('td').getByText('Строка для проверки таблицы').waitFor();
@@ -65,6 +75,9 @@ const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html
       }
       assert.equal(await host.getAttribute('sandbox'),'allow-scripts');
       assert.equal(await host.evaluate(f=>f.contentDocument===null),true);
+      await p.getByRole('heading',{name:'Работа оформлена'}).waitFor();
+      assert.equal(await p.locator('#stoDrop').isHidden(),true);
+      assert.equal(await p.locator('#stoDl').isVisible(),true);
       assert.equal(p.url(),origin+'/antiplagiat/#sto');
       assert.equal(await p.locator('dialog[open]').count(),0);
       assert.equal(ctx.pages().length,1);
@@ -103,6 +116,20 @@ const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html
       await modal.getByRole('button',{name:'Закрыть PDF'}).click();
       await modal.waitFor({state:'detached'});
       assert.equal(await pager.isVisible(),true);
+      if(viewport.width===360){
+        await p.waitForFunction(()=>typeof window.finishReport==='function');
+        assert.equal(await p.locator('#stoReady').textContent(),'Проверяю оформление…');
+        await p.evaluate(()=>window.finishReport());
+        await p.getByText('Не удалось завершить автопроверку. Готовый DOCX доступен выше.').waitFor();
+        assert.equal(await p.locator('#stoDrop').isHidden(),true);
+        assert.equal(await p.locator('#stoDl').isVisible(),true);
+        await p.getByRole('button',{name:'Показать текст',exact:true}).click();
+        await p.getByRole('region',{name:'Текст готового документа'}).getByText('Итоговые сведения для проверки.',{exact:true}).waitFor();
+        assert.equal(await host.count(),0);
+        await p.getByRole('button',{name:'Показать страницы',exact:true}).click();
+        await pager.waitFor({timeout:26000});
+      }
+      assert.deepEqual([downloads,pickers],[0,0]);
       await upload('Второй реферат.docx');
       await host.waitFor({state:'detached'});
       assert.deepEqual(errors,[]);
