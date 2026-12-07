@@ -110,6 +110,9 @@ const layouts=['no-styles','wrong-font','table-caption','math','split-runs','man
         const g=await guess(await build(body),name);
         ambiguous.push([name,g.kind,g.conf,g.why]);
       }
+      const plainReport=await Formatter.readTitle(await build(para('ОТЧЁТ')+para('Тема: Измерение времени')+para('Выполнил: Иванов Иван Иванович')));
+      const practiceReport=await Formatter.readTitle(await build(para('ОТЧЁТ')+para('о прохождении производственной практики')+para('Выполнил: Иванов Иван Иванович')));
+      if(plainReport?.type==='praktika'||practiceReport?.type!=='praktika')bad.push(['generic reports','incorrect practice inference']);
       const content='<w:p><w:r><w:t>Арктический анализ без очевидного вида работы. Данные не должны пропасть после оформления.</w:t></w:r></w:p>';
       const file=Array.from(new Uint8Array(await build(content)));
       const cover=Array.from(new Uint8Array(await build(para('Министерство науки и высшего образования Российской Федерации')+
@@ -153,6 +156,8 @@ const layouts=['no-styles','wrong-font','table-caption','math','split-runs','man
       await formatButton.click();
       await p.locator('#stoDl').waitFor();
       await p.waitForFunction(()=>!document.querySelector('#stoGo').disabled);
+      assert.equal(await p.locator('#stoSetup').isHidden(),true);
+      await p.locator('#stoEditSetup').click();
       await p.locator('#kChips [data-kind=referat]').click();
       assert.equal(await p.locator('#stoDl').count(),0);
     });
@@ -162,7 +167,9 @@ const layouts=['no-styles','wrong-font','table-caption','math','split-runs','man
       await p.locator('#kChange').click();
       await p.locator('#kChips [data-kind=esse]').click();
       assert.equal(await p.locator('#tType').inputValue(),'esse');
-      const [dl]=await Promise.all([p.waitForEvent('download'),formatButton.click()]);
+      await formatButton.click();
+      await p.locator('#stoDl').waitFor();
+      const [dl]=await Promise.all([p.waitForEvent('download'),p.locator('#stoDl').click()]);
       const data=Array.from(await fs.readFile(await dl.path()));
       const doc=await p.evaluate(async bytes=>{
         const parts=await Formatter.unzip(new Uint8Array(bytes).buffer);

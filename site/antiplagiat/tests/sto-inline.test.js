@@ -23,9 +23,13 @@ const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html
   try{
     browser=await chromium.launch(process.env.CHROME?{executablePath:process.env.CHROME}:{});
     const origin='http://127.0.0.1:'+server.address().port;
-    for(const viewport of [{width:360,height:800},{width:1240,height:900}]){
+    for(const [viewport,blocked] of [[{width:360,height:800},false],[{width:1240,height:900},false],[{width:390,height:844},true]]){
       const ctx=await browser.newContext({viewport,reducedMotion:'reduce'});
-      await ctx.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+      await ctx.route('**/*',r=>{
+        const url=new URL(r.request().url());
+        if(url.origin!==origin || (blocked && url.pathname.endsWith('/sto-print.js')))return r.abort();
+        return r.continue();
+      });
       const p=await ctx.newPage(), errors=[];
       p.on('pageerror',e=>errors.push(e.stack));
       if (process.env.STO_INLINE_DEBUG) { p.on('console',m=>console.log('CONSOLE',m.type(),m.text())); p.on('requestfailed',r=>console.log('FAILED',r.url(),r.failure())); }
@@ -33,7 +37,8 @@ const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html
       const sample=await p.evaluate(async()=>{
         const para=(text,heading=false)=>'<w:p>'+(heading?'<w:pPr><w:pStyle w:val="Heading1"/></w:pPr>':'')+'<w:r><w:t>'+text+'</w:t></w:r></w:p>';
         const content=Array.from({length:38},(_,i)=>para('Абзац '+(i+1)+' с текстом учебной работы. Исходные параметры, условия эксперимента и наблюдения учитывались в одинаковом порядке.')).join('');
-        const f=await StoTools.docxFromBody(para('РЕФЕРАТ')+para('Введение',true)+content+para('Заключение',true)+para('Итоговые сведения для проверки.'));
+        const table='<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>'+para('Строка для проверки таблицы')+'</w:tc></w:tr></w:tbl>';
+        const f=await StoTools.docxFromBody(para('РЕФЕРАТ')+para('Введение',true)+content+table+para('Заключение',true)+para('Итоговые сведения для проверки.'));
         return Array.from(new Uint8Array(await f.arrayBuffer()));
       });
       const upload=(name)=>p.locator('#stoFile').setInputFiles({name,mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:Buffer.from(sample)});
@@ -43,6 +48,21 @@ const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html
       await p.locator('#stoGo').click();
       const host=p.locator('#stoInline iframe');
       await host.waitFor();
+      if(blocked){
+        await p.locator('#stoInline').getByText('Готовлю страницы документа…').waitFor();
+        await p.getByText('Текстовый предпросмотр',{exact:true}).waitFor({timeout:8000});
+        const text=p.getByRole('region',{name:'Текст готового документа'});
+        await text.getByRole('heading',{name:'Введение',exact:true}).waitFor();
+        await text.locator('td').getByText('Строка для проверки таблицы').waitFor();
+        await text.getByText('Итоговые сведения для проверки.',{exact:true}).waitFor();
+        assert.equal(await host.count(),0);
+        assert.equal(await p.locator('#stoPdf').isVisible(),true);
+        assert.equal(ctx.pages().length,1);
+        assert.deepEqual(errors,[]);
+        console.log('✓ 390 px: blocked viewer shows status then readable inline text and tables, export is still offered');
+        await ctx.close();
+        continue;
+      }
       assert.equal(await host.getAttribute('sandbox'),'allow-scripts');
       assert.equal(await host.evaluate(f=>f.contentDocument===null),true);
       assert.equal(p.url(),origin+'/antiplagiat/#sto');
@@ -52,6 +72,7 @@ const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html
       const pager=frame.locator('#pager'), print=frame.locator('#print');
       try{await pager.waitFor({timeout:30000});}
       catch(e){throw Error(errors.join('\n')+'; '+(await frame.locator('#status').textContent())+'; '+e.message);}
+      await p.locator('#stoInline').getByText('Готовлю страницы документа…').waitFor({state:'detached'});
       assert.equal(await print.isHidden(),true);
       const current=frame.locator('#current');
       const label=await current.innerText();
