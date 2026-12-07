@@ -30,7 +30,8 @@ function setVal(el: HTMLInputElement | null, v: string) {
   el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }))
 }
 
-ipcRenderer.on('safu:fill', (_e, user: string, pass: string, submit: boolean) => {
+ipcRenderer.on('safu:fill', (_e, host: string, user: string, pass: string, submit: boolean) => {
+  if (location.protocol !== 'https:' || location.host.toLowerCase() !== host) return
   const f = fields()
   if (!f) return
   if (f.u && user) setVal(f.u, user)

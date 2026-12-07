@@ -28,15 +28,19 @@ function allowed(raw) {
 }
 
 async function grab(url, init) {
+  const signal = AbortSignal.timeout(12000);
   let current = url;
   for (let hop = 0; hop < 6; hop++) {
     const u = allowed(current);
     if (!u) throw Object.assign(new Error('адрес не разрешён'), { code: 400 });
-    const r = await fetch(u.href, { ...init, redirect: 'manual' });
+    const r = await fetch(u.href, { ...init, redirect: 'manual', signal });
     const loc = r.headers.get('location');
     if ([301, 302, 303, 307, 308].includes(r.status) && loc) {
-      current = new URL(loc, u).href;
-      if (r.status === 303 || (init.method === 'POST' && (r.status === 301 || r.status === 302))) init = { ...init, method: 'GET', body: undefined };
+      await r.body?.cancel();
+      const next = new URL(loc, u);
+      if (init.method === 'POST' && [301, 302, 303].includes(r.status)) init = { ...init, method: 'GET', body: undefined };
+      if (init.method === 'POST' && next.origin !== u.origin) throw Object.assign(new Error('переадресация POST запрещена'), { code: 403 });
+      current = next.href;
       continue;
     }
     return { r, url: u.href };
@@ -61,12 +65,28 @@ async function readCapped(r) {
   return out;
 }
 
+let minute = 0;
+let total = 0;
+const requests = new Map();
+function proxyAllowed(ip, now = Date.now()) {
+  const window = Math.floor(now / 60000);
+  if (window !== minute) { minute = window; total = 0; requests.clear(); }
+  if (total >= 2500) return false;
+  if (!requests.has(ip) && requests.size >= 4096) return false;
+  const count = requests.get(ip) || 0;
+  if (count >= 600) return false;
+  requests.set(ip, count + 1);
+  total++;
+  return true;
+}
+
 export default {
   async fetch(request) {
     const head = cors(request.headers.get('Origin') || '');
     if (request.method === 'OPTIONS') return new Response(null, { status: 204, headers: head });
     const url = new URL(request.url).searchParams.get('url');
     if (!url) return json(200, { ok: true, service: 'antiplagiat' }, head);
+    if (!proxyAllowed(request.headers.get('CF-Connecting-IP') || '?')) return json(429, { error: 'слишком много запросов' }, head);
     let init = { method: 'GET', headers: { 'User-Agent': UA, 'Accept-Language': 'ru,en;q=0.8',
       'Accept': 'text/html,application/xhtml+xml,application/json,application/pdf;q=0.9,*/*;q=0.5' } };
     if (request.method === 'POST') {
@@ -79,7 +99,8 @@ export default {
       const { r, url: finalUrl } = await grab(url, init);
       const body = await readCapped(r);
       return new Response(body, { status: 200, headers: { ...head, 'Content-Type': r.headers.get('content-type') || 'application/octet-stream',
-        'X-Status': String(r.status), 'X-Final-Url': finalUrl, 'Cache-Control': 'no-store' } });
+        'X-Status': String(r.status), 'X-Final-Url': finalUrl, 'Cache-Control': 'no-store',
+        'Content-Security-Policy': "sandbox; default-src 'none'", 'X-Content-Type-Options': 'nosniff' } });
     } catch (e) {
       return json(e.code || 502, { error: e.code ? e.message : 'страница не ответила' }, head);
     }

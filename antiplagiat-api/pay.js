@@ -32,7 +32,7 @@ const PLANS = {
   month:    { price: 299, checks: 40,  fmt: 0,     def: 0,     days: 30,  title: 'Полная проверка — месяц, до 40 раз', hidden: true },
 };
 /* Что списывает action:"ticket": kind → поле кода. */
-const KINDS = { check: 'left', format: 'fmt', defense: 'def' };
+const KINDS = Object.freeze({ check: 'left', format: 'fmt', defense: 'def' });
 
 function cors(origin) {
   return { 'Vary': 'Origin', 'Access-Control-Allow-Methods': 'POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type',
@@ -58,8 +58,8 @@ const normCode = c => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '').re
 const codeKey = c => { const n = normCode(c); return n.length === 8 ? 'AIS-' + n.slice(0, 4) + '-' + n.slice(4) : ''; };
 
 /* ---------- билеты для yandex.js ---------- */
-function makeTicket(secret, code, now) {
-  const payload = Buffer.from(JSON.stringify({ c: sha(code).slice(0, 16), e: now + TICKET_TTL, n: crypto.randomBytes(6).toString('base64url') })).toString('base64url');
+function makeTicket(secret, code, now, kind = 'check') {
+  const payload = Buffer.from(JSON.stringify({ c: sha(code).slice(0, 16), e: now + TICKET_TTL, k: kind, n: crypto.randomBytes(6).toString('base64url') })).toString('base64url');
   return payload + '.' + hmac(secret, payload);
 }
 
@@ -95,9 +95,19 @@ async function newInv(db) {
 
 const tries = new Map();   // мягкое ограничение подбора кодов на экземпляр функции
 function tooMany(ip, limit) {
-  const now = Date.now(), list = (tries.get(ip) || []).filter(t => now - t < 3600e3);
-  list.push(now); tries.set(ip, list);
-  return list.length > limit;
+  const now = Date.now();
+  let bucket = tries.get(ip);
+  if (!bucket || bucket.until <= now) {
+    for (const [key, entry] of tries) {
+      if (entry.until <= now) tries.delete(key);
+    }
+    if (tries.size >= 4096) return true;
+    bucket = { until: now + 3600e3, count: 0 };
+    tries.set(ip, bucket);
+  }
+  if (bucket.count >= limit) return true;
+  bucket.count++;
+  return false;
 }
 
 /** Остатки кода для страницы. После срока — нули. */
@@ -129,7 +139,7 @@ async function handle(body, db, env, ip, now = Date.now()) {
       if (!same(hmac(env.BOT_SECRET, `${ext}:${money(amount)}`), String(body.sig || ''))) return [403, { error: 'Неверная подпись.' }];
     } else {
       plan = String(body.plan || '');
-      if (!PLANS[plan] || PLANS[plan].hidden) return [400, { error: 'Нет такого тарифа.' }];
+      if (!Object.hasOwn(PLANS, plan) || PLANS[plan].hidden) return [400, { error: 'Нет такого тарифа.' }];
       if (tooMany('c' + ip, 30)) return [429, { error: 'Слишком много попыток. Попробуйте позже.' }];
       amount = PLANS[plan].price; title = 'Айсберг: ' + PLANS[plan].title.toLowerCase();
     }
@@ -156,22 +166,22 @@ async function handle(body, db, env, ip, now = Date.now()) {
       if (!c) return [404, { error: 'Такого кода нет. Проверьте, нет ли опечатки.' }];
       return [200, { code, ...counts(c, now) }];
     }
-    const kind = KINDS[body.kind || 'check'] ? (body.kind || 'check') : '';
-    if (!kind) return [400, { error: 'Неизвестная услуга.' }];
+    const kind = body.kind || 'check';
+    if (typeof kind !== 'string' || !Object.hasOwn(KINDS, kind)) return [400, { error: 'Неизвестная услуга.' }];
     const field = KINDS[kind], what = { left: 'Полные проверки', fmt: 'Оформления', def: 'Сборки защиты' }[field];
     const before = await db.spend(code, now, field);
     if (!before) return [404, { error: 'Такого кода нет. Проверьте, нет ли опечатки.' }];
     if (before.until <= now) return [402, { error: 'Срок действия кода закончился.', ...counts(before, now) }];
     if (!(before[field] > 0)) return [402, { error: what + ' по этому коду закончились или не входят в тариф.', kind, ...counts(before, now) }];
     const after = { ...before, [field]: before[field] >= UNLIM ? before[field] : before[field] - 1 };
-    return [200, { ticket: makeTicket(env.TICKET_SECRET, code, now), kind, ...counts(after, now) }];
+    return [200, { ticket: makeTicket(env.TICKET_SECRET, code, now, kind), kind, ...counts(after, now) }];
   }
   return [400, { error: 'Неизвестное действие.' }];
 }
 
 /** Уведомление Robokassa об оплате. Ответ «OK<InvId>» — иначе Robokassa повторит позже. */
 async function handleResult(p, db, env, now = Date.now(), send = fetch) {
-  if (!env.ROBO_PASS2 || !resultOk(env, p)) return text(400, 'bad sign');
+  if (!env.ROBO_PASS2 || !/^\d{1,10}$/.test(p.InvId || '') || !/^\d+(?:\.\d{1,6})?$/.test(p.OutSum || '') || !resultOk(env, p)) return text(400, 'bad sign');
   const inv = Number(p.InvId), o = await db.order(inv);
   if (!o) return text(404, 'no order');
   if (money(p.OutSum) !== o.amount) return text(400, 'bad sum');
@@ -189,11 +199,13 @@ async function handleResult(p, db, env, now = Date.now(), send = fetch) {
   }
   const plan = PLANS[o.plan];
   if (!plan) return text(400, 'bad plan');
-  let code = newCode();
-  for (let i = 0; i < 3 && await db.code(code); i++) code = newCode();
-  await db.putCode({ code, left: plan.checks, fmt: plan.fmt || 0, def: plan.def || 0, until: now + plan.days * 86400e3, created: now, inv });
-  await db.markPaid(inv, code, now);
-  return text(200, 'OK' + inv);
+  for (let i = 0; i < 5; i++) {
+    const code = newCode();
+    const saved = await db.completePayment({ code, left: plan.checks, fmt: plan.fmt || 0, def: plan.def || 0,
+      until: now + plan.days * 86400e3, created: now, inv });
+    if (saved) return text(200, 'OK' + inv);
+  }
+  return text(503, 'could not allocate code');
 }
 
 /* ---------- хранилище в памяти (только для проверки у себя) ---------- */
@@ -204,7 +216,14 @@ function memoryDb() {
     async putOrder(o) { orders.set(o.inv, { ...o }); },
     async markPaid(inv, code, now) { const o = orders.get(inv); if (o) Object.assign(o, { status: 'paid', code, paid: now }); },
     async code(code) { return codes.get(code) || null; },
-    async putCode(c) { codes.set(c.code, { ...c }); },
+    async completePayment(c) {
+      const o = orders.get(c.inv);
+      if (o?.status === 'paid') return true;
+      if (!o || o.status !== 'new' || codes.has(c.code)) return false;
+      codes.set(c.code, { ...c });
+      Object.assign(o, { status: 'paid', code: c.code, paid: c.created });
+      return true;
+    },
     async spend(code, now, field = 'left') {
       const c = codes.get(code); if (!c) return null;
       const before = { left: 0, fmt: 0, def: 0, ...c };
@@ -287,11 +306,34 @@ function ydbDb(context) {
       const r = rows && rows[0];
       return r ? { code: r.code, left: num(r.remaining), fmt: num(r.fmt_left), def: num(r.def_left), until: num(r.expires), created: num(r.created), inv: num(r.inv) } : null;
     },
-    async putCode(c) {
-      await q(`DECLARE $code AS Utf8; DECLARE $left AS Int32; DECLARE $fmt AS Int32; DECLARE $def AS Int32; DECLARE $until AS Uint64; DECLARE $created AS Uint64; DECLARE $inv AS Uint64;
-        UPSERT INTO pay_codes (code, remaining, fmt_left, def_left, expires, created, inv) VALUES ($code, $left, $fmt, $def, $until, $created, $inv);`,
-        { $code: U(c.code), $left: TypedValues.int32(c.left), $fmt: TypedValues.int32(c.fmt || 0), $def: TypedValues.int32(c.def || 0),
-          $until: U64(c.until), $created: U64(c.created), $inv: U64(c.inv) });
+    async completePayment(c) {
+      const d = await ydb.ready;
+      return d.tableClient.withSessionRetry(async session => {
+        const { id: txId } = await session.beginTransaction({ serializableReadWrite: {} });
+        const tx = { txId, commitTx: false };
+        try {
+          const keys = { $inv: U64(c.inv), $code: U(c.code) };
+          const result = await session.executeQuery(`DECLARE $inv AS Uint64; DECLARE $code AS Utf8;
+            SELECT status FROM pay_orders WHERE inv = $inv; SELECT code FROM pay_codes WHERE code = $code;`, keys, tx);
+          const [orders, codes] = result.resultSets.map(rs => TypedData.createNativeObjects(rs));
+          const status = orders[0]?.status;
+          if (status !== 'new' || codes.length) {
+            await session.rollbackTransaction(tx);
+            return status === 'paid';
+          }
+          await session.executeQuery(`DECLARE $code AS Utf8; DECLARE $left AS Int32; DECLARE $fmt AS Int32; DECLARE $def AS Int32;
+            DECLARE $until AS Uint64; DECLARE $created AS Uint64; DECLARE $inv AS Uint64;
+            INSERT INTO pay_codes (code, remaining, fmt_left, def_left, expires, created, inv)
+              VALUES ($code, $left, $fmt, $def, $until, $created, $inv);
+            UPDATE pay_orders SET status = 'paid', code = $code, paid = $created WHERE inv = $inv;`,
+            { ...keys, $left: TypedValues.int32(c.left), $fmt: TypedValues.int32(c.fmt), $def: TypedValues.int32(c.def),
+              $until: U64(c.until), $created: U64(c.created) }, { ...tx, commitTx: true });
+          return true;
+        } catch (error) {
+          await session.rollbackTransaction(tx).catch(() => undefined);
+          throw error;
+        }
+      });
     },
     /** Списывает одну единицу услуги (field: left | fmt | def) одной транзакцией и возвращает состояние кода ДО списания.
         Значение UNLIM и больше не уменьшается. */
@@ -321,9 +363,12 @@ module.exports.handler = async (event, context) => {
   const qs = event.queryStringParameters || {};
   if (event.httpMethod === 'OPTIONS') return { statusCode: 204, headers: head, body: '' };
   let db;
-  try { db = process.env.YDB_DATABASE ? ydbDb(context) : (mem = mem || memoryDb()); }
+  try { db = process.env.YDB_DATABASE ? ydbDb(context) : (process.env.ROBO_TEST === '1' ? (mem = mem || memoryDb()) : null); }
   catch (e) { return reply(500, { error: 'Оплата сейчас недоступна, попробуйте позже.' }, head); }
+  if (!db) return reply(503, { error: 'Хранилище оплаты не настроено.' }, head);
   if (qs.robokassa === 'result') {
+    if (!['GET', 'POST'].includes(event.httpMethod)) return text(405, 'method not allowed');
+    if (Buffer.byteLength(event.body || '') > 16000) return text(413, 'body too large');
     try { return await handleResult(formParams(event), db, process.env); }
     catch (e) { console.error('pay result', e && e.message); return text(500, 'error'); }
   }
@@ -332,7 +377,7 @@ module.exports.handler = async (event, context) => {
   if (event.isBase64Encoded) body = Buffer.from(body, 'base64').toString('utf8');
   if (body.length > 10000) return reply(413, { error: 'Слишком большой запрос.' }, head);
   try { body = JSON.parse(body); } catch (e) { return reply(400, { error: 'Запрос не разобран.' }, head); }
-  const ip = (event.requestContext && event.requestContext.identity && event.requestContext.identity.sourceIp) || h['X-Forwarded-For'] || '?';
+  const ip = (event.requestContext && event.requestContext.identity && event.requestContext.identity.sourceIp) || event.requestContext?.http?.sourceIp || '?';
   try {
     const [status, obj] = await handle(body, db, process.env, ip);
     return reply(status, obj, head);

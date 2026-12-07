@@ -9,8 +9,9 @@ import {
 import * as path from 'node:path'
 import * as fs from 'node:fs'
 import { pathToFileURL } from 'node:url'
+import { canNavigateGuest, isAppDocument, isWebURL } from './security'
 import { checkMail, type MailAccount } from './mail'
-import * as zlib from 'node:zlib'
+import { backupDestination, readBackupEntries } from './backup-import'
 import { summarizeLecture } from './claude'
 import { TransferServer } from './transfer'
 import { SyncServer, newPairing, syncLink, type SyncPairing } from './sync'
@@ -73,7 +74,7 @@ function logError(text: string) {
 }
 
 protocol.registerSchemesAsPrivileged([
-  { scheme: 'safu-file', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true, bypassCSP: true } }
+  { scheme: 'safu-file', privileges: { standard: true, secure: true, supportFetchAPI: true, stream: true } }
 ])
 
 // ---------- пути ----------
@@ -393,6 +394,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
       webviewTag: true,
       // в трее окно не рисует кадры впустую; таймеры почты и РУЗ всё равно срабатывают
       backgroundThrottling: true,
@@ -415,9 +417,11 @@ function createWindow() {
   })
   win.webContents.on('unresponsive', () => logError('renderer unresponsive'))
   win.webContents.on('will-navigate', (e, url) => {
-    if (!url.startsWith('safu-recover://')) return
+    if (isAppDocument(url, rendererURL())) return
     e.preventDefault()
-    void runRecovery(url.slice('safu-recover://'.length).replace(/\/+$/, ''))
+    if (url.startsWith('safu-recover://') && win?.webContents.getURL().startsWith('data:text/html;charset=utf-8,')) {
+      void runRecovery(url.slice('safu-recover://'.length).replace(/\/+$/, ''))
+    }
   })
   win.once('ready-to-show', () => {
     const hidden = process.argv.includes('--hidden')
@@ -455,11 +459,27 @@ function createWindow() {
 
   // ссылки из приложения (не из webview) открываются во внешнем браузере
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) shell.openExternal(url)
+    if (isWebURL(url)) void shell.openExternal(url).catch(() => undefined)
     return { action: 'deny' }
   })
 
-  win.webContents.on('did-attach-webview', (_e, wc) => setupSiteContents(wc))
+  win.webContents.on('will-redirect', (e, url) => { if (!isAppDocument(url, rendererURL())) e.preventDefault() })
+  win.webContents.on('will-attach-webview', (e, prefs, params) => {
+    const local = canNavigateGuest(params.src, true)
+    const site = canNavigateGuest(params.src, false)
+    const partition = String(params.partition || '')
+    if ((!local && !site) || (local && partition) || (site && partition !== SITES_PARTITION)) {
+      e.preventDefault()
+      return
+    }
+    delete prefs.preload
+    Object.assign(prefs, { nodeIntegration: false, nodeIntegrationInSubFrames: false, nodeIntegrationInWorker: false,
+      contextIsolation: true, sandbox: true, webSecurity: true, allowRunningInsecureContent: false, webviewTag: false })
+    if (site && params.preload) prefs.preload = path.join(__dirname, 'site-preload.js')
+  })
+  win.webContents.on('did-attach-webview', (_e, wc) => {
+    setupSiteContents(wc, wc.session !== session.fromPartition(SITES_PARTITION))
+  })
   win.webContents.on('did-finish-load', () => {
     if (pendingRoute) { win?.webContents.send('app:route', pendingRoute); pendingRoute = null }
   })
@@ -583,10 +603,14 @@ function toggleWidget(force?: boolean) {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
       backgroundThrottling: false
     }
   })
   widget.setAlwaysOnTop(true, 'floating')
+  widget.webContents.on('will-navigate', (e, url) => { if (!isAppDocument(url, rendererURL())) e.preventDefault() })
+  widget.webContents.on('will-redirect', (e, url) => { if (!isAppDocument(url, rendererURL())) e.preventDefault() })
+  widget.webContents.setWindowOpenHandler(() => ({ action: 'deny' }))
   widget.loadURL(rendererURL('widget'))
   widget.once('ready-to-show', () => widget?.showInactive())
   widget.on('moved', () => {
@@ -863,8 +887,10 @@ function setupSiteSession() {
   // сайты видят обычный Chrome: со словом «Electron» в адресе браузера некоторые страницы входа не пускают
   ses.setUserAgent(ses.getUserAgent().replace(/\s(Electron|safu-desktop|Arktika|arktika)\/\S+/g, ''))
   ses.setPermissionRequestHandler((_wc, permission, cb) => {
-    cb(['notifications', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen', 'media'].includes(permission))
+    cb(permission === 'fullscreen' || permission === 'clipboard-sanitized-write')
   })
+  ses.setPermissionCheckHandler((_wc, permission, origin) =>
+    isWebURL(origin) && (permission === 'fullscreen' || permission === 'clipboard-sanitized-write'))
   // загрузки с сайтов (Sakai, почта) — в «Файлы» приложения: в папку предмета, которую выбрали заранее,
   // в папку курса Sakai, который сейчас открыт (подсказывает интерфейс), иначе в «Загрузки»
   ses.on('will-download', (_e, item, wc) => {
@@ -896,19 +922,24 @@ function setupSiteSession() {
 /** Куда класть скачанное с конкретной страницы: интерфейс узнаёт открытый курс Sakai и присылает папку предмета */
 const downloadHints = new Map<number, string>()
 
-function setupSiteContents(wc: Electron.WebContents) {
+function setupSiteContents(wc: Electron.WebContents, local: boolean) {
+  const blockExternalNavigation = (e: Electron.Event, url: string) => {
+    if (!canNavigateGuest(url, local)) e.preventDefault()
+  }
+  wc.on('will-navigate', blockExternalNavigation)
+  wc.on('will-redirect', blockExternalNavigation)
   const wcId = wc.id
   wc.once('destroyed', () => downloadHints.delete(wcId))
   // ссылки «в новом окне» открываем в той же карточке — так работают Sakai и почта
   wc.setWindowOpenHandler(({ url }) => {
-    if (/^https?:/i.test(url)) win?.webContents.send('site:newWindow', { id: wc.id, url })
+    if (!local && isWebURL(url)) win?.webContents.send('site:newWindow', { id: wc.id, url })
     return { action: 'deny' }
   })
   wc.on('context-menu', (_e, p) => {
     const items: Electron.MenuItemConstructorOptions[] = []
     if (p.linkURL) {
       if (/^https?:/i.test(p.linkURL)) items.push({ label: 'Скачать в Файлы', click: () => wc.downloadURL(p.linkURL) })
-      items.push({ label: 'Открыть ссылку в браузере', click: () => shell.openExternal(p.linkURL) })
+      if (isWebURL(p.linkURL)) items.push({ label: 'Открыть ссылку в браузере', click: () => void shell.openExternal(p.linkURL).catch(() => undefined) })
       items.push({ label: 'Копировать ссылку', click: () => clipboard.writeText(p.linkURL) })
       items.push({ type: 'separator' })
     }
@@ -925,7 +956,7 @@ function setupSiteContents(wc: Electron.WebContents) {
     items.push({ type: 'separator' })
     items.push({ label: 'Назад', enabled: wc.navigationHistory.canGoBack(), click: () => wc.navigationHistory.goBack() })
     items.push({ label: 'Обновить', click: () => wc.reload() })
-    items.push({ label: 'Открыть в браузере', click: () => shell.openExternal(wc.getURL()) })
+    if (isWebURL(wc.getURL())) items.push({ label: 'Открыть в браузере', click: () => void shell.openExternal(wc.getURL()).catch(() => undefined) })
     Menu.buildFromTemplate(items).popup()
   })
 }
@@ -933,32 +964,52 @@ function setupSiteContents(wc: Electron.WebContents) {
 // ---------- IPC ----------
 
 function registerIPC() {
-  ipcMain.on('kv:all', e => { e.returnValue = kv })
-  ipcMain.on('kv:set', (_e, key: string, value: unknown) => {
+  const widgetChannels = new Set(['kv:all', 'kv:set', 'app:log', 'widget:ready', 'widget:open', 'widget:resize', 'widget:toggle'])
+  const allowed = (e: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent, channel: string) => {
+    const frame = e.senderFrame
+    if (!frame || frame !== e.sender.mainFrame || !isAppDocument(frame.url, rendererURL())) return false
+    return e.sender === win?.webContents || (e.sender === widget?.webContents && widgetChannels.has(channel))
+  }
+  const handle = <Args extends unknown[], Result>(channel: string,
+    listener: (event: Electron.IpcMainInvokeEvent, ...args: Args) => Result) => {
+    ipcMain.handle(channel, (e, ...args: Args) => {
+      if (!allowed(e, channel)) throw new Error('Вызов IPC запрещён')
+      return listener(e, ...args)
+    })
+  }
+  const on = <Args extends unknown[]>(channel: string, listener: (event: Electron.IpcMainEvent, ...args: Args) => void) => {
+    ipcMain.on(channel, (e, ...args: Args) => {
+      if (allowed(e, channel)) listener(e, ...args)
+      else if (channel === 'kv:all') e.returnValue = {}
+    })
+  }
+
+  on('kv:all', e => { e.returnValue = kv })
+  on('kv:set', (_e, key: string, value: unknown) => {
     if (value === undefined || value === null) delete kv[key]
     else kv[key] = value
     saveKVSoon()
   })
-  ipcMain.on('kv:replace', (_e, all: Record<string, unknown>) => {
+  on('kv:replace', (_e, all: Record<string, unknown>) => {
     kv = all || {}
     saveKVNow()
   })
 
-  ipcMain.handle('secret:get', (_e, key: string) => secrets[key] ?? null)
-  ipcMain.handle('secret:all', () => ({ ...secrets }))
-  ipcMain.handle('secret:set', (_e, key: string, value: string | null) => {
+  handle('secret:get', (_e, key: string) => secrets[key] ?? null)
+  handle('secret:all', () => ({ ...secrets }))
+  handle('secret:set', (_e, key: string, value: string | null) => {
     if (value == null) delete secrets[key]
     else secrets[key] = value
     saveSecrets()
     return true
   })
-  ipcMain.handle('secret:replace', (_e, all: Record<string, string>) => {
+  handle('secret:replace', (_e, all: Record<string, string>) => {
     secrets = all || {}
     saveSecrets()
     return true
   })
 
-  ipcMain.handle('net:fetch', (_e, r: FetchReq) => doFetch(r))
+  handle('net:fetch', (_e, r: FetchReq) => doFetch(r))
 
   // большие кеши (архив пар, расписание всей школы) — отдельными файлами, не в общем хранилище
   const cacheFile = (name: string) => {
@@ -967,10 +1018,10 @@ function registerIPC() {
     return path.join(dir, name.replace(/[^\w.-]/g, '_') + '.json')
   }
   // в фоне: архив пар и расписание всей школы бывают по несколько мегабайт
-  ipcMain.handle('cache:get', async (_e, name: string) => {
+  handle('cache:get', async (_e, name: string) => {
     try { return JSON.parse(await fs.promises.readFile(cacheFile(name), 'utf8')) } catch { return null }
   })
-  ipcMain.handle('cache:set', async (_e, name: string, value: unknown) => {
+  handle('cache:set', async (_e, name: string, value: unknown) => {
     const f = cacheFile(name)
     if (value == null) { try { await fs.promises.unlink(f) } catch { /* нет файла */ } return true }
     const tmp = f + '.' + Math.random().toString(36).slice(2) + '.tmp'
@@ -979,24 +1030,24 @@ function registerIPC() {
     return true
   })
 
-  ipcMain.handle('notify:show', (_e, n: Note) => { showNotification(n); return true })
-  ipcMain.handle('notify:schedule', (_e, prefix: string, list: Note[]) => {
+  handle('notify:show', (_e, n: Note) => { showNotification(n); return true })
+  handle('notify:schedule', (_e, prefix: string, list: Note[]) => {
     // заменить все запланированные с таким началом id на новый список
     scheduled = scheduled.filter(n => !(n.id || '').startsWith(prefix)).concat(list.filter(n => (n.at ?? 0) > Date.now()))
     armSoon()
     return scheduled.filter(n => (n.id || '').startsWith(prefix)).length
   })
-  ipcMain.handle('notify:list', () => scheduled)
+  handle('notify:list', () => scheduled)
 
-  ipcMain.handle('fs:root', () => filesRoot())
-  ipcMain.handle('fs:list', (_e, rel: string) => listDir(rel))
-  ipcMain.handle('fs:walk', (_e, rel: string) => walkFiles(rel))
-  ipcMain.handle('fs:mkdir', (_e, rel: string) => { fs.mkdirSync(inRoot(rel), { recursive: true }); return true })
-  ipcMain.handle('fs:ensureDirs', (_e, rels: string[]) => {
+  handle('fs:root', () => filesRoot())
+  handle('fs:list', (_e, rel: string) => listDir(rel))
+  handle('fs:walk', (_e, rel: string) => walkFiles(rel))
+  handle('fs:mkdir', (_e, rel: string) => { fs.mkdirSync(inRoot(rel), { recursive: true }); return true })
+  handle('fs:ensureDirs', (_e, rels: string[]) => {
     for (const r of rels) { try { fs.mkdirSync(inRoot(r), { recursive: true }) } catch { /* имя с запрещёнными символами */ } }
     return true
   })
-  ipcMain.handle('fs:import', async (_e, rel: string, folders = false) => {
+  handle('fs:import', async (_e, rel: string, folders = false) => {
     const r = await dialog.showOpenDialog(win!, {
       title: 'Добавить файлы',
       properties: folders ? ['openDirectory', 'multiSelections'] : ['openFile', 'multiSelections']
@@ -1004,14 +1055,14 @@ function registerIPC() {
     if (r.canceled) return []
     return copyInto(rel, r.filePaths)
   })
-  ipcMain.handle('fs:importPaths', (_e, rel: string, paths: string[]) => copyInto(rel, paths))
-  ipcMain.handle('fs:open', async (_e, rel: string) => (await shell.openPath(inRoot(rel))) || true)
-  ipcMain.handle('fs:openPath', async (_e, abs: string) => (await shell.openPath(abs)) || true)
-  ipcMain.handle('fs:reveal', (_e, rel: string) => { shell.showItemInFolder(inRoot(rel)); return true })
-  ipcMain.handle('fs:revealPath', (_e, abs: string) => { shell.showItemInFolder(abs); return true })
-  ipcMain.handle('fs:openRoot', async (_e, rel = '') => { await shell.openPath(inRoot(rel)); return true })
-  ipcMain.handle('fs:trash', async (_e, rel: string) => { await shell.trashItem(inRoot(rel)); return true })
-  ipcMain.handle('fs:rename', (_e, rel: string, name: string) => {
+  handle('fs:importPaths', (_e, rel: string, paths: string[]) => copyInto(rel, paths))
+  handle('fs:open', async (_e, rel: string) => (await shell.openPath(inRoot(rel))) || true)
+  handle('fs:openPath', async (_e, abs: string) => (await shell.openPath(abs)) || true)
+  handle('fs:reveal', (_e, rel: string) => { shell.showItemInFolder(inRoot(rel)); return true })
+  handle('fs:revealPath', (_e, abs: string) => { shell.showItemInFolder(abs); return true })
+  handle('fs:openRoot', async (_e, rel: string = '') => { await shell.openPath(inRoot(rel)); return true })
+  handle('fs:trash', async (_e, rel: string) => { await shell.trashItem(inRoot(rel)); return true })
+  handle('fs:rename', (_e, rel: string, name: string) => {
     const from = inRoot(rel)
     const safe = name.replace(/[\\/:*?"<>|]/g, '_').trim()
     if (!safe) throw new Error('Пустое имя')
@@ -1019,7 +1070,7 @@ function registerIPC() {
     fs.renameSync(from, to)
     return path.relative(filesRoot(), to).split(path.sep).join('/')
   })
-  ipcMain.handle('fs:move', (_e, rel: string, toDirRel: string) => {
+  handle('fs:move', (_e, rel: string, toDirRel: string) => {
     const from = inRoot(rel)
     const dir = inRoot(toDirRel)
     fs.mkdirSync(dir, { recursive: true })
@@ -1027,22 +1078,22 @@ function registerIPC() {
     fs.renameSync(from, to)
     return path.relative(filesRoot(), to).split(path.sep).join('/')
   })
-  ipcMain.handle('fs:readText', (_e, rel: string) => fs.readFileSync(inRoot(rel), 'utf8'))
-  ipcMain.handle('fs:writeText', (_e, rel: string, text: string) => {
+  handle('fs:readText', (_e, rel: string) => fs.readFileSync(inRoot(rel), 'utf8'))
+  handle('fs:writeText', (_e, rel: string, text: string) => {
     const p = inRoot(rel)
     fs.mkdirSync(path.dirname(p), { recursive: true })
     fs.writeFileSync(p, text, 'utf8')
     return true
   })
-  ipcMain.handle('fs:writeBase64', (_e, rel: string, b64: string) => {
+  handle('fs:writeBase64', (_e, rel: string, b64: string) => {
     const p = inRoot(rel)
     fs.mkdirSync(path.dirname(p), { recursive: true })
     fs.writeFileSync(p, Buffer.from(b64, 'base64'))
     return true
   })
-  ipcMain.handle('fs:readBase64', (_e, rel: string) => fs.readFileSync(inRoot(rel)).toString('base64'))
-  ipcMain.handle('fs:exists', (_e, rel: string) => { try { return fs.existsSync(inRoot(rel)) } catch { return false } })
-  ipcMain.handle('fs:thumb', async (_e, rel: string, size = 256) => {
+  handle('fs:readBase64', (_e, rel: string) => fs.readFileSync(inRoot(rel)).toString('base64'))
+  handle('fs:exists', (_e, rel: string) => { try { return fs.existsSync(inRoot(rel)) } catch { return false } })
+  handle('fs:thumb', async (_e, rel: string, size: number = 256) => {
     try {
       const img = await nativeImage.createThumbnailFromPath(inRoot(rel), { width: size, height: size })
       return img.isEmpty() ? null : img.toDataURL()
@@ -1050,21 +1101,21 @@ function registerIPC() {
       return null
     }
   })
-  ipcMain.handle('fs:chooseRoot', async () => {
+  handle('fs:chooseRoot', async () => {
     const r = await dialog.showOpenDialog(win!, { title: 'Папка для файлов Арктики', properties: ['openDirectory', 'createDirectory'] })
     if (r.canceled || !r.filePaths[0]) return null
     kv['files.root'] = r.filePaths[0]
     saveKVNow()
     return r.filePaths[0]
   })
-  ipcMain.handle('fs:dragOut', (e, rel: string) => {
+  handle('fs:dragOut', (e, rel: string) => {
     try {
       e.sender.startDrag({ file: inRoot(rel), icon: appIcon()?.resize({ width: 32, height: 32 }) || nativeImage.createEmpty() })
     } catch { /* ничего */ }
     return true
   })
 
-  ipcMain.handle('dialog:save', async (_e, opts: { name: string; text?: string; base64?: string; filters?: Electron.FileFilter[] }) => {
+  handle('dialog:save', async (_e, opts: { name: string; text?: string; base64?: string; filters?: Electron.FileFilter[] }) => {
     const r = await dialog.showSaveDialog(win!, {
       defaultPath: path.join(app.getPath('documents'), opts.name),
       filters: opts.filters
@@ -1074,18 +1125,18 @@ function registerIPC() {
     else fs.writeFileSync(r.filePath, opts.text ?? '', 'utf8')
     return r.filePath
   })
-  ipcMain.handle('dialog:open', async (_e, opts: { filters?: Electron.FileFilter[]; base64?: boolean }) => {
+  handle('dialog:open', async (_e, opts: { filters?: Electron.FileFilter[]; base64?: boolean }) => {
     const r = await dialog.showOpenDialog(win!, { properties: ['openFile'], filters: opts.filters })
     if (r.canceled || !r.filePaths[0]) return null
     const p = r.filePaths[0]
     return { path: p, name: path.basename(p), data: opts.base64 ? fs.readFileSync(p).toString('base64') : fs.readFileSync(p, 'utf8') }
   })
 
-  ipcMain.handle('shell:open', (_e, url: string) => { if (/^(https?|mailto|tel|yandexmaps):/i.test(url)) shell.openExternal(url); return true })
-  ipcMain.handle('clipboard:write', (_e, text: string) => { clipboard.writeText(text); return true })
-  ipcMain.handle('clipboard:read', () => clipboard.readText())
+  handle('shell:open', (_e, url: string) => { if (/^(https?|mailto|tel|yandexmaps):/i.test(url)) shell.openExternal(url); return true })
+  handle('clipboard:write', (_e, text: string) => { clipboard.writeText(text); return true })
+  handle('clipboard:read', () => clipboard.readText())
 
-  ipcMain.handle('app:info', () => ({
+  handle('app:info', () => ({
     version: app.getVersion(),
     platform: process.platform,
     electron: process.versions.electron,
@@ -1097,12 +1148,12 @@ function registerIPC() {
     // как сейчас рисуется окно: enabled — видеокартой, остальное — процессором (будет рывками)
     gpu: { safe: !!gpuState.safe, compositing: String((app.getGPUFeatureStatus() as any).gpu_compositing || ''), raster: String((app.getGPUFeatureStatus() as any).rasterization || '') }
   }))
-  ipcMain.handle('app:gpuSafe', (_e, safe: boolean) => { saveGpuState({ safe }); return safe })
-  ipcMain.handle('app:autostart', (_e, on: boolean) => { app.setLoginItemSettings({ openAtLogin: on, args: ['--hidden'] }); return on })
-  ipcMain.handle('app:quit', () => { quitting = true; app.quit() })
-  ipcMain.handle('app:relaunch', () => { quitting = true; app.relaunch(); app.exit(0) })
-  ipcMain.handle('app:show', (_e, route?: string) => { showMain(route); return true })
-  ipcMain.handle('app:badge', (_e, count: number) => {
+  handle('app:gpuSafe', (_e, safe: boolean) => { saveGpuState({ safe }); return safe })
+  handle('app:autostart', (_e, on: boolean) => { app.setLoginItemSettings({ openAtLogin: on, args: ['--hidden'] }); return on })
+  handle('app:quit', () => { quitting = true; app.quit() })
+  handle('app:relaunch', () => { quitting = true; app.relaunch(); app.exit(0) })
+  handle('app:show', (_e, route?: string) => { showMain(route); return true })
+  handle('app:badge', (_e, count: number) => {
     // число на значке в панели задач (как бейдж непрочитанных на iPhone)
     if (!win) return
     if (process.platform === 'win32') {
@@ -1116,37 +1167,37 @@ function registerIPC() {
       app.setBadgeCount(count)
     }
   })
-  ipcMain.handle('app:titlebar', (_e, opts: { color: string; symbol: string }) => {
+  handle('app:titlebar', (_e, opts: { color: string; symbol: string }) => {
     try { win?.setTitleBarOverlay({ color: opts.color, symbolColor: opts.symbol, height: 40 }) } catch { /* не Windows */ }
   })
-  ipcMain.handle('app:mica', (_e, on: boolean) => {
+  handle('app:mica', (_e, on: boolean) => {
     kv['ui.mica'] = on
     saveKVSoon()
     try { win?.setBackgroundMaterial(on ? 'mica' : 'none') } catch { /* Windows 10 */ }
   })
-  ipcMain.handle('app:flash', () => { win?.flashFrame(true) })
+  handle('app:flash', () => { win?.flashFrame(true) })
   // интерфейс собрался — сторож больше не нужен
-  ipcMain.on('app:ready', () => { rendererReady = true; recoverTries = 0; if (watchdog) { clearTimeout(watchdog); watchdog = null } })
-  ipcMain.on('app:log', (_e, text: string) => logError(`renderer: ${String(text).slice(0, 2000)}`))
-  ipcMain.handle('app:recover', (_e, action: string) => runRecovery(action))
+  on('app:ready', () => { rendererReady = true; recoverTries = 0; if (watchdog) { clearTimeout(watchdog); watchdog = null } })
+  on('app:log', (_e, text: string) => logError(`renderer: ${String(text).slice(0, 2000)}`))
+  handle('app:recover', (_e, action: string) => runRecovery(action))
 
-  ipcMain.handle('tray:update', (_e, s: { tooltip: string; line: string }) => {
+  handle('tray:update', (_e, s: { tooltip: string; line: string }) => {
     trayState = s
     refreshTray()
   })
-  ipcMain.handle('widget:toggle', (_e, on?: boolean) => { toggleWidget(on); refreshTray(); return !!widget })
-  ipcMain.handle('widget:state', () => !!widget)
-  ipcMain.on('widget:push', (_e, payload: unknown) => widget?.webContents.send('widget:data', payload))
-  ipcMain.on('widget:ready', () => win?.webContents.send('widget:wants'))
-  ipcMain.on('widget:open', (_e, route?: string) => showMain(route))
-  ipcMain.on('widget:resize', (_e, h: number) => {
+  handle('widget:toggle', (_e, on?: boolean) => { toggleWidget(on); refreshTray(); return !!widget })
+  handle('widget:state', () => !!widget)
+  on('widget:push', (_e, payload: unknown) => widget?.webContents.send('widget:data', payload))
+  on('widget:ready', () => win?.webContents.send('widget:wants'))
+  on('widget:open', (_e, route?: string) => showMain(route))
+  on('widget:resize', (_e, h: number) => {
     if (!widget) return
     const b = widget.getBounds()
     widget.setBounds({ ...b, height: Math.max(60, Math.min(400, Math.round(h))) })
   })
 
   // резервная копия с iPhone (.safubackup — zip): настройки отдаём интерфейсу, файлы кладём в папку файлов
-  ipcMain.handle('backup:readIOS', async (_e, given?: string) => {
+  handle('backup:readIOS', async (_e, given?: string) => {
     let file = given
     if (!file) {
       const r = await dialog.showOpenDialog(win!, { title: 'Резервная копия Арктики', properties: ['openFile'], filters: [{ name: 'Копия Арктики', extensions: ['safubackup', 'safu', 'zip', 'json'] }] })
@@ -1155,38 +1206,31 @@ function registerIPC() {
     }
     const buf = fs.readFileSync(file)
     if (buf[0] !== 0x50 || buf[1] !== 0x4b) return { kind: 'text', name: path.basename(file), text: buf.toString('utf8') }
-    let eocd = -1
-    for (let i = buf.length - 22; i >= Math.max(0, buf.length - 70000); i--) if (buf.readUInt32LE(i) === 0x06054b50) { eocd = i; break }
-    if (eocd < 0) throw new Error('Повреждённый архив')
-    let count = buf.readUInt16LE(eocd + 10)
-    let cd = buf.readUInt32LE(eocd + 16)
+    const entries = readBackupEntries(buf)
     let plist: string | null = null
     let files = 0
-    const root = filesRoot()
-    for (let n = 0; n < count; n++) {
-      if (buf.readUInt32LE(cd) !== 0x02014b50) break
-      const method = buf.readUInt16LE(cd + 10)
-      const csize = buf.readUInt32LE(cd + 20)
-      const nameLen = buf.readUInt16LE(cd + 28), extraLen = buf.readUInt16LE(cd + 30), commentLen = buf.readUInt16LE(cd + 32)
-      const local = buf.readUInt32LE(cd + 42)
-      const name = buf.toString('utf8', cd + 46, cd + 46 + nameLen)
-      cd += 46 + nameLen + extraLen + commentLen
-      const lNameLen = buf.readUInt16LE(local + 26), lExtra = buf.readUInt16LE(local + 28)
-      const start = local + 30 + lNameLen + lExtra
-      const raw = buf.subarray(start, start + csize)
-      const data = method === 8 ? zlib.inflateRawSync(raw) : raw
-      if (name === 'data.plist') plist = Buffer.from(data).toString('base64')
-      else if (name.startsWith('files/') && !name.includes('..') && !name.endsWith('/')) {
-        const dest = path.join(root, ...name.slice(6).split('/'))
+    const root = fs.realpathSync(filesRoot())
+    for (const entry of entries) {
+      if (entry.name === 'data.plist') {
+        plist = entry.read().toString('base64')
+      } else {
+        const dest = backupDestination(root, entry.name)
         fs.mkdirSync(path.dirname(dest), { recursive: true })
-        if (!fs.existsSync(dest)) { fs.writeFileSync(dest, data); files++ }
+        if (fs.existsSync(dest)) continue
+        const data = entry.read()
+        try {
+          fs.writeFileSync(dest, data, { flag: 'wx' })
+          files++
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'EEXIST') throw error
+        }
       }
     }
     return { kind: 'ios', name: path.basename(file), plist, files }
   })
 
   // перенос с iPhone по QR: свой маленький сервер в домашней сети — только пока открыт экран с кодом
-  ipcMain.handle('transfer:start', async () => {
+  handle('transfer:start', async () => {
     transfer?.stop()
     const t = new TransferServer({
       name: os.hostname(),
@@ -1206,58 +1250,58 @@ function registerIPC() {
       throw e
     }
   })
-  ipcMain.handle('transfer:stop', () => { transfer?.stop(); transfer = null; return true })
+  handle('transfer:stop', () => { transfer?.stop(); transfer = null; return true })
 
   // синхронизация с iPhone: новая связка (старый код перестаёт работать), показать код ещё раз, отвязать
-  ipcMain.handle('sync:pair', async () => {
+  handle('sync:pair', async () => {
     secrets['sync.pair'] = JSON.stringify(newPairing())
     saveSecrets()
     return currentSyncLink()
   })
-  ipcMain.handle('sync:link', () => currentSyncLink())
-  ipcMain.handle('sync:unpair', () => {
+  handle('sync:link', () => currentSyncLink())
+  handle('sync:unpair', () => {
     delete secrets['sync.pair']
     saveSecrets()
     return true
   })
-  ipcMain.on('sync:askReply', (_e, rid: string, ok: boolean) => {
+  on('sync:askReply', (_e, rid: string, ok: boolean) => {
     pairAsks.get(rid)?.(!!ok)
     pairAsks.delete(rid)
   })
   // брандмауэр: проверить (без прав администратора) и разрешить (одно окно UAC)
-  ipcMain.handle('sync:firewall', () => firewallStatus(process.execPath))
-  ipcMain.handle('sync:firewallFix', () => firewallFix(process.execPath))
+  handle('sync:firewall', () => firewallStatus(process.execPath))
+  handle('sync:firewallFix', () => firewallFix(process.execPath))
   // для экрана синхронизации: адреса компьютера, порт и когда телефон последний раз его искал
-  ipcMain.handle('sync:stats', async () => {
+  handle('sync:stats', async () => {
     const s = await ensureSync().catch(() => null)
     return { hosts: s?.hosts ?? [], port: s?.port ?? 0, seenAt: syncSeen.at, seenFrom: syncSeen.from, name: os.hostname() }
   })
-  ipcMain.on('sync:reply', (_e, rid: string, r: { ok: boolean; result?: unknown; error?: string }) => {
+  on('sync:reply', (_e, rid: string, r: { ok: boolean; result?: unknown; error?: string }) => {
     syncWaiters.get(rid)?.(r)
     syncWaiters.delete(rid)
   })
 
-  ipcMain.handle('ai:summarize', async (_e, r: { subject: string; minutes: number; style: string; transcript: string }) => {
+  handle('ai:summarize', async (_e, r: { subject: string; minutes: number; style: string; transcript: string }) => {
     const apiKey = secrets['claude.key']
     if (!apiKey) return { ok: false, error: 'Добавь ключ Claude API в настройках лекций' }
     return summarizeLecture({ ...r, apiKey })
   })
 
-  ipcMain.handle('mail:check', (_e, acc: MailAccount) => checkMail(acc))
+  handle('mail:check', (_e, acc: MailAccount) => checkMail(acc))
 
-  ipcMain.handle('sites:clear', async () => {
+  handle('sites:clear', async () => {
     await session.fromPartition(SITES_PARTITION).clearStorageData()
     // и сохранённый вход тоже — иначе он вернётся при следующем запуске
     delete secrets[SESSION_COOKIES]
     saveSecrets()
     return true
   })
-  ipcMain.on('sites:downloadHint', (_e, id: number, rel: string | null) => {
+  on('sites:downloadHint', (_e, id: number, rel: string | null) => {
     if (typeof id !== 'number') return
     if (typeof rel === 'string' && rel) downloadHints.set(id, rel)
     else downloadHints.delete(id)
   })
-  ipcMain.handle('sites:preload', () => pathToFileURL(path.join(__dirname, 'site-preload.js')).toString())
+  handle('sites:preload', () => pathToFileURL(path.join(__dirname, 'site-preload.js')).toString())
 }
 
 /** Красный кружок с числом для значка в панели задач */
@@ -1291,13 +1335,17 @@ app.whenReady().then(() => {
   loadScheduled()
 
   // файлы предметов показываются в приложении через safu-file://
-  protocol.handle('safu-file', req => {
+  protocol.handle('safu-file', async req => {
     try {
       const u = new URL(req.url)
       const rel = decodeURIComponent(u.pathname.replace(/^\/+/, ''))
       const host = decodeURIComponent(u.host)
       const p = inRoot(host === 'root' ? rel : path.posix.join(host, rel))
-      return net.fetch(pathToFileURL(p).toString())
+      const response = await net.fetch(pathToFileURL(p).toString())
+      if (!/\.(?:html?|svg|xhtml)$/i.test(p)) return response
+      const headers = new Headers(response.headers)
+      headers.set('Content-Security-Policy', "sandbox allow-scripts; default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline' safu-file:; img-src safu-file: data:; media-src safu-file:; base-uri 'none'; form-action 'none'")
+      return new Response(response.body, { status: response.status, headers })
     } catch {
       return new Response('not found', { status: 404 })
     }

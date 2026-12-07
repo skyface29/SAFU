@@ -1,0 +1,6 @@
+CREATE TABLE IF NOT EXISTS search_limits (
+    bucket Utf8 NOT NULL,
+    hits Uint32 NOT NULL,
+    expires Uint64 NOT NULL,
+    PRIMARY KEY (bucket)
+) WITH (TTL = Interval("PT1H") ON expires AS SECONDS);
