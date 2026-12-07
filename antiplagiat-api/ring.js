@@ -1,7 +1,7 @@
 // «Кольцо САФУ» — общая база работ, которые студенты добавили сами (функция Yandex Cloud, Node.js 22, index.handler).
 // Страница присылает «отпечатки» текста — числа-хеши троек основ слов (см. fingerprints в site/antiplagiat/engine.js).
 // По отпечаткам находятся работы с общими кусками, и наружу отдаются только эти куски с небольшим запасом вокруг:
-// чужую работу целиком получить нельзя. Удалить свою работу можно ключом, который выдаётся при добавлении.
+// каждый отдельный ответ ограничивает отрывок; это не гарантия анонимности. Удалить свою работу можно ключом, который выдаётся при добавлении.
 //
 // Хранилище — YDB (переменная YDB_DATABASE, доступ через сервисный аккаунт функции, нужен пакет ydb-sdk).
 // Таблицы создаются сами: ring_docs(id, title, text, created, owner, fps, meta) и ring_fp(fp, doc, pos).
@@ -10,7 +10,7 @@
 const crypto = require('crypto');
 
 const ORIGINS = ['https://arktika-app.ru', 'https://www.arktika-app.ru', 'http://localhost:8790'];
-const MAX_TEXT = 600000, MAX_FPS = 40000, MIN_HITS = 6, TOP = 8, WIN = 350, MAX_EXCERPT = 40000, CHUNK = 2000;
+const MAX_TEXT = 600000, MAX_FPS = 40000, MIN_HITS = 6, TOP = 8, WIN = 350, MAX_EXCERPT = 1800, CHUNK = 2000;
 const ADDS_PER_HOUR = 20;
 
 function cors(origin) {
@@ -32,19 +32,30 @@ function excerpt(text, positions) {
     const last = wins[wins.length - 1];
     if (last && a <= last[1]) last[1] = Math.max(last[1], b); else wins.push([a, b]);
   }
-  let out = '', used = 0;
+  let out = '';
+  const limit = Math.min(MAX_EXCERPT, Math.floor(text.length * .15));
   for (const [a, b] of wins) {
-    if (used + (b - a) > MAX_EXCERPT) break;
-    out += (out ? '\n…\n' : '') + text.slice(a, b); used += b - a;
+    const sep = out ? '\n…\n' : '', remaining = limit - out.length - sep.length;
+    if (remaining <= 0) break;
+    out += sep + text.slice(a, Math.min(b, a + remaining));
   }
   return out;
 }
 
-const addsByIp = new Map();   // мягкое ограничение на экземпляр функции
-function tooManyAdds(ip) {
-  const now = Date.now(), list = (addsByIp.get(ip) || []).filter(t => now - t < 3600e3);
-  list.push(now); addsByIp.set(ip, list);
-  return list.length > ADDS_PER_HOUR;
+const limits = new Map(), HOUR = 3600e3;
+function rateExceeded(key, limit) {
+  const now = Date.now(), old = limits.get(key);
+  if (old && old.until > now) {
+    if (old.count >= limit) return true;
+    old.count++;
+    return false;
+  }
+  if (limits.size >= 4096) {
+    for (const [k,v] of limits) if (v.until <= now) limits.delete(k);
+    if (limits.size >= 4096) return true;
+  }
+  limits.set(key, { count: 1, until: now + HOUR });
+  return false;
 }
 
 /** Карточка работы: только короткие строки из белого списка полей. */
@@ -53,7 +64,7 @@ function cleanMeta(m) {
   const out = {};
   if (!m || typeof m !== 'object') return out;
   for (const [k, max] of Object.entries(META_FIELDS)) {
-    const v = String(m[k] == null ? '' : m[k]).replace(/\s+/g, ' ').trim().slice(0, max);
+    const v = typeof m[k] === 'string' ? scrub(m[k]).replace(/\s+/g, ' ').trim().slice(0, max) : '';
     if (v) out[k] = v;
   }
   if (out.year && !/^20\d\d$/.test(out.year)) delete out.year;
@@ -62,8 +73,10 @@ function cleanMeta(m) {
 /** Вторая линия защиты после страницы: фамилии с инициалами («Иванов И. И.», «И. И. Иванов») заменяются на «[ФИО]».
     Длина текста не меняется — позиции отпечатков остаются верными. */
 function scrub(text) {
-  const mask = m => '[ФИО]'.padEnd(m.length, ' ').slice(0, m.length);
+  const mask = m => '[скрыто]'.padEnd(m.length, ' ').slice(0, m.length);
   return text
+    .replace(/[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}/gi, mask)
+    .replace(/(?:\+7|8)[ \t-]*(?:\([0-9]{3}\)|[0-9]{3})(?:[ \t-]*[0-9]){7}(?![0-9])/g, mask)
     .replace(/[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?\s+[А-ЯЁ]\.\s?[А-ЯЁ]\./g, mask)
     .replace(/[А-ЯЁ]\.\s?[А-ЯЁ]\.\s?[А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?/g, mask);
 }
@@ -81,16 +94,18 @@ async function handle(body, db, ip) {
       if (!Array.isArray(f) || !isU32(f[0]) || !isU32(f[1]) || f[1] >= text.length) return [400, { error: 'Не удалось разобрать текст.' }];
       if (!seen.has(f[0])) seen.set(f[0], f[1]);
     }
-    if (tooManyAdds(ip)) return [429, { error: 'Слишком много работ за час. Попробуйте позже.' }];
+    if (seen.size < 30) return [400, { error: 'Не удалось разобрать текст.' }];
+    if (rateExceeded('add:' + ip, ADDS_PER_HOUR)) return [429, { error: 'Слишком много работ за час. Попробуйте позже.' }];
     const id = randomId(9), key = randomId(15);
     const fps = [...seen.entries()].map(([fp, pos]) => ({ fp, pos }));
-    await db.add({ id, title: scrub(title).replace(/\[ФИО\]\s*/g, '').trim(), text: scrub(text), created: Date.now(), owner: sha(key), fps, meta: cleanMeta(body.meta) });
+    await db.add({ id, title: scrub(title).trim(), text: scrub(text), created: Date.now(), owner: sha(key), fps, meta: cleanMeta(body.meta) });
     return [200, { id, key }];
   }
   if (action === 'query') {
-    if (!Array.isArray(body.fps) || body.fps.length > MAX_FPS) return [400, { error: 'Слишком большой запрос.' }];
+    if (!Array.isArray(body.fps) || body.fps.length > 20000) return [400, { error: 'Слишком большой запрос.' }];
     const list = [...new Set(body.fps.filter(isU32))];
-    if (!list.length) return [200, { docs: [] }];
+    if (list.length < MIN_HITS) return [200, { docs: [] }];
+    if (rateExceeded('query:' + ip, 120)) return [429, { error: 'Слишком много проверок. Попробуйте позже.' }];
     const counts = await db.counts(list);
     const top = [...counts.entries()].filter(([, n]) => n >= MIN_HITS).sort((a, b) => b[1] - a[1]).slice(0, TOP);
     const docs = [];
@@ -98,18 +113,23 @@ async function handle(body, db, ip) {
       const d = await db.get(id);
       if (!d) continue;
       const pos = await db.positions(id, list);
-      docs.push({ id, title: d.title, year: new Date(Number(d.created)).getFullYear(), meta: d.meta || {}, hits, excerpt: excerpt(d.text, pos) });
+      docs.push({ title: scrub(d.title || ''), year: new Date(Number(d.created)).getFullYear(), meta: cleanMeta(d.meta), hits, excerpt: excerpt(scrub(d.text || ''), pos) });
     }
     return [200, { docs }];
   }
   if (action === 'stats') {
+    if (rateExceeded('stats:' + ip, 120)) return [429, { error: 'Попробуйте позже.' }];
     return [200, { docs: db.size ? await db.size() : null }];
   }
   if (action === 'delete') {
-    const d = body.id && await db.get(String(body.id));
+    if (typeof body.id !== 'string' || !/^[A-Za-z0-9_-]{12}$/.test(body.id) ||
+        typeof body.key !== 'string' || !/^[A-Za-z0-9_-]{20}$/.test(body.key)) return [400, { error: 'Неверный код работы или ключ удаления.' }];
+    if (rateExceeded('delete:' + ip, 80)) return [429, { error: 'Попробуйте позже.' }];
+    const d = await db.get(body.id);
     if (!d) return [404, { error: 'Работа не найдена — возможно, уже удалена.' }];
-    if (sha(body.key || '') !== d.owner) return [403, { error: 'Неверный ключ удаления.' }];
-    await db.remove(String(body.id), d.fps);
+    const hash = Buffer.from(d.owner || '', 'hex');
+    if (hash.length !== 32 || !crypto.timingSafeEqual(Buffer.from(sha(body.key), 'hex'), hash)) return [403, { error: 'Неверный ключ удаления.' }];
+    await db.remove(body.id, d.fps);
     return [200, { ok: true }];
   }
   return [400, { error: 'Неизвестное действие.' }];
@@ -227,10 +247,12 @@ module.exports.handler = async (event, context) => {
   if (event.httpMethod === 'OPTIONS') return { statusCode: 204, headers: head, body: '' };
   if (event.httpMethod !== 'POST') return reply(405, { error: 'Только POST.' }, head);
   let body = event.body || '';
+  const limit = 3000000;
+  if (Buffer.byteLength(body) > (event.isBase64Encoded ? Math.ceil(limit * 4 / 3) + 4 : limit)) return reply(413, { error: 'Слишком большой запрос.' }, head);
   if (event.isBase64Encoded) body = Buffer.from(body, 'base64').toString('utf8');
-  if (body.length > 3e6) return reply(413, { error: 'Слишком большой запрос.' }, head);
+  if (Buffer.byteLength(body) > limit) return reply(413, { error: 'Слишком большой запрос.' }, head);
   try { body = JSON.parse(body); } catch (e) { return reply(400, { error: 'Запрос не разобран.' }, head); }
-  const ip = (event.requestContext && event.requestContext.identity && event.requestContext.identity.sourceIp) || h['X-Forwarded-For'] || '?';
+  const ip = event.requestContext?.identity?.sourceIp || '?';
   try {
     const db = process.env.YDB_DATABASE ? ydbDb(context) : (mem = mem || memoryDb());
     const [status, obj] = await handle(body, db, ip);

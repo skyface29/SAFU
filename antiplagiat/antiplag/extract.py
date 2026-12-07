@@ -123,11 +123,30 @@ def _run_hidden(run):
     return None
 
 
+_MAX_DOCX_XML = 16 * 1024 * 1024
+_MAX_DOCX_ENTRIES = 4096
+
+
+class _DocumentTree(ET.TreeBuilder):
+    def doctype(self, name, pubid, system):
+        raise ValueError("DTD не поддерживается в документах Word.")
+
+
 def docx_to_text(data):
     """Читает .docx. Возвращает (текст без скрытых вставок, сведения о скрытых вставках)."""
     with zipfile.ZipFile(io.BytesIO(data)) as zf:
-        xml = zf.read("word/document.xml")
-    root = ET.fromstring(xml)
+        entries = zf.infolist()
+        if len(entries) > _MAX_DOCX_ENTRIES:
+            raise ValueError("Слишком много частей документа Word.")
+        main = [info for info in entries if info.filename == "word/document.xml"]
+        if len(main) != 1 or main[0].file_size > _MAX_DOCX_XML:
+            raise ValueError("Главная часть документа Word отсутствует или слишком большая.")
+        with zf.open(main[0]) as member:
+            xml = member.read(_MAX_DOCX_XML + 1)
+        if len(xml) > _MAX_DOCX_XML:
+            raise ValueError("Главная часть документа Word слишком большая.")
+    parser = ET.XMLParser(target=_DocumentTree())
+    root = ET.fromstring(xml, parser=parser)
     paragraphs = []
     hidden = {}
     hidden_chars = 0

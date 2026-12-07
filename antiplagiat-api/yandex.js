@@ -5,6 +5,10 @@
 'use strict';
 const dns = require('dns').promises;
 const net = require('net');
+const http = require('node:http');
+const https = require('node:https');
+const zlib = require('node:zlib');
+const crypto = require('node:crypto');
 
 const ORIGINS = ['https://arktika-app.ru', 'https://www.arktika-app.ru', 'http://localhost:8790'];
 const POST_OK = ['https://cyberleninka.ru/api/search'];   // POST — только поиск КиберЛенинки
@@ -21,62 +25,111 @@ function cors(origin) {
 }
 const json = (status, obj, head) => ({ statusCode: status, headers: { ...head, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, body: JSON.stringify(obj) });
 
-function privateIp(ip) {
-  if (net.isIPv4(ip)) {
-    const [a, b] = ip.split('.').map(Number);
-    return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19));
-  }
-  const v = ip.toLowerCase();
-  if (v.startsWith('::ffff:')) return privateIp(v.slice(7));
-  return v === '::' || v === '::1' || v.startsWith('fc') || v.startsWith('fd') || v.startsWith('fe8') || v.startsWith('fe9') ||
-    v.startsWith('fea') || v.startsWith('feb') || v.startsWith('64:ff9b') || v.startsWith('ff');
-}
+const localNetworks = new net.BlockList();
+for (const [ip, bits] of [
+  ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.88.99.0', 24], ['192.168.0.0', 16],
+  ['198.18.0.0', 15], ['198.51.100.0', 24], ['203.0.113.0', 24], ['224.0.0.0', 3],
+]) localNetworks.addSubnet(ip, bits, 'ipv4');
+for (const [ip, bits] of [
+  ['2001::', 23], ['2001:db8::', 32], ['2002::', 16], ['3fff::', 20],
+]) localNetworks.addSubnet(ip, bits, 'ipv6');
+const publicV6 = new net.BlockList();
+publicV6.addSubnet('2000::', 3, 'ipv6');
+const publicAddress = ({ address, family }) => {
+  if (net.isIP(address) !== family) return false;
+  const type = family === 4 ? 'ipv4' : 'ipv6';
+  return (family === 4 || publicV6.check(address, type)) && !localNetworks.check(address, type);
+};
+const fail = (message, code) => Object.assign(new Error(message), { code });
+const deadline = (promise, signal) => new Promise((resolve, reject) => {
+  const abort = () => reject(signal.reason);
+  if (signal.aborted) { abort(); return; }
+  signal.addEventListener('abort', abort, { once: true });
+  promise.then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
+});
 
-/** Разрешён ли адрес: обычный веб-адрес, имя ведёт только на адреса открытого интернета. */
-async function checkUrl(raw) {
+/** Resolve once per hop, reject mixed public/private responses, and pin the answer at connect time. */
+async function checkUrl(raw, signal, lookup = dns.lookup) {
   let u;
-  try { u = new URL(raw); } catch (e) { return null; }
-  if (!/^https?:$/.test(u.protocol) || u.port || u.username || u.password) return null;
-  const host = u.hostname;
-  if (!host.includes('.') || net.isIP(host.replace(/^\[|\]$/g, ''))) return null;
+  try { u = new URL(raw); } catch { return null; }
+  if (u.href.length > 4096 || !/^https?:$/.test(u.protocol) || u.port || u.username || u.password) return null;
+  const host = u.hostname.toLowerCase().replace(/\.$/, '');
+  if (!host.includes('.') || net.isIP(host.replace(/^\[|\]$/g, '')) || /(^|\.)(localhost|local|internal|lan|home|arpa)$/.test(host)) return null;
   let addrs;
-  try { addrs = await dns.lookup(host, { all: true }); } catch (e) { return null; }
-  if (!addrs.length || addrs.some(a => privateIp(a.address))) return null;
-  return u;
+  try { addrs = await deadline(lookup(host, { all: true, order: 'ipv4first' }), signal); } catch { return null; }
+  if (!addrs.length || !addrs.every(publicAddress)) return null;
+  return { url: u, address: addrs[0] };
 }
 
-/** Запрос с ручным переходом по переадресациям: каждый новый адрес тоже проверяется. */
-async function grab(url, init) {
+function requestPinned({ url, address }, init, signal) {
+  const client = url.protocol === 'https:' ? https : http;
+  return new Promise((resolve, reject) => {
+    const req = client.request(url, {
+      method: init.method, headers: { ...init.headers, 'Accept-Encoding': 'identity' },
+      signal, agent: false, maxHeaderSize: 16384, autoSelectFamily: false, family: address.family,
+      // Preserve the URL hostname, Host header and TLS verification; only replace DNS.
+      lookup: (_host, _opts, cb) => cb(null, address.address, address.family),
+    }, resolve);
+    req.once('error', reject);
+    req.end(init.body);
+  });
+}
+
+async function grab(url, init, { lookup, connect = requestPinned } = {}) {
+  const signal = AbortSignal.timeout(12000);
   let current = url;
   for (let hop = 0; hop < 6; hop++) {
-    const u = await checkUrl(current);
-    if (!u) throw Object.assign(new Error('адрес не разрешён'), { code: 400 });
-    const r = await fetch(u, { ...init, redirect: 'manual', signal: AbortSignal.timeout(12000) });
-    const loc = r.headers.get('location');
-    if ([301, 302, 303, 307, 308].includes(r.status) && loc) {
-      current = new URL(loc, u).href;
-      if (r.status === 303 || (init.method === 'POST' && (r.status === 301 || r.status === 302))) init = { ...init, method: 'GET', body: undefined };
+    const dest = await checkUrl(current, signal, lookup);
+    if (!dest) throw fail('адрес не разрешён', 400);
+    const r = await connect(dest, init, signal);
+    const loc = r.headers.location;
+    if ([301, 302, 303, 307, 308].includes(r.statusCode) && loc) {
+      r.destroy();
+      const next = new URL(loc, dest.url);
+      if (init.method === 'POST' && [307, 308].includes(r.statusCode) && !POST_OK.includes(next.href)) {
+        // Never forward the search body to an unapproved redirect target.
+        throw fail('переадресация отправки не разрешена', 403);
+      }
+      if (r.statusCode === 303 || (init.method === 'POST' && (r.statusCode === 301 || r.statusCode === 302))) {
+        init = { ...init, method: 'GET', body: undefined };
+      }
+      if (dest.url.protocol === 'https:' && next.protocol !== 'https:') throw fail('небезопасная переадресация', 403);
+      current = next.href;
       continue;
     }
-    return { r, url: u.href };
+    return { r, url: dest.url.href };
   }
-  throw Object.assign(new Error('слишком много переадресаций'), { code: 502 });
+  throw fail('слишком много переадресаций', 502);
 }
 
 async function readCapped(r) {
-  if (!r.body) return Buffer.alloc(0);
-  const reader = r.body.getReader(), chunks = [];
-  let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(Buffer.from(value));
-    size += value.length;
-    if (size >= MAX) { try { await reader.cancel(); } catch (e) { /* уже закрыто */ } break; }
+  const enc = (r.headers['content-encoding'] || 'identity').toLowerCase();
+  const decoders = { gzip: zlib.createGunzip, br: zlib.createBrotliDecompress, deflate: zlib.createInflate };
+  if (enc !== 'identity' && !Object.hasOwn(decoders, enc)) { r.destroy(); throw fail('неизвестное сжатие ответа', 502); }
+  const stream = enc === 'identity' ? r : decoders[enc]();
+  if (stream !== r) {
+    r.once('error', err => stream.destroy(err));
+    r.pipe(stream);
   }
-  return Buffer.concat(chunks).subarray(0, MAX);
+  const chunks = [];
+  let size = 0;
+  try {
+    for await (const chunk of stream) {
+      const part = chunk.subarray(0, MAX - size);
+      chunks.push(part); size += part.length;
+      if (size >= MAX) break;
+    }
+    return Buffer.concat(chunks, size);
+  } finally { r.destroy(); }
 }
+
+const proxySafetyHeaders = {
+  'Content-Disposition': 'attachment',
+  'Content-Security-Policy': "default-src 'none'; sandbox",
+  'X-Content-Type-Options': 'nosniff',
+  'Referrer-Policy': 'no-referrer',
+};
 
 /* ---------- поиск Яндекса (Yandex Search API v2, отложенный режим) ----------
    Включается переменной YSEARCH=on; нужен сервисный аккаунт функции с ролью search-api.webSearch.user
@@ -102,9 +155,30 @@ function parseYandexXml(xml) {
   }
   return out;
 }
-async function opResult(op, token) {
-  if (!op.done) return { done: false, op: op.id };
-  if (op.error) throw Object.assign(new Error('поиск Яндекса: ' + (op.error.message || 'ошибка')), { code: 502 });
+const validOp = id => typeof id === 'string' && /^[\w-]{6,64}$/.test(id);
+function sign(payload, secret) {
+  return crypto.createHmac('sha256', secret).update(payload).digest('hex');
+}
+function decodeSigned(value, secret) {
+  if (!secret || typeof value !== 'string' || value.length > 1024) return null;
+  const m = /^([A-Za-z0-9_-]+)\.([a-f0-9]{64})$/.exec(value);
+  if (!m || !crypto.timingSafeEqual(Buffer.from(m[2], 'hex'), Buffer.from(sign(m[1], secret), 'hex'))) return null;
+  try {
+    const data = JSON.parse(Buffer.from(m[1], 'base64url'));
+    return data && Number.isSafeInteger(data.e) && data.e > Date.now() ? data : null;
+  } catch { return null; }
+}
+const encodeSigned = (data, secret) => {
+  const payload = Buffer.from(JSON.stringify(data)).toString('base64url');
+  return payload + '.' + sign(payload, secret);
+};
+
+function opResult(op, id) {
+  if (!op.done) {
+    if (!validOp(id)) throw fail('неверная операция', 502);
+    return { done: false, op: encodeSigned({ k: 'pending-search', id, e: Date.now() + 120000 }, process.env.TICKET_SECRET) };
+  }
+  if (op.error) throw fail('поиск Яндекса завершился ошибкой', 502);
   const raw = op.response && op.response.rawData;
   return { done: true, results: raw ? parseYandexXml(Buffer.from(raw, 'base64').toString('utf8')) : [] };
 }
@@ -119,41 +193,45 @@ async function ysearch(query, context) {
       folderId: process.env.FOLDER_ID, responseFormat: 'FORMAT_XML' }) });
   if (!r.ok) throw Object.assign(new Error('поиск Яндекса ответил ' + r.status), { code: 502 });
   let op = await r.json();
-  for (let i = 0; i < 10 && !op.done; i++) {          // ждём до ~10 с, дальше страница спросит сама
+  for (let i = 0; i < 2 && !op.done; i++) {          // ждём до ~10 с, дальше страница спросит сама
+    if (!validOp(op.id)) throw fail('неверная операция', 502);
     await new Promise(res => setTimeout(res, 1000));
     const p = await fetch(OPS + op.id, { headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(4000) });
     if (p.ok) op = await p.json();
   }
-  return opResult(op, token);
-}
-/* Билет полной проверки: его выдаёт функция оплаты pay.js после списания проверки с кода.
-   Подпись — HMAC-SHA256 общим секретом TICKET_SECRET. Без TICKET_SECRET поиск Яндекса открыт всем (как раньше). */
-const crypto = require('crypto');
-const ticketUse = new Map();   // билет → сколько запросов уже сделано (на экземпляр функции)
-function ticketOk(t) {
-  const secret = process.env.TICKET_SECRET;
-  if (!secret) return true;
-  const [payload, sig] = String(t || '').split('.');
-  if (!payload || !sig) return false;
-  const want = crypto.createHmac('sha256', secret).update(payload).digest('hex');
-  if (sig.length !== want.length || !crypto.timingSafeEqual(Buffer.from(sig), Buffer.from(want))) return false;
-  let data;
-  try { data = JSON.parse(Buffer.from(payload, 'base64url').toString('utf8')); } catch (e) { return false; }
-  const now = Date.now();
-  if (!(data.e > now)) return false;
-  for (const [k, v] of ticketUse) if (v.e <= now) ticketUse.delete(k);
-  const use = ticketUse.get(payload) || { n: 0, e: data.e };
-  if (++use.n > (+process.env.YTICKET_MAX || 250)) return false;   // глубокая проверка — около 150 запросов
-  ticketUse.set(payload, use);
-  return true;
+  return opResult(op, op.id);
 }
 
-async function yop(id, context) {
-  const token = context && context.token && context.token.access_token;
-  if (!token || !/^[\w-]{6,64}$/.test(id)) throw Object.assign(new Error('неверная операция'), { code: 400 });
-  const p = await fetch(OPS + id, { headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(6000) });
-  if (!p.ok) throw Object.assign(new Error('операция не найдена'), { code: 404 });
-  return opResult(await p.json(), token);
+/* Search tickets and polling proofs are scoped separately and expire automatically. */
+const ticketUse = new Map(), pendingUse = new Map(), proxyUse = new Map();
+function withinBudget(uses, key, expiry, limit) {
+  const now = Date.now(), prior = uses.get(key);
+  if (prior && prior.e > now) {
+    if (prior.n >= limit) return false;
+    prior.n++;
+    return true;
+  }
+  if (uses.size >= 10000) {
+    for (const [k,v] of uses) if (v.e <= now) uses.delete(k);
+    if (uses.size >= 10000) return false;
+  }
+  uses.set(key, { n: 1, e: expiry });
+  return true;
+}
+function ticketOk(t) {
+  const ticket = decodeSigned(t, process.env.TICKET_SECRET);
+  return ticket?.k === 'check' && withinBudget(ticketUse, t, ticket.e, +process.env.YTICKET_MAX || 250);
+}
+async function yop(value, context) {
+  const token = context?.token?.access_token;
+  const op = decodeSigned(value, process.env.TICKET_SECRET);
+  if (!token || op?.k !== 'pending-search' || !validOp(op.id)) throw fail('неверная операция', 400);
+  if (!withinBudget(pendingUse, op.id, op.e, 45)) throw fail('лимит ожидания поиска исчерпан', 429);
+  const p = await fetch(OPS + op.id, { headers: { Authorization: 'Bearer ' + token }, signal: AbortSignal.timeout(6000) });
+  if (!p.ok) throw fail('операция не найдена', 404);
+  const next = await p.json();
+  // Return the same proof until completion, without extending its expiry.
+  return next.done ? opResult(next, op.id) : { done: false, op: value };
 }
 
 module.exports.handler = async (event, context) => {
@@ -162,31 +240,40 @@ module.exports.handler = async (event, context) => {
   const method = event.httpMethod || 'GET';
   if (method === 'OPTIONS') return { statusCode: 204, headers: head, body: '' };
   const qs = event.queryStringParameters || {};
-  const yandexOn = process.env.YSEARCH === 'on';
+  const yandexOn = process.env.YSEARCH === 'on' && !!process.env.TICKET_SECRET;
   if (qs.ysearch || qs.yop) {
+    if (method !== 'GET') return json(405, { error: 'метод не поддерживается' }, head);
     if (!yandexOn) return json(503, { error: 'поиск Яндекса выключен' }, head);
     if (qs.ysearch && !ticketOk(qs.t)) return json(402, { error: 'нужен код полной проверки' }, head);
     try { return json(200, qs.ysearch ? await ysearch(qs.ysearch, context) : await yop(qs.yop, context), head); }
-    catch (e) { return json(e.code || 502, { error: e.message }, head); }
+    catch (e) { return json(Number.isInteger(e.code) ? e.code : 502, { error: Number.isInteger(e.code) ? e.message : 'поиск не ответил' }, head); }
   }
   const url = qs.url;
   if (!url) return json(200, { ok: true, service: 'antiplagiat', yandex: yandexOn, paid: yandexOn && !!process.env.TICKET_SECRET }, head);
+  const source = event.requestContext?.identity?.sourceIp;
+  if (typeof source === 'string' && net.isIP(source)) {
+    const now = Date.now(), period = 60000, start = Math.floor(now / period) * period;
+    if (!withinBudget(proxyUse, source, start + period, 600)) return json(429, { error: 'слишком много запросов' }, head);
+  }
   let init = { method: 'GET', headers: { 'User-Agent': UA, 'Accept-Language': 'ru,en;q=0.8',
     'Accept': 'text/html,application/xhtml+xml,application/json,application/pdf;q=0.9,*/*;q=0.5' } };
   if (method === 'POST') {
     if (!POST_OK.includes(url)) return json(403, { error: 'сюда отправлять нельзя' }, head);
     let body = event.body || '';
+    if (Buffer.byteLength(body) > (event.isBase64Encoded ? 14000 : 10000)) return json(413, { error: 'слишком большой запрос' }, head);
     if (event.isBase64Encoded) body = Buffer.from(body, 'base64').toString('utf8');
-    if (body.length > 10000) return json(413, { error: 'слишком большой запрос' }, head);
+    if (Buffer.byteLength(body) > 10000) return json(413, { error: 'слишком большой запрос' }, head);
     init = { method: 'POST', body, headers: { ...init.headers, 'Content-Type': 'application/json' } };
   } else if (method !== 'GET') return json(405, { error: 'метод не поддерживается' }, head);
   try {
     const { r, url: finalUrl } = await grab(url, init);
     const buf = await readCapped(r);
     return { statusCode: 200, isBase64Encoded: true, body: buf.toString('base64'),
-      headers: { ...head, 'Content-Type': r.headers.get('content-type') || 'application/octet-stream', 'X-Status': String(r.status),
+      headers: { ...head, ...proxySafetyHeaders, 'Content-Type': r.headers['content-type'] || 'application/octet-stream', 'X-Status': String(r.statusCode),
         'X-Final-Url': finalUrl, 'Cache-Control': 'no-store' } };
   } catch (e) {
-    return json(e.code || 502, { error: e.code ? e.message : 'страница не ответила' }, head);
+    return json(Number.isInteger(e.code) ? e.code : 502, { error: Number.isInteger(e.code) ? e.message : 'страница не ответила' }, head);
   }
 };
+
+module.exports._test = { checkUrl, grab, decodeSigned, encodeSigned, readCapped, ticketOk };

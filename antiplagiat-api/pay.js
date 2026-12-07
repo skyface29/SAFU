@@ -58,8 +58,8 @@ const normCode = c => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '').re
 const codeKey = c => { const n = normCode(c); return n.length === 8 ? 'AIS-' + n.slice(0, 4) + '-' + n.slice(4) : ''; };
 
 /* ---------- билеты для yandex.js ---------- */
-function makeTicket(secret, code, now) {
-  const payload = Buffer.from(JSON.stringify({ c: sha(code).slice(0, 16), e: now + TICKET_TTL, n: crypto.randomBytes(6).toString('base64url') })).toString('base64url');
+function makeTicket(secret, code, now, kind = 'check') {
+  const payload = Buffer.from(JSON.stringify({ c: sha(code).slice(0, 16), k: kind, e: now + TICKET_TTL, n: crypto.randomBytes(6).toString('base64url') })).toString('base64url');
   return payload + '.' + hmac(secret, payload);
 }
 
@@ -79,6 +79,10 @@ function payUrl(env, inv, sum, description) {
 }
 /** Проверка уведомления ResultURL: MD5(OutSum:InvId:Пароль№2[:Shp_…]) без учёта регистра. */
 function resultOk(env, p) {
+  if (!p || typeof p.InvId !== 'string' || !/^[1-9]\d{0,9}$/.test(p.InvId) ||
+    Number(p.InvId) > 2147483000 || typeof p.OutSum !== 'string' ||
+    !/^\d{1,8}(?:\.\d{1,2}0{0,8})?$/.test(p.OutSum) ||
+    typeof p.SignatureValue !== 'string' || !/^[0-9a-f]{32}$/i.test(p.SignatureValue)) return false;
   const shp = Object.keys(p).filter(k => /^shp_/i.test(k)).sort().map(k => `${k}=${p[k]}`);
   const base = [p.OutSum, p.InvId, env.ROBO_PASS2, ...shp].join(':');
   return !!p.SignatureValue && same(md5(base), String(p.SignatureValue).toLowerCase());
@@ -93,11 +97,20 @@ async function newInv(db) {
   throw new Error('не удалось выбрать номер счёта');
 }
 
-const tries = new Map();   // мягкое ограничение подбора кодов на экземпляр функции
-function tooMany(ip, limit) {
-  const now = Date.now(), list = (tries.get(ip) || []).filter(t => now - t < 3600e3);
-  list.push(now); tries.set(ip, list);
-  return list.length > limit;
+const tries = new Map();   // scoped, bounded per-instance limit; not a global quota
+function tooMany(key, limit) {
+  const now = Date.now(), old = tries.get(key);
+  if (old && old.until > now) {
+    if (old.n >= limit) return true;
+    old.n++;
+    return false;
+  }
+  if (tries.size >= 4096) {
+    for (const [k,v] of tries) if (v.until <= now) tries.delete(k);
+    if (tries.size >= 4096) return true;
+  }
+  tries.set(key, { n: 1, until: now + 3600e3 });
+  return false;
 }
 
 /** Остатки кода для страницы. После срока — нули. */
@@ -129,7 +142,7 @@ async function handle(body, db, env, ip, now = Date.now()) {
       if (!same(hmac(env.BOT_SECRET, `${ext}:${money(amount)}`), String(body.sig || ''))) return [403, { error: 'Неверная подпись.' }];
     } else {
       plan = String(body.plan || '');
-      if (!PLANS[plan] || PLANS[plan].hidden) return [400, { error: 'Нет такого тарифа.' }];
+      if (!Object.hasOwn(PLANS, plan) || PLANS[plan].hidden) return [400, { error: 'Нет такого тарифа.' }];
       if (tooMany('c' + ip, 30)) return [429, { error: 'Слишком много попыток. Попробуйте позже.' }];
       amount = PLANS[plan].price; title = 'Айсберг: ' + PLANS[plan].title.toLowerCase();
     }
@@ -139,8 +152,11 @@ async function handle(body, db, env, ip, now = Date.now()) {
   }
 
   if (action === 'status') {
-    const [inv, secret] = String(body.order || '').split('.');
-    const o = /^\d{1,10}$/.test(inv || '') && await db.order(Number(inv));
+    const match = /^([1-9]\d{0,9})\.([A-Za-z0-9_-]{16})$/.exec(typeof body.order === 'string' ? body.order : '');
+    if (!match) return [404, { error: 'Заказ не найден.' }];
+    if (tooMany('s' + ip, 720)) return [429, { error: 'Слишком много попыток. Попробуйте позже.' }];
+    const [, inv, secret] = match;
+    const o = await db.order(Number(inv));
     if (!o || !same(o.secret, sha(secret || ''))) return [404, { error: 'Заказ не найден.' }];
     if (o.status !== 'paid') return [200, { paid: false, expired: now - o.created > ORDER_TTL }];
     const c = o.code ? await db.code(o.code) : null;
@@ -156,15 +172,15 @@ async function handle(body, db, env, ip, now = Date.now()) {
       if (!c) return [404, { error: 'Такого кода нет. Проверьте, нет ли опечатки.' }];
       return [200, { code, ...counts(c, now) }];
     }
-    const kind = KINDS[body.kind || 'check'] ? (body.kind || 'check') : '';
-    if (!kind) return [400, { error: 'Неизвестная услуга.' }];
+    const kind = body.kind === undefined ? 'check' : body.kind;
+    if (typeof kind !== 'string' || !Object.hasOwn(KINDS, kind)) return [400, { error: 'Неизвестная услуга.' }];
     const field = KINDS[kind], what = { left: 'Полные проверки', fmt: 'Оформления', def: 'Сборки защиты' }[field];
     const before = await db.spend(code, now, field);
     if (!before) return [404, { error: 'Такого кода нет. Проверьте, нет ли опечатки.' }];
     if (before.until <= now) return [402, { error: 'Срок действия кода закончился.', ...counts(before, now) }];
     if (!(before[field] > 0)) return [402, { error: what + ' по этому коду закончились или не входят в тариф.', kind, ...counts(before, now) }];
     const after = { ...before, [field]: before[field] >= UNLIM ? before[field] : before[field] - 1 };
-    return [200, { ticket: makeTicket(env.TICKET_SECRET, code, now), kind, ...counts(after, now) }];
+    return [200, { ticket: makeTicket(env.TICKET_SECRET, code, now, kind), kind, ...counts(after, now) }];
   }
   return [400, { error: 'Неизвестное действие.' }];
 }
@@ -180,7 +196,7 @@ async function handleResult(p, db, env, now = Date.now(), send = fetch) {
     if (!env.BOT_WEBHOOK_URL || !env.BOT_SECRET) return text(503, 'bot not configured');
     const payload = JSON.stringify({ order_id: o.ext, amount: o.amount, inv, paid_at: now });
     try {
-      const r = await send(env.BOT_WEBHOOK_URL, { method: 'POST', body: payload, signal: AbortSignal.timeout(8000),
+      const r = await send(env.BOT_WEBHOOK_URL, { method: 'POST', body: payload, redirect: 'error', signal: AbortSignal.timeout(8000),
         headers: { 'Content-Type': 'application/json', 'X-Signature': hmac(env.BOT_SECRET, payload) } });
       if (!r.ok) return text(502, 'bot answered ' + r.status);
     } catch (e) { return text(502, 'bot unreachable'); }
@@ -188,7 +204,7 @@ async function handleResult(p, db, env, now = Date.now(), send = fetch) {
     return text(200, 'OK' + inv);
   }
   const plan = PLANS[o.plan];
-  if (!plan) return text(400, 'bad plan');
+  if (!Object.hasOwn(PLANS, o.plan)) return text(400, 'bad plan');
   let code = newCode();
   for (let i = 0; i < 3 && await db.code(code); i++) code = newCode();
   await db.putCode({ code, left: plan.checks, fmt: plan.fmt || 0, def: plan.def || 0, until: now + plan.days * 86400e3, created: now, inv });
@@ -324,15 +340,19 @@ module.exports.handler = async (event, context) => {
   try { db = process.env.YDB_DATABASE ? ydbDb(context) : (mem = mem || memoryDb()); }
   catch (e) { return reply(500, { error: 'Оплата сейчас недоступна, попробуйте позже.' }, head); }
   if (qs.robokassa === 'result') {
+    if (!['GET', 'POST'].includes(event.httpMethod)) return text(405, 'method not allowed');
+    if (Buffer.byteLength(event.body || '') > (event.isBase64Encoded ? 14000 : 10000)) return text(413, 'request too large');
     try { return await handleResult(formParams(event), db, process.env); }
     catch (e) { console.error('pay result', e && e.message); return text(500, 'error'); }
   }
   if (event.httpMethod !== 'POST') return reply(405, { error: 'Только POST.' }, head);
   let body = event.body || '';
+  const limit = 10000;
+  if (Buffer.byteLength(body) > (event.isBase64Encoded ? Math.ceil(limit * 4 / 3) + 4 : limit)) return reply(413, { error: 'Слишком большой запрос.' }, head);
   if (event.isBase64Encoded) body = Buffer.from(body, 'base64').toString('utf8');
-  if (body.length > 10000) return reply(413, { error: 'Слишком большой запрос.' }, head);
+  if (Buffer.byteLength(body) > limit) return reply(413, { error: 'Слишком большой запрос.' }, head);
   try { body = JSON.parse(body); } catch (e) { return reply(400, { error: 'Запрос не разобран.' }, head); }
-  const ip = (event.requestContext && event.requestContext.identity && event.requestContext.identity.sourceIp) || h['X-Forwarded-For'] || '?';
+  const ip = event.requestContext?.identity?.sourceIp || '?';
   try {
     const [status, obj] = await handle(body, db, process.env, ip);
     return reply(status, obj, head);

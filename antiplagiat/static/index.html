@@ -684,7 +684,7 @@ function renderAll(first){
     '<div class="src' + (S.enabled.has(s.id) ? '' : ' off') + (S.focus === s.id ? ' focus' : '') + '" data-id="' + s.id + '">' +
     '<input type="checkbox" ' + (S.enabled.has(s.id) ? 'checked' : '') + ' title="Учитывать источник" aria-label="Учитывать источник">' +
     '<div><div class="t">' + (s.id + 1) + '. ' + esc(s.title) + '</div><div class="d"><span class="badge">' + (KIND[s.kind] || 'интернет') + '</span>' +
-    (s.url ? '<a href="' + esc(s.url) + '" target="_blank" rel="noopener noreferrer">' + esc(s.domain) + '</a>' : 'документ из вашей коллекции') + '</div></div>' +
+    (/^https?:\/\//i.test(s.url || '') ? '<a href="' + esc(s.url) + '" target="_blank" rel="noopener noreferrer">' + esc(s.domain) + '</a>' : 'документ из вашей коллекции') + '</div></div>' +
     '<div class="p">' + fmt(s.percent) + '%</div><div class="meter"><i style="width:' + Math.max(3, 100 * s.percent / top) + '%"></i></div></div>').join('')
     : '<div class="empty"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M8 12.5l3 3 5-6"/></svg>Совпадений с открытыми источниками не найдено.</div>';
 }
@@ -703,7 +703,7 @@ $('doc').addEventListener('click', e => {
   const kind = m.classList.contains('m3') ? 'Цитата' : (sp.type === 'exact' ? 'Дословное совпадение' : 'Перефразирование');
   $('detail').innerHTML = '<b>' + kind + '</b> · источник ' + (src.id + 1) + '<div style="margin-top:4px">' + esc(src.title) + '</div>' +
     '<div class="muted" style="margin-top:8px">Фрагмент в источнике:</div><q>' + esc(sp.excerpt) + '</q>' +
-    (src.url ? '<a href="' + esc(src.url) + '" target="_blank" rel="noopener noreferrer">Открыть источник</a>' : 'Документ из вашей коллекции');
+    (/^https?:\/\//i.test(src.url || '') ? '<a href="' + esc(src.url) + '" target="_blank" rel="noopener noreferrer">Открыть источник</a>' : 'Документ из вашей коллекции');
   $('detail').classList.remove('hide');
   if(window.innerWidth <= 860) $('detail').scrollIntoView({behavior:'smooth', block:'center'});
   else document.querySelector('.side').scrollTo({top: 0, behavior: 'smooth'});
@@ -712,7 +712,7 @@ $('btnPrint').onclick = () => window.print();
 $('btnDownload').onclick = () => {
   const R = S.result, css = document.querySelector('style').textContent;
   const rows = R.sources.filter(s => S.enabled.has(s.id)).map(s => '<tr><td>' + (s.id + 1) + '</td><td>' + esc(s.title) + '<br>' +
-    (s.url ? '<a href="' + esc(s.url) + '">' + esc(s.url) + '</a>' : 'документ из коллекции') + '</td><td>' + (KIND[s.kind] || 'интернет') + '</td><td style="text-align:right">' + fmt(s.percent) + '%</td></tr>').join('');
+    (/^https?:\/\//i.test(s.url || '') ? '<a href="' + esc(s.url) + '">' + esc(s.url) + '</a>' : 'документ из коллекции') + '</td><td>' + (KIND[s.kind] || 'интернет') + '</td><td style="text-align:right">' + fmt(s.percent) + '%</td></tr>').join('');
   const html = '<!doctype html><html lang="ru" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Отчёт о проверке на заимствования</title>' +
     '<link href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600;700&family=Unbounded:wght@500;600;700;800&display=swap" rel="stylesheet"><style>' + css +
     '.wrap{margin-top:0;padding-top:36px}table{border-collapse:collapse;width:100%;font-size:14px}td,th{border-top:1px solid var(--line);padding:9px 8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{border-top:0;color:var(--muted);font-weight:600}mark{cursor:default}.rise{animation:none}</style></head><body><div class="wrap">' +

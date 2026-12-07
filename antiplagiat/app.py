@@ -13,11 +13,13 @@
   • состояние проверок хранится в файлах, чтобы работать при нескольких процессах сервера.
 """
 import base64
+import ipaddress
 import json
 import os
 import re
 import sys
 import threading
+import tempfile
 import time
 import uuid
 import webbrowser
@@ -47,10 +49,6 @@ JOBS = {}
 JOBS_LOCK = threading.Lock()
 HITS = {}  # адрес -> моменты запуска проверок
 
-if PUBLIC:
-    sources.GUARD = True
-
-
 class Refuse(Exception):
     def __init__(self, message, status=400):
         super().__init__(message)
@@ -72,8 +70,7 @@ def save_keys(data):
     for k in ("brave", "google", "google_cx"):
         value = str(data.get(k) or "").strip()
         keys[k] = old.get(k, "") if value == "__keep__" else value
-    with open(CONFIG, "w", encoding="utf-8") as f:
-        json.dump({k: v for k, v in keys.items() if v}, f, ensure_ascii=False, indent=2)
+    write_private_json(CONFIG, {k: v for k, v in keys.items() if v})
 
 
 def safe_name(name):
@@ -105,14 +102,22 @@ def snapshot(job):
     return out
 
 
-def write_snapshot(job_id, job):
-    """Сохраняет состояние в файл — так его увидит и соседний процесс сервера."""
+def write_private_json(path, value):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path), prefix=".iceberg-")
     try:
-        os.makedirs(JOBS_DIR, exist_ok=True)
-        tmp = job_file(job_id, ".tmp")
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(snapshot(job), f, ensure_ascii=False)
-        os.replace(tmp, job_file(job_id))
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump(value, f, ensure_ascii=False)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def write_snapshot(job_id, job):
+    """Сохраняет состояние в файл с правами только для владельца."""
+    try:
+        os.makedirs(JOBS_DIR, mode=0o700, exist_ok=True)
+        write_private_json(job_file(job_id), snapshot(job))
     except OSError:
         pass
 
@@ -142,19 +147,21 @@ def worker(job_id, job, text, opts):
                 job.cancelled = True
             write_snapshot(job_id, job)
 
-    if PUBLIC:
-        threading.Thread(target=flush, daemon=True).start()
+    flusher = threading.Thread(target=flush, daemon=True) if PUBLIC else None
+    if flusher:
+        flusher.start()
     try:
         job.result = run_check(text, opts, job, library_dir=None if PUBLIC else LIBRARY, keys=load_keys())
         job.progress = 1.0
         job.stage = "Готово"
     except Exception as e:  # сообщение уходит в интерфейс
-        job.error = str(e) or e.__class__.__name__
+        job.error = "Не удалось завершить проверку." if PUBLIC else (str(e) or e.__class__.__name__)
     finally:
         job.done = True
         job.finished_at = time.time()
         stop.set()
-        if PUBLIC:
+        if flusher:
+            flusher.join()
             write_snapshot(job_id, job)
         sweep()
 
@@ -166,11 +173,21 @@ def start_check(data, ip):
     opts = data.get("options") or {}
     if not isinstance(opts, dict):
         opts = {}
-    if PUBLIC:
-        opts["use_library"] = False
-        opts["urls"] = [u for u in (opts.get("urls") or []) if isinstance(u, str)][:10]
-        now = time.time()
-        with JOBS_LOCK:
+    urls = opts.get("urls")
+    opts["urls"] = [url for url in urls if isinstance(url, str) and len(url) <= 4096][:10] if isinstance(urls, list) else []
+    if not isinstance(opts.get("depth"), str):
+        opts.pop("depth", None)
+    if not isinstance(opts.get("flags"), dict):
+        opts.pop("flags", None)
+    job = Job()
+    job.ip = ip
+    job_id = uuid.uuid4().hex
+    with JOBS_LOCK:
+        if PUBLIC:
+            opts["use_library"] = False
+            now = time.time()
+            for key in [key for key, times in HITS.items() if times[-1] < now - 3600]:
+                HITS.pop(key, None)
             recent = [t for t in HITS.get(ip, []) if now - t < 3600]
             mine = sum(1 for j in JOBS.values() if not j.done and getattr(j, "ip", None) == ip)
             running = sum(1 for j in JOBS.values() if not j.done)
@@ -181,10 +198,6 @@ def start_check(data, ip):
             if running >= MAX_RUNNING:
                 raise Refuse("Сервис сейчас занят другими проверками. Попробуйте через пару минут.", 429)
             HITS[ip] = recent + [now]
-    job = Job()
-    job.ip = ip
-    job_id = uuid.uuid4().hex
-    with JOBS_LOCK:
         JOBS[job_id] = job
     threading.Thread(target=worker, args=(job_id, job, text, opts), daemon=True).start()
     return {"id": job_id}
@@ -195,9 +208,14 @@ def job_status(job_id):
         raise Refuse("Проверка не найдена.", 404)
     job = JOBS.get(job_id)
     if job:
+        if job.done and time.time() - getattr(job, "finished_at", time.time()) > KEEP_SECONDS:
+            raise Refuse("Проверка не найдена или отчёт уже удалён.", 404)
         return snapshot(job)
     try:  # проверку ведёт другой процесс сервера
-        with open(job_file(job_id), encoding="utf-8") as f:
+        path = job_file(job_id)
+        if time.time() - os.path.getmtime(path) > KEEP_SECONDS:
+            raise OSError("expired")
+        with open(path, encoding="utf-8") as f:
             return json.load(f)
     except (OSError, ValueError):
         raise Refuse("Проверка не найдена или отчёт уже удалён.", 404)
@@ -214,9 +232,9 @@ def as_json(obj, status=200):
 
 def handle(method, target, body, ip):
     """Возвращает (код ответа, тип содержимого, тело)."""
-    url = urlsplit(target)
-    path = url.path
     try:
+        url = urlsplit(target)
+        path = url.path
         if method == "GET":
             if path == "/api/status":
                 return as_json(job_status(parse_qs(url.query).get("id", [""])[0]))
@@ -227,7 +245,7 @@ def handle(method, target, body, ip):
             if path == "/api/library":
                 return as_json({"items": [] if PUBLIC else library_list()})
             name = "index.html" if path in ("/", "") else path.lstrip("/")
-            full = os.path.normpath(os.path.join(STATIC, name))
+            full = os.path.realpath(os.path.join(STATIC, name))
             if not full.startswith(STATIC + os.sep) or not os.path.isfile(full):
                 return 404, "text/plain; charset=utf-8", "Страница не найдена".encode("utf-8")
             with open(full, "rb") as f:
@@ -253,8 +271,8 @@ def handle(method, target, body, ip):
             return as_json({"ok": True})
         if path == "/api/extract":
             try:
-                raw = base64.b64decode(data.get("data") or "")
-            except ValueError:
+                raw = base64.b64decode(data.get("data") or "", validate=True)
+            except (TypeError, ValueError):
                 raise Refuse("Файл не прочитан.")
             name = str(data.get("name") or "").lower()
             try:
@@ -310,6 +328,19 @@ SECURITY_HEADERS = [("X-Content-Type-Options", "nosniff"), ("Referrer-Policy", "
                     ("X-Frame-Options", "SAMEORIGIN")]
 
 
+def local_request_allowed(host, origin, fetch_site=None):
+    if not host or fetch_site in ("cross-site", "same-site"):
+        return False
+    try:
+        expected = urlsplit("http://" + host)
+        _ = expected.port
+        if expected.hostname not in ("localhost", "127.0.0.1") or expected.netloc != host or expected.username is not None:
+            return False
+        return not origin or origin == f"http://{host}"
+    except ValueError:
+        return False
+
+
 # --- свой сервер ----------------------------------------------------------------
 class Handler(BaseHTTPRequestHandler):
     server_version = "Iceberg/1.1"
@@ -320,24 +351,25 @@ class Handler(BaseHTTPRequestHandler):
     def client_ip(self):
         ip = self.client_address[0]
         if PUBLIC and ip in ("127.0.0.1", "::1"):  # запрос пришёл через nginx на этой же машине
-            ip = (self.headers.get("X-Real-IP") or self.headers.get("X-Forwarded-For", "").split(",")[-1]).strip() or ip
+            try:
+                ip = str(ipaddress.ip_address(self.headers.get("X-Real-IP") or ip))
+            except ValueError:
+                pass
         return ip
 
     def allowed(self):
         """На своём компьютере принимаем запросы только от страницы самого приложения."""
         if PUBLIC:
             return True
-        host = (self.headers.get("Host") or "").split(":")[0]
-        origin = self.headers.get("Origin")
-        if host not in ("localhost", "127.0.0.1"):
-            return False
-        return not origin or urlsplit(origin).hostname in ("localhost", "127.0.0.1")
+        return local_request_allowed(self.headers.get("Host"), self.headers.get("Origin"), self.headers.get("Sec-Fetch-Site"))
 
     def respond(self, method):
         if not self.allowed():
             return self.finish_response(*as_json({"error": "Доступ запрещён."}, 403))
         payload = b""
         if method == "POST":
+            if self.headers.get_content_type() != "application/json":
+                return self.finish_response(*as_json({"error": "Ожидается JSON."}, 400))
             try:
                 length = int(self.headers.get("Content-Length") or 0)
             except ValueError:
@@ -404,6 +436,8 @@ def main():
     args = [a for a in sys.argv[1:] if a.isdigit()]
     port = int(os.environ.get("PORT") or (args[0] if args else 8765))
     host = os.environ.get("HOST") or "127.0.0.1"
+    if not PUBLIC and host not in ("127.0.0.1", "localhost"):
+        raise SystemExit("Локальный режим можно запустить только на 127.0.0.1 или localhost.")
     server = ThreadingHTTPServer((host, port), Handler)
     server.daemon_threads = True
     address = f"http://localhost:{port}"
