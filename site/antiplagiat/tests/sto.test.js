@@ -228,7 +228,19 @@ const eq = (got, want, msg) => { if (JSON.stringify(got) !== JSON.stringify(want
     await page.click('#kChips [data-kind=prakt]'); });
 
   let sent = null; page.on('request', r => { if (r.url().endsWith('/pulse') && r.method() === 'POST') { const b = JSON.parse(r.postData() || '{}'); if (b.ev === 'sto') sent = b; } });
-  const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 60000 }), page.click('#stoGo')]).catch(async e => { console.log('run:', await page.evaluate(() => [stoErr.textContent, stoRes.textContent.slice(0, 200), stoGo.disabled])); throw e; });
+  let autoDownloads=0, automaticChooser=0;
+  page.on('download',()=>autoDownloads++);
+  page.on('filechooser',()=>automaticChooser++);
+  await page.click('#stoGo');
+  await page.locator('#stoDl').waitFor({timeout:60000});
+  await page.waitForFunction(()=>!document.querySelector('#stoGo').disabled);
+  await T('результат: оформление не запускает скачивание и не открывает выбор файла', async()=>{
+    eq([autoDownloads,automaticChooser],[0,0]);
+    assert(await page.isVisible('#stoResultHead'));
+    assert(!(await page.isVisible('#stoDrop')));
+    assert(!(await page.isVisible('#dock')));
+  });
+  const [dl] = await Promise.all([page.waitForEvent('download', { timeout: 60000 }), page.click('#stoDl')]).catch(async e => { console.log('run:', await page.evaluate(() => [stoErr.textContent, stoRes.textContent.slice(0, 200), stoGo.disabled])); throw e; });
   const outFile = path.join(tmp, 'out.docx'); await dl.saveAs(outFile);
   await page.waitForFunction(() => document.getElementById('stoCount').textContent.includes('1'), null, { timeout: 10000 }).catch(() => {});
   await T('страница: файл предлагается как «… (СТО САФУ).docx»', async () => { const n = await page.getAttribute('#stoDl', 'download'); assert(/^prakt10 \(СТО САФУ\)\.docx$/.test(n), n); });
@@ -243,8 +255,12 @@ const eq = (got, want, msg) => { if (JSON.stringify(got) !== JSON.stringify(want
   await T('страница: ручная сверка видна и скачивается отдельным отчётом по готовому файлу', async () => {
     const review=page.locator('#stoReview');
     await review.waitFor({timeout:15000});
-    assert(/Перед сдачей: что сверить вручную/.test(await review.innerText()));
-    assert(/автоматическая оценка/.test(await page.locator('#stoReady').innerText()));
+    assert(/Подсказки/.test(await review.innerText()));
+    assert(!(await review.locator('ul').isVisible()));
+    assert(!/автоматическая оценка/.test(await page.locator('#stoReady').innerText()));
+    await review.locator('summary').click();
+    assert(await review.locator('ul').isVisible());
+    await page.locator('#stoDetails summary').click();
     const [download]=await Promise.all([page.waitForEvent('download'),page.locator('#stoFinalReport').click()]);
     assert(download.suggestedFilename().endsWith('(отчёт проверки).docx'));
     const bytes=fs.readFileSync(await download.path()).toString('base64');
@@ -254,6 +270,11 @@ const eq = (got, want, msg) => { if (JSON.stringify(got) !== JSON.stringify(want
       return af.map(p=>p.t).join(' ');
     },bytes);
     assert(result.includes('Файл: prakt10 (СТО САФУ).docx')&&result.includes('Ручная сверка'),result.slice(0,200));
+  });
+  await T('результат: выбрать другой файл можно только по своей кнопке',async()=>{
+    const [chooser]=await Promise.all([page.waitForEvent('filechooser'),page.locator('#stoNewFile').click()]);
+    assert(!chooser.isMultiple());
+    assert(await page.isVisible('#stoResultHead'));
   });
   await T('вид по имени файла: «Зарубин_КВ_ЛР3.docx» без шапки → лабораторная №3', async () => {
     const g = await page.evaluate(() => byFileName({ kind: 'referat', by: 'default', conf: .3 }, 'Зарубин_КВ_ЛР3_без_форматирования.docx')); eq([g.kind, g.by, g.header.num], ['laba', 'filename', '3']); });

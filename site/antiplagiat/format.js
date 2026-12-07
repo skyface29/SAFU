@@ -1878,9 +1878,12 @@ async function readTitle(buf) {
   const all = lines.join('\n');
   const d = {};
   const TYPES = [[/^реферат(?![а-яёА-ЯЁA-Za-z])/i, 'referat'], [/^эссе(?![а-яёА-ЯЁA-Za-z])/i, 'esse'], [/^контрольная работа(?![а-яёА-ЯЁA-Za-z])/i, 'kontrol'], [/^расч[её]тно-графическая(?![а-яёА-ЯЁA-Za-z])/i, 'rgr'],
-    [/^курсовая работа(?![а-яёА-ЯЁA-Za-z])/i, 'kursovaya'], [/^курсовой проект(?![а-яёА-ЯЁA-Za-z])/i, 'kproekt'], [/^отч[её]т(?![а-яёА-ЯЁA-Za-z]).*практик|^отч[её]т$/i, 'praktika']];
+    [/^курсовая работа(?![а-яёА-ЯЁA-Za-z])/i, 'kursovaya'], [/^курсовой проект(?![а-яёА-ЯЁA-Za-z])/i, 'kproekt'], [/^отч[её]т\s+о\s+(?:прохождении\s+)?(?:\S+\s+){0,2}практик/i, 'praktika']];
   // вид — по первой строке, где он назван: «ВЫПУСКНАЯ КВАЛИФИКАЦИОННАЯ РАБОТА» выше «РЕФЕРАТА» (реферат ВКР — раздел, а не вид)
-  for (const l of lines) {
+  for (const [i,line] of lines.entries()) {
+    // «Отчёт» сам по себе не означает практику. Собираем только явное продолжение шапки.
+    const next=lines[i+1]||'';
+    const l=/^отч[её]т[.!]?$/iu.test(line) && /^(?:о|по)\s/iu.test(next) ? 'Отчёт '+next : line;
     const hit = TYPES.find(([re]) => re.test(l)); if (hit) { d.type = hit[1]; break; }
     const k = kindOfLine(l); if (!k) continue;
     if (['laba', 'prakt', 'doklad'].includes(k)) { d.type = k; const m = /№\s*([\dA-Za-zА-Яа-я]+(?:[.\-]\d+)?)/.exec(l); if (m) d.num = m[1]; }

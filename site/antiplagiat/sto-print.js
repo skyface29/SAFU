@@ -186,12 +186,20 @@ async function render(blob, name) {
 window.StoPrint = { render };
 const embedded = window.parent !== window;
 if (embedded) {
+  const parentOrigin=new URL(location.href).origin;
+  const reply=(type,id)=>window.parent.postMessage({type,id},parentOrigin);
   const receive = event => {
-    if(event.source !== window.parent || event.origin !== new URL(location.href).origin ||
-      event.data?.type !== 'sto-render' || !(event.data.blob instanceof Blob) || typeof event.data.name !== 'string') return;
-    window.removeEventListener('message', receive);
-    render(event.data.blob, event.data.name).catch(() => {});
+    const data=event.data;
+    if(event.source!==window.parent || event.origin!==parentOrigin || data?.type!=='sto-render' ||
+      typeof data.id!=='string' || !(data.bytes instanceof ArrayBuffer) || typeof data.name!=='string') return;
+    window.removeEventListener('message',receive);
+    const blob=new Blob([data.bytes],{type:'application/vnd.openxmlformats-officedocument.wordprocessingml.document'});
+    render(blob,data.name).then(
+      ()=>reply('sto-preview-ready',data.id),
+      ()=>reply('sto-preview-error',data.id)
+    );
   };
-  window.addEventListener('message', receive);
+  window.addEventListener('message',receive);
+  reply('sto-preview-hello');
 }
 })();
