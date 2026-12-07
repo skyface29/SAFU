@@ -1782,20 +1782,25 @@ async function stoPick(source){
   $('stoGo').disabled=true;
   $('stoZTop').disabled=true;
   let file=source;
-  if(StoInput.isPdf(source)){
-    tellProgress('Открываю PDF…');
-    try{ file=await StoInput.toDocx(source,{signal:stoImport.signal,onProgress:state=>{
-      if(selection===stoSelection) tellProgress(StoInput.label(state));
-    }}); }
-    catch(e){
-      if(selection===stoSelection){
-        tellProgress();
-        tellError(e.name==='AbortError' ? 'Импорт PDF отменён.' : e.message);
-        $('stoGo').disabled=!STO.file;
-        $('stoZTop').disabled=!STO.file||zBuilding;
-      }
-      return false;
+  try {
+    if(StoInput.isPdf(source)){
+      tellProgress('Открываю PDF…');
+      file=await StoInput.toDocx(source,{signal:stoImport.signal,onProgress:state=>{
+        if(selection===stoSelection) tellProgress(StoInput.label(state));
+      }});
+    } else {
+      stoLoading=true;
+      await StoInput.checkDocx(source);
     }
+  } catch(e) {
+    if(selection===stoSelection){
+      tellProgress();
+      const reason=e.name==='AbortError' ? 'Импорт PDF отменён.' : e.message;
+      tellError(reason+(STO.source ? ' Текущий файл не изменился.' : ''));
+      $('stoGo').disabled=!STO.file;
+      $('stoZTop').disabled=!STO.file||zBuilding;
+    }
+    return false;
   }
   if(selection !== stoSelection) return false;
   tellProgress();

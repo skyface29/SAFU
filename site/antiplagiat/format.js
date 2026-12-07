@@ -69,7 +69,7 @@ function crc32(b) { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = C
 async function inflate(data) { return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()); }
 async function deflate(data) { return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()); }
 
-async function unzip(buf) {
+async function unzip(buf, only) {
   const bytes = new Uint8Array(buf), v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   let eocd = -1;
   for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) if (v.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
@@ -82,9 +82,12 @@ async function unzip(buf) {
     const method = v.getUint16(p + 10, true), csize = v.getUint32(p + 20, true);
     const nl = v.getUint16(p + 28, true), xl = v.getUint16(p + 30, true), cl = v.getUint16(p + 32, true), local = v.getUint32(p + 42, true);
     const name = dec.decode(bytes.subarray(p + 46, p + 46 + nl));
-    const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
-    const raw = bytes.subarray(start, start + csize);
-    if (!name.endsWith('/')) out.push({ name, data: method === 0 ? raw.slice() : method === 8 ? await inflate(raw) : null });
+    if (!name.endsWith('/') && (!only || name === only)) {
+      const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
+      const raw = bytes.subarray(start, start + csize);
+      out.push({ name, data: method === 0 ? raw.slice() : method === 8 ? await inflate(raw) : null });
+      if (only) break;
+    }
     p += 46 + nl + xl + cl;
   }
   if (out.some(e => !e.data)) throw new Error('Неизвестное сжатие в .docx.');

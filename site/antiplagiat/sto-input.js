@@ -210,6 +210,26 @@ async function readUserPdf(file, { onProgress, signal, layout = false } = {}) {
   }
 }
 
+async function checkDocx(file) {
+  const hint = 'Не удалось прочитать DOCX. Откройте файл в Word и сохраните его заново как .docx.';
+  const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  let doc;
+  try {
+    const [main] = await global.Formatter.unzip(await file.arrayBuffer(), 'word/document.xml');
+    if (!main) throw new Error(hint);
+    doc = new DOMParser().parseFromString(new TextDecoder().decode(main.data), 'application/xml');
+  } catch {
+    throw new Error(hint);
+  }
+  const main = doc.documentElement;
+  const body = main.getElementsByTagNameNS(W, 'body')[0];
+  if (main.namespaceURI !== W || main.localName !== 'document' || !body || doc.querySelector('parsererror')) throw new Error(hint);
+  const hasText = [...body.getElementsByTagNameNS(W, 't')].some(node => node.textContent.trim());
+  const hasOtherContent = ['drawing', 'pict', 'object', 'altChunk'].some(tag => body.getElementsByTagNameNS(W, tag).length) ||
+    body.getElementsByTagNameNS('http://schemas.openxmlformats.org/officeDocument/2006/math', 'oMath').length;
+  if (!hasText && !hasOtherContent) throw new Error('В DOCX нет содержимого. Добавьте текст работы или загрузите другой файл.');
+}
+
 async function toDocx(file, options) {
   if (!isPdf(file)) return file;
   const result = await readUserPdf(file, {...options,layout:true});
@@ -249,5 +269,5 @@ async function toDocx(file, options) {
   return output;
 }
 const note = file => [info.get(file), pdfNote].filter(Boolean).join(' ');
-global.StoInput = { accepts, isPdf, stem, pdfNote, toDocx, openPdf, readUserPdf, label, note, summary };
+global.StoInput = { accepts, isPdf, stem, pdfNote, toDocx, checkDocx, openPdf, readUserPdf, label, note, summary };
 })(window);
