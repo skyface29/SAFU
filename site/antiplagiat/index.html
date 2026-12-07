@@ -907,6 +907,7 @@ body.dragging .flood{opacity:1}body.dragging .flood b{transform:none}
 @keyframes sonar{from{transform:scale(.4);opacity:.9}to{transform:scale(9);opacity:0}}
 @media (prefers-reduced-motion:reduce){.cracks path{transition:none}.fly,.ring,.spray,.sonar{display:none}.berg.bob{animation:none}}
 </style>
+<link rel="stylesheet" href="zashita.css">
 </head>
 <body>
 <div class="grain" aria-hidden="true"></div>
@@ -1080,7 +1081,11 @@ body.dragging .flood{opacity:1}body.dragging .flood b{transform:none}
       <div><b id="zName">Выбрать DOCX или PDF</b><small id="zHint">или перетащи её сюда</small></div>
       <span class="sto-swap">Другой файл</span>
     </div>
-    <p class="zget">Получишь <b>речь на 7 минут</b>, <b>презентацию .pptx</b> и <b>вопросы комиссии</b> с подсказками к ответам.</p>
+    <p class="zget">Слайды, доклад по слайдам и вопросы для репетиции. Всё из твоей работы, без отправки файла на сервер.</p>
+    <div class="z-setup">
+      <label class="z-field">Время на выступление<select id="zMinutes"><option value="3">3 минуты</option><option value="5">5 минут</option><option value="7" selected>7 минут</option><option value="10">10 минут</option></select></label>
+      <label class="z-field">Оформление слайдов<select id="zTheme"><option value="polar">Полярная</option><option value="paper">Светлая</option><option value="graphite">Графитовая</option></select></label>
+    </div>
     <button class="primary block" id="stoZTop" disabled type="button">Собрать защиту<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
     <div id="stoZOut"></div>
   </div>
@@ -1209,7 +1214,9 @@ body.dragging .flood{opacity:1}body.dragging .flood b{transform:none}
 <script src="work-kinds.js"></script>
 <script src="sto-inspect.js"></script>
 <script src="sto-report.js"></script>
+<script src="zashita-plan.js"></script>
 <script src="zashita.js"></script>
+<script src="zashita-ui.js"></script>
 <script>
 /* Адрес помощника, который скачивает страницы сайтов и выдачу поисковиков (antiplagiat-api/ в репозитории).
    Пусто — работает только Википедия и своя коллекция. Для проверки у себя: python3 antiplagiat/site_dev.py */
@@ -1767,7 +1774,7 @@ async function stoPick(source){
   if(STO.url){ URL.revokeObjectURL(STO.url); STO.url = null; }
   STO.source = source; STO.file = file; STO.last = null; $('stoName').textContent = file.name; $('stoHint').textContent = 'проверь вид работы и титульник ниже';
   $('stoDrop').classList.add('has'); $('stoGo').disabled = false;
-  if($('stoZTop') && window.Zashita) $('stoZTop').disabled = false;
+  if($('stoZTop') && window.Zashita) $('stoZTop').disabled = zBuilding;
   STO.fileTitle = false;
   // данные со старого титульника работы: собираем титул по форме СТО без ручного ввода
   $('stoKind').classList.remove('hide');
@@ -2238,7 +2245,7 @@ async function goStep(m){
   if(!StoInput.accepts(f)){ (m === 'sto' ? $('stoErr') : $('stoZOut')).textContent = 'Для этого шага нужен DOCX или PDF.'; return; }
   if(!await stoPick(f)) return;
   if(m === 'sto'){ await new Promise(r => setTimeout(r, 60)); try{ await STO.titleP; }catch(e){} $('stoGo').click(); }
-  else { await new Promise(r => setTimeout(r, 60)); $('stoZTop').click(); }
+  else { $('stoZTop').focus({ preventScroll:true }); }
 }
 $('dock').onclick = () => $('dockFile').click();
 $('dockFile').onchange = e => { dockTake(e.target.files[0]); e.target.value = ''; };
@@ -2312,29 +2319,30 @@ $('tForm').addEventListener('input', titleSync); $('tForm').addEventListener('ch
 function saveBlob(blob, name){ const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 4000); }
 /* «Защита под ключ»: речь, слайды .pptx и вопросы комиссии.
    Работает и от оформленного файла (STO.last), и от только что загруженного (STO.file). */
-async function stoZashita(trigger){
-  const src = STO.last ? STO.last.blob : STO.file;
-  const out = $('stoZOut') || $('stoZ'); if(!src || !window.Zashita || !out) return;
-  if(!(await payUnlock('defense', STO.file))) return;
-  const btns = [$('stoZTop'), $('stoZBtn')].filter(Boolean);
-  btns.forEach(b => b.disabled = true);
-  const top = $('stoZTop'); if(top && top.lastChild) top.lastChild.textContent = 'Собираю защиту…';
-  out.innerHTML = '<div class="muted" style="margin-top:10px">Собираю доклад, слайды и вопросы…</div>';
-  try{
-    const r = await Zashita.build(await src.arrayBuffer(), { minutes: 7, title: titleData() });
-    const base = STO.file ? STO.file.name.replace(/\.docx$/i, '') : 'Работа';
-    saveBlob(r.pptx, base + ' — презентация.pptx');
-    const para = (t, b) => '<w:p><w:pPr><w:spacing w:line="360" w:lineRule="auto"/>' + (b ? '' : '<w:ind w:firstLine="709"/><w:jc w:val="both"/>') + '</w:pPr><w:r>' + (b ? '<w:rPr><w:b/></w:rPr>' : '') + '<w:t xml:space="preserve">' + esc(t) + '</w:t></w:r></w:p>';
-    let body = para('Доклад к защите', 1) + '<w:p/>';
-    r.speech.text.split(/\n\n+/).forEach(p => body += para(p));
-    body += '<w:p/>' + para('Вероятные вопросы комиссии и подсказки к ответам', 1) + '<w:p/>';
-    r.questions.forEach((q, i) => { body += para((i + 1) + '. ' + q.q, 1); body += para('Подсказка: ' + q.a); });
-    saveBlob(await StoTools.docxFromBody(body), base + ' — доклад и вопросы.docx');
-    out.innerHTML = '<div class="sto-zcard"><h4>Защита собрана ✓</h4><div class="muted">Скачаны: <b>презентация.pptx</b> (' + r.slides.length + ' слайдов) и <b>доклад и вопросы.docx</b> — речь ≈ ' + Math.max(1, Math.round(r.speech.words / 125)) + ' мин, читается в спокойном темпе.</div><div style="margin-top:10px;font-weight:600">Вопросы, к которым стоит подготовиться:</div><ul>' + r.questions.map(q => '<li>' + esc(q.q) + '</li>').join('') + '</ul></div>';
-  }catch(e){ out.innerHTML = '<div class="err" style="margin-top:8px">Не получилось собрать защиту: ' + esc(e.message || String(e)) + '</div>'; }
-  btns.forEach(b => b.disabled = false);
-  if(top && top.lastChild) top.lastChild.textContent = 'Собрать защиту ещё раз';
+let zBuilding = false;
+async function stoZashita(){
+  const file=STO.file, src=STO.last?.blob || file;
+  const out=$('stoZOut');
+  if (zBuilding || !src || !file || !window.ZashitaUI) return;
+  const buttons=[$('stoZTop'),$('stoZBtn')].filter(Boolean);
+  const minutes=Number($('zMinutes').value), theme=$('zTheme').value;
+  zBuilding=true;
+  buttons.forEach(b=>b.disabled=true);
+  try {
+    if (!(await payUnlock('defense',file)) || file!==STO.file) return;
+    out.innerHTML='<div class="muted" role="status">Собираю слайды, реплики и вопросы…</div>';
+    const r=await Zashita.build(await src.arrayBuffer(),{minutes,theme,title:titleData()});
+    if (file!==STO.file) return;
+    const filename=(STO.source || file).name.replace(/\.(?:docx|pdf)$/i,'');
+    ZashitaUI.studio(out,r,{filename, save:saveBlob});
+  } catch(e) {
+    if (file===STO.file) out.innerHTML='<div class="err" role="alert">Не получилось собрать защиту: '+esc(e.message || e)+'</div>';
+  } finally {
+    zBuilding=false;
+    buttons.forEach(b=>b.disabled=!STO.file);
+  }
 }
+
 document.addEventListener('click', e => { if(e.target.closest('#stoZBtn') || e.target.closest('#stoZTop')) stoZashita(); });
 $('tDl').onclick = async () => { const d = titleData(); saveBlob(await StoTools.docxFromBody(StoTools.titleXml(d)), 'Титульный лист' + (d.student ? ' — ' + d.student.split(' ')[0] : '') + '.docx'); };
 
@@ -2495,7 +2503,7 @@ function planCard(p, button){
 const PAY_WHY = {
   check: 'К обычной проверке добавляется поиск Яндекса по точным фразам из вашего текста и все найденные источники. Одна проверка списывается при запуске.',
   format: 'Работа уже оформлена — посмотрите, что исправлено. Чтобы скачать готовый .docx, нужен код с оформлением.',
-  defense: 'Речь на 7 минут, презентация .pptx и вероятные вопросы комиссии собираются по вашей работе. Нужен код с защитой.',
+  defense: 'Доклад с выбранным таймингом, презентация .pptx и вопросы собираются по вашей работе. Нужен код с защитой.',
 };
 function openPay(kind){
   kind = PAY_WHY[kind] ? kind : 'check';
