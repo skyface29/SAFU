@@ -62,7 +62,7 @@ const FREE = [   // бесплатный объём в месяц (yandex.cloud/
   { key: 'ydbru', label: 'Запросы к базе YDB', service: /ydb|database/i, sku: /request|запрос/i, limit: 1e6, unit: 'RU' },
   { key: 'ydbgb', label: 'Данные в YDB', service: /ydb|database/i, sku: /хранен|storage|данн/i, limit: 1, unit: 'ГБ' },
 ];
-function parseCsv(text) {
+function parseCsv(text, billing = false) {
   const rows = []; let row = [], cell = '', q = false;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
@@ -73,49 +73,157 @@ function parseCsv(text) {
   }
   if (cell || row.length) { row.push(cell); rows.push(row); }
   const head = (rows.shift() || []).map(h => h.trim());
-  return rows.filter(r => r.length === head.length).map(r => Object.fromEntries(head.map((h, i) => [h, r[i]])));
+  if (billing && (q || !['date', 'currency', 'cost'].every(k => head.includes(k)) || new Set(head).size !== head.length ||
+       rows.some(r => r.some(Boolean) && r.length !== head.length))) {
+    throw billingError('unavailable', 'Формат CSV детализации не распознан.');
+  }
+  return rows.filter(r => r.some(Boolean) && r.length === head.length).map(r => Object.fromEntries(head.map((h, i) => [h, r[i]])));
 }
+const billingError = (code, message) => Object.assign(new Error(message), { code });
+function billingReadError(status) {
+  if (status === 401 || status === 403) return billingError('unavailable', 'Сервисный аккаунт функции не может читать бакет. Проверьте право storage.viewer.');
+  if (status === 404) return billingError('unavailable', 'Бакет или файл выгрузки не найден. Проверьте настройки экспорта.');
+  return billingError('unavailable', 'Object Storage временно не отдал отчёт.');
+}
+const unescapeXml = s => s.replace(/&(amp|quot|apos|lt|gt);/g, (all, key) =>
+  ({ amp: '&', quot: '"', apos: "'", lt: '<', gt: '>' })[key]);
+async function billingText(url, headers, signal, maxBytes) {
+  const r = await fetch(url, { headers, signal, redirect: 'error' });
+  if (!r.ok) {
+    void r.body?.cancel().catch(() => {});
+    throw billingReadError(r.status);
+  }
+  if (!r.body || Number(r.headers.get('content-length')) > maxBytes) {
+    void r.body?.cancel().catch(() => {});
+    throw billingError('unavailable', 'Отчёт не получен или слишком большой.');
+  }
+  const reader = r.body.getReader(), decoder = new TextDecoder('utf-8', { fatal: true });
+  let n = 0, text = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      n += value.byteLength;
+      if (n > maxBytes) throw billingError('unavailable', 'Отчёт слишком большой.');
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally { void reader.cancel().catch(() => {}); }
+}
+
 let usageCache = null;
 async function billingUsage(context, now) {
-  const bucket = process.env.BILLING_BUCKET, prefix = (process.env.BILLING_PREFIX || '').replace(/^\//, '');
-  const tok = context && context.token && context.token.access_token;
-  if (!bucket || !tok) return null;
-  if (usageCache && now - usageCache.at < 15 * 60e3) return usageCache.data;
-  const H = { 'X-YaCloud-SubjectToken': tok }, base = 'https://storage.yandexcloud.net/' + bucket;
-  const month = new Date(now + MSK).toISOString().slice(0, 7);          // «2026-11» по Москве
-  const keys = []; let token = '';
-  for (let page = 0; page < 10; page++) {
-    const r = await fetch(base + '?list-type=2&prefix=' + encodeURIComponent(prefix) + (token ? '&continuation-token=' + encodeURIComponent(token) : ''), { headers: H, signal: AbortSignal.timeout(8000) });
-    if (!r.ok) throw new Error('бакет выгрузки ответил ' + r.status);
-    const xml = await r.text();
-    for (const m of xml.matchAll(/<Key>([^<]+)<\/Key>/g)) if (/\.csv$/i.test(m[1])) keys.push(m[1]);
-    token = (/<NextContinuationToken>([^<]+)</.exec(xml) || [])[1];
-    if (!token) break;
+  const bucket = (process.env.BILLING_BUCKET || '').trim();
+  const prefix = (process.env.BILLING_PREFIX || '').trim().replace(/^[/]+/, '');
+  const folder = (process.env.BILLING_FOLDER_ID || '').trim();
+  if (!bucket) return null;
+  if(folder && !/^[a-z0-9]{10,40}$/.test(folder)) throw billingError('unavailable','Проверьте каталог отчёта.');
+  if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket) || bucket.includes('..')) {
+    throw billingError('unavailable', 'Проверьте имя бакета выгрузки.');
   }
-  const mm = month.replace('-', '');
-  const files = keys.filter(k => k.includes(month) || k.includes(mm)).slice(-40);
-  const skus = new Map(); let cost = 0, last = '';
-  for (const k of files) {
-    const r = await fetch(base + '/' + k.split('/').map(encodeURIComponent).join('/'), { headers: H, signal: AbortSignal.timeout(10000) });
-    if (!r.ok) continue;
-    for (const row of parseCsv(await r.text())) {
-      const date = row.date || row.Date || '';
-      if (date && !date.startsWith(month)) continue;
+  const tok = context?.token?.access_token;
+  if (typeof tok !== 'string' || !tok || /[\r\n]/.test(tok)) {
+    throw billingError('unavailable', 'У функции не подключён сервисный аккаунт для чтения выгрузки.');
+  }
+  const month = new Date(now + MSK).toISOString().slice(0, 7);
+  const scope = bucket + '\0' + prefix + '\0' + month + '\0' + folder;
+  if (usageCache?.scope === scope && now >= usageCache.at && now - usageCache.at < 15 * 60e3) return usageCache.data;
+  const left = context?.getRemainingTimeInMillis?.();
+  const timeout = Number.isFinite(left) ? Math.min(6500, Math.floor(left - 1000)) : 6500;
+  if (timeout <= 0) throw billingError('unavailable', 'Не хватило времени прочитать выгрузку.');
+  const signal = AbortSignal.timeout(timeout);
+  const headers = { Authorization: 'Bearer ' + tok };
+  const base = 'https://storage.yandexcloud.net/' + bucket;
+  const keys = new Set(), seen = new Set();
+  let token = '';
+  for (let page = 0; page < 10; page++) {
+    const params = new URLSearchParams({ 'list-type': '2', 'encoding-type': 'url', prefix });
+    if (token) params.set('continuation-token', token);
+    const xml = await billingText(base + '?' + params, headers, signal, 3 * 1024 * 1024);
+    if (!/<ListBucketResult\b/.test(xml)) throw billingError('unavailable', 'Object Storage вернул список неизвестного формата.');
+    const encoded = /<EncodingType>url<\/EncodingType>/.test(xml);
+    for (const m of xml.matchAll(/<Key>([^<]+)<\/Key>/g)) {
+      const raw = unescapeXml(m[1]);
+      const k = encoded ? decodeURIComponent(raw) : raw;
+      if (!k.startsWith(prefix) || !/\.csv$/i.test(k)) continue;
+      const name = k.slice(prefix.length);
+      if (name.includes(month) || name.includes(month.replace('-', ''))) keys.add(k);
+    }
+    const next = /<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(xml);
+    if (!next && !/<IsTruncated>true<\/IsTruncated>/.test(xml)) break;
+    token = next ? unescapeXml(next[1]) : '';
+    if (!token || seen.has(token) || page === 9) throw billingError('unavailable', 'Список выгрузок неполный. Проверьте префикс экспорта.');
+    seen.add(token);
+  }
+  const files = [...keys];
+  const finish = data => { usageCache = { scope, at: now, data }; return data; };
+  if (!files.length) return finish(null);
+  if (files.length > 40) throw billingError('unavailable', 'Слишком много файлов текущего месяца. Укажите префикс одной регулярной выгрузки.');
+
+  const groups = new Map(), currencies = new Set(), dateFiles = new Map();
+  let cost = 0, last = '', matched = 0;
+  async function readOne(k) {
+    const parts = k.split('/');
+    if (parts.some(p => p === '.' || p === '..')) throw billingError('unavailable', 'Не удалось прочитать имя объекта выгрузки.');
+    const csv = await billingText(base + '/' + parts.map(encodeURIComponent).join('/'), headers, signal, 4 * 1024 * 1024);
+    const rows = parseCsv(csv, true);
+    for (const row of rows) {
+      if(folder && !Object.hasOwn(row,'folder_id')) throw billingError('unavailable','В CSV нет идентификатора каталога.');
+      if(folder && row.folder_id.trim() !== folder) continue;
+      const date = row.date;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw billingError('unavailable', 'В выгрузке указана неверная дата строки.');
+      if (!date.startsWith(month + '-')) continue;
+      const previous = dateFiles.get(date);
+      if (previous && previous !== k) throw billingError('unavailable', 'За один день найдено несколько файлов. Укажите префикс одной регулярной выгрузки.');
+      dateFiles.set(date, k);
+      const amount = row.cost.trim() ? Number(row.cost) : NaN;
+      const quantity = row.pricing_quantity?.trim() ? Number(row.pricing_quantity) : NaN;
+      if (!Number.isFinite(amount) || !['RUB', 'USD', 'KZT'].includes(row.currency)) {
+        throw billingError('unavailable', 'В выгрузке не удалось проверить сумму или валюту.');
+      }
+      currencies.add(row.currency);
+      matched++;
       if (date > last) last = date;
-      const name = (row.service_name || '') + ' · ' + (row.sku_name || row.sku_id || '');
-      const e = skus.get(name) || { service: row.service_name || '', sku: row.sku_name || row.sku_id || '', unit: row.pricing_unit || '', quantity: 0, cost: 0 };
-      e.quantity += parseFloat(row.pricing_quantity) || 0; e.cost += parseFloat(row.cost) || 0;
-      skus.set(name, e); cost += parseFloat(row.cost) || 0;
+      const service = row.service_name || '', sku = row.sku_name || row.sku_id || '', unit = row.pricing_unit || '';
+      const key = JSON.stringify([service, sku, unit]);
+      const e = groups.get(key) || { service, sku, unit, quantity: 0, cost: 0 };
+      if (!Number.isFinite(quantity)) e.quantity = null;
+      else if (e.quantity !== null) e.quantity += quantity;
+      e.cost += amount;
+      groups.set(key, e);
+      cost += amount;
     }
   }
-  const list = [...skus.values()].sort((a, b) => b.cost - a.cost || b.quantity - a.quantity);
+  // Download with bounded parallelism and one deadline; any failed report makes the total unknowable.
+  let cursor = 0;
+  const reads = await Promise.allSettled(Array.from({ length: Math.min(4, files.length) }, async () => {
+    while (cursor < files.length && !signal.aborted) await readOne(files[cursor++]);
+  }));
+  const failed = reads.find(r => r.status === 'rejected');
+  if (failed) throw failed.reason;
+  if (signal.aborted) throw billingError('unavailable', 'Не хватило времени прочитать выгрузку.');
+  if (!matched) return finish(null);
+  if (currencies.size !== 1) throw billingError('unavailable', 'Выгрузка содержит разные валюты; общий итог не рассчитан.');
+  const list = [...groups.values()].sort((a, b) => b.cost - a.cost || (b.quantity ?? 0) - (a.quantity ?? 0));
   const free = FREE.map(f => {
-    const used = list.filter(e => f.service.test(e.service) && f.sku.test(e.sku)).reduce((s, e) => s + e.quantity, 0);
+    const rows = list.filter(e => f.service.test(e.service) && f.sku.test(e.sku));
+    const normalize = e => {
+      if(!Number.isFinite(e.quantity))return null;
+      const unit=String(e.unit).toLowerCase().replace(/\s+/g,'');
+      const m=unit.match(/^(1[km]\*)?(.+)$/);
+      if(!m)return null;
+      const u=m[2], scaled=m[1]==='1m*'?1e6:m[1]==='1k*'?1e3:1;
+      if(f.key==='calls' && /^(invocation|calls?|requests?)$/.test(u)) return e.quantity*scaled;
+      if(f.key==='ydbru' && /^(ru|request_units?)$/.test(u)) return e.quantity*scaled;
+      if(f.key==='compute' && /^(gb|gbyte|gib)[*·](hour|h)$/.test(u)) return e.quantity*scaled;
+      // The export uses GB-hours for YDB storage; it is not directly a GB meter.
+      if(f.key==='ydbgb' && /^(gb|gbyte|gib)$/.test(u)) return e.quantity*scaled;
+      return null;
+    };
+    const values=rows.map(normalize);
+    const used=values.length && values.every(Number.isFinite) ? values.reduce((a,b)=>a+b,0) : null;
     return { key: f.key, label: f.label, unit: f.unit, limit: f.limit, used };
   });
-  const data = { month, cost: Math.round(cost * 100) / 100, updated: last, files: files.length, free, skus: list.slice(0, 20) };
-  usageCache = { at: now, data };
-  return data;
+  return finish({ month, currency: [...currencies][0], cost: Math.round(cost * 100) / 100, updated: last, files: files.length, free, skus: list.slice(0, 20) });
 }
 
 /** Логика поверх хранилища db: beat(row), stats(clock) → ответ, purge(hour). */
@@ -225,13 +333,21 @@ async function handle(method, body, headers, db, now = Date.now(), context = nul
     const c = clock(now);
     const res = await db.stats(c);
     if (Math.random() < 0.05) db.purge(c.h - KEEP_HOURS).catch(() => {});   // изредка чистим старое
-    let usage = null, usageError = null;
-    try { usage = await billingUsage(context, now); } catch (e) { usageError = e.message; }
+    let usage = null, usageError = null, usageStatus = 'not_configured';
+    if ((process.env.BILLING_BUCKET || '').trim()) {
+      try {
+        usage = await billingUsage(context, now);
+        usageStatus = usage ? 'ready' : 'not_ready';
+      } catch (e) {
+        usageStatus = 'unavailable';
+        usageError = e?.code === 'unavailable' ? e.message : 'Не удалось прочитать выгрузку из Object Storage.';
+      }
+    }
     const cfg = await getConfig(db, now);
     // статистику СТО пересчитываем не чаще раза в 2 минуты: это 16 чтений из базы
     if (!stoCache || now - stoCache.at > 120e3) { try { stoCache = { at: now, v: await stoStats(db, now) }; } catch (e) { stoCache = { at: now, v: null }; } }
-    return [200, { now, ...res, usage, usageError, banner: liveBanner(cfg, now), sto: stoCache.v,
-      can: { dispatch: !!process.env.GH_TOKEN, billing: !!process.env.BILLING_BUCKET } }];
+    return [200, { now, ...res, usage, usageError, usageStatus, banner: liveBanner(cfg, now), sto: stoCache.v,
+      can: { dispatch: !!process.env.GH_TOKEN, billing: !!(process.env.BILLING_BUCKET || '').trim() } }];
   }
   return [405, { error: 'Метод не поддерживается.' }];
 }
