@@ -35,3 +35,4 @@ jobs:
           node site/antiplagiat/tests/sto-inspect.test.js
           node site/antiplagiat/tests/ocr.test.js
           node site/antiplagiat/tests/defense.test.js
+          node site/antiplagiat/tests/import-adverse.test.js
