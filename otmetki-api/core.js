@@ -12,6 +12,7 @@
 'use strict';
 
 const LIM = { meta: 300000, card: 4000, les: 60000, items: 200, rows: 1200 };
+const MAX_BODY_BYTES = LIM.meta + LIM.items * LIM.card + 10000;
 const GID = /^[abcdefghjklmnpqrstuvwxyz2-9]{16}$/;
 const TAG = /^[abcdefghjklmnpqrstuvwxyz2-9]{16}$/;
 const W = /^[A-Za-z0-9_-]{32}$/;
@@ -55,9 +56,14 @@ async function handle(op, q, body, S) {
   switch (op) {
     case 'create': {
       if (!body || typeof body.w !== 'string' || !W.test(body.w)) return out(400, { error: 'нет пропуска' });
+      const proof = await sha(body.w);
+      if (S.createGroup) {
+        const owner = await S.createGroup(g, proof);
+        return same(owner, proof) ? out(200, { ok: 1 }) : out(409, { error: 'такая группа уже есть' });
+      }
       const was = await S.get(g, '_w');
-      if (was) return same(was, await sha(body.w)) ? out(200, { ok: 1 }) : out(409, { error: 'такая группа уже есть' });
-      await S.put(g, [{ k: '_w', d: await sha(body.w) }]);
+      if (was) return same(was, proof) ? out(200, { ok: 1 }) : out(409, { error: 'такая группа уже есть' });
+      await S.put(g, [{ k: '_w', d: proof }]);
       return out(200, { ok: 1 });
     }
     case 'get': {
@@ -82,8 +88,9 @@ async function handle(op, q, body, S) {
       for (const it of items) {
         if (!it.k.startsWith('l/')) { rows.push({ k: it.k, d: it.d }); continue; }
         const key = it.k.slice(2), o = JSON.parse(it.d), tags = Object.keys(o.s);
-        if (Math.abs(Date.parse(key.slice(0, 10)) - now) > 400 * 864e5) return out(400, { error: 'неверная дата пары' });
-        const old = await S.get(g, it.k);   // при правке: убрать части студентов, у которых отметку сняли
+        const day = Date.parse(key.slice(0, 10));
+        if (!Number.isFinite(day) || new Date(day).toISOString().slice(0, 10) !== key.slice(0, 10) || Math.abs(day - now) > 400 * 864e5) return out(400, { error: 'неверная дата пары' });
+        const old = S.atomicLesson ? null : await S.get(g, it.k);   // при правке: убрать части студентов, у которых отметку сняли
         if (old) { try { for (const t of JSON.parse(old).t || []) if (!o.s[t]) gone.push('s/' + t + '/' + key); } catch (e) {} }
         rows.push({ k: it.k, d: JSON.stringify({ g: o.g, t: tags }) });
         for (const t of tags) rows.push({ k: 's/' + t + '/' + key, d: o.s[t] });
@@ -96,7 +103,7 @@ async function handle(op, q, body, S) {
     case 'del': {
       if (!body || !(await checkWrite(S, g, body.w))) return out(403, { error: 'код группы не подходит' });
       if (typeof body.k !== 'string' || !/^l\//.test(body.k) || !KEY.test(body.k)) return out(400, { error: 'неверный ключ' });
-      const old = await S.get(g, body.k), key = body.k.slice(2), keys = [body.k];
+      const old = S.atomicLesson ? null : await S.get(g, body.k), key = body.k.slice(2), keys = [body.k];
       if (old) { try { for (const t of JSON.parse(old).t || []) keys.push('s/' + t + '/' + key); } catch (e) {} }
       await S.delMany(g, keys);
       return out(200, { ok: 1 });
@@ -106,25 +113,40 @@ async function handle(op, q, body, S) {
 }
 
 // HTTP в формате Yandex Cloud Functions: event.httpMethod, queryStringParameters, body, isBase64Encoded
+const READ_OPS = new Set(['get', 'month', 'student']);
+const WRITE_OPS = new Set(['create', 'put', 'del']);
 const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, POST, OPTIONS', 'Access-Control-Allow-Headers': 'Content-Type', 'Access-Control-Max-Age': '86400' };
 async function http(event, getStore) {
-  if (event.httpMethod === 'OPTIONS') return { statusCode: 204, headers: CORS, body: '' };
+  const method = event.httpMethod;
+  if (method === 'OPTIONS') return { statusCode: 204, headers: CORS, body: '' };
   const q = event.queryStringParameters || {};
+  const error = (statusCode, message) => ({ statusCode, headers: { ...CORS, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, body: JSON.stringify({ error: message }) });
+  if (method !== 'GET' && method !== 'POST') return error(405, 'метод не поддерживается');
+  if ((READ_OPS.has(q.op) && method !== 'GET') || (WRITE_OPS.has(q.op) && method !== 'POST')) return error(405, 'метод не поддерживается');
   let body = null;
-  if (event.httpMethod === 'POST') {
+  if (method === 'POST') {
     let raw = event.body || '';
-    if (event.isBase64Encoded) raw = new TextDecoder().decode(Uint8Array.from(atob(raw), c => c.charCodeAt(0)));
-    if (raw.length > LIM.meta + LIM.items * LIM.card + 10000) return { statusCode: 413, headers: CORS, body: '{"error":"слишком большой запрос"}' };
-    try { body = JSON.parse(raw); } catch (e) { return { statusCode: 400, headers: CORS, body: '{"error":"bad json"}' }; }
+    if (typeof raw !== 'string') return error(400, 'bad json');
+    if (raw.length > (event.isBase64Encoded ? Math.ceil(MAX_BODY_BYTES / 3) * 4 : MAX_BODY_BYTES)) return error(413, 'слишком большой запрос');
+    try {
+      if (event.isBase64Encoded) {
+        const decoded = atob(raw);
+        if (decoded.length > MAX_BODY_BYTES) return error(413, 'слишком большой запрос');
+        raw = new TextDecoder('utf-8', { fatal: true }).decode(Uint8Array.from(decoded, c => c.charCodeAt(0)));
+      } else if (new TextEncoder().encode(raw).length > MAX_BODY_BYTES) return error(413, 'слишком большой запрос');
+      body = JSON.parse(raw);
+    } catch { return error(400, 'bad json'); }
+    if (!body || typeof body !== 'object' || Array.isArray(body)) return error(400, 'bad json');
   }
   if (!q.op) return { statusCode: 200, headers: { ...CORS, 'Content-Type': 'text/plain; charset=utf-8' }, body: 'API отметок arktika-app.ru/otmetki/' };
+  if (!READ_OPS.has(q.op) && !WRITE_OPS.has(q.op)) return error(400, 'неизвестная операция');
   try {
     const [code, obj] = await handle(q.op, q, body, await getStore());
     return { statusCode: code, headers: { ...CORS, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' }, body: JSON.stringify(obj) };
-  } catch (e) {
-    console.error(e);
-    return { statusCode: 500, headers: CORS, body: '{"error":"сервер не ответил, попробуй ещё раз"}' };
+  } catch {
+    console.error('otmetki store operation failed');
+    return error(500, 'сервер не ответил, попробуй ещё раз');
   }
 }
 
-module.exports = { handle, http, LIM };
+module.exports = { handle, http, LIM, MAX_BODY_BYTES };

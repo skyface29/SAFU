@@ -5,16 +5,31 @@
 // а страница студента читает строки месяца и берёт из них только свою часть.
 'use strict';
 const TAG = /^[abcdefghjklmnpqrstuvwxyz2-9]{16}$/;
-let inited = null;
+const initializations = new WeakMap();
 
 module.exports = function d1Store(db) {
-  if (!inited) inited = db.prepare('CREATE TABLE IF NOT EXISTS kv (g TEXT NOT NULL, k TEXT NOT NULL, d TEXT NOT NULL, s TEXT, upd INTEGER NOT NULL, PRIMARY KEY (g, k)) WITHOUT ROWID').run()
-    .catch(e => { inited = null; throw e; });
-  const ready = () => inited;
+  function ready() {
+    let pending = initializations.get(db);
+    if (!pending) {
+      pending = db.prepare('CREATE TABLE IF NOT EXISTS kv (g TEXT NOT NULL, k TEXT NOT NULL, d TEXT NOT NULL, s TEXT, upd INTEGER NOT NULL, PRIMARY KEY (g, k)) WITHOUT ROWID').run()
+        .catch(e => { initializations.delete(db); throw e; });
+      initializations.set(db, pending);
+    }
+    return pending;
+  }
   // s/<метка>/<дата>… → часть студента внутри строки пары l/<дата>…
   const part = k => k.startsWith('s/') ? { tag: k.slice(2, 18), lk: 'l/' + k.slice(19) } : null;
   const range = p => [p, p.slice(0, -1) + String.fromCharCode(p.charCodeAt(p.length - 1) + 1)];   // все ключи, начинающиеся с p
   return {
+    atomicLesson: true, // A row owns both group and individual ciphertexts.
+    async createGroup(g, d) {
+      await ready();
+      const [, result] = await db.batch([
+        db.prepare("INSERT INTO kv (g, k, d, upd) VALUES (?1, '_w', ?2, ?3) ON CONFLICT (g, k) DO NOTHING").bind(g, d, Date.now()),
+        db.prepare("SELECT d FROM kv WHERE g = ?1 AND k = '_w'").bind(g),
+      ]);
+      return result.results[0]?.d || null;
+    },
     async get(g, k) {
       await ready(); const w = part(k);
       if (!w) { const r = await db.prepare('SELECT d FROM kv WHERE g = ?1 AND k = ?2').bind(g, k).first(); return r ? r.d : null; }
