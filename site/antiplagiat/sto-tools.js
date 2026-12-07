@@ -206,7 +206,7 @@ function sortBib(entries) {
 }
 
 /* ------------------------------ .docx с нуля ------------------------------ */
-async function docxFromBody(bodyXml) {
+async function docxFromBody(bodyXml, images = []) {
   const enc = new TextEncoder();
   const files = {
     '[Content_Types].xml': '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/><Override PartName="/word/styles.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.styles+xml"/><Override PartName="/word/settings.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml"/></Types>',
@@ -216,7 +216,16 @@ async function docxFromBody(bodyXml) {
     'word/settings.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:settings xmlns:w="${W}"><w:defaultTabStop w:val="709"/><w:autoHyphenation w:val="true"/><w:compat/></w:settings>`,
     'word/document.xml': `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="${W}" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body>${bodyXml}<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="850" w:bottom="1134" w:left="1417" w:header="709" w:footer="567" w:gutter="0"/></w:sectPr></w:body></w:document>`
   };
-  return global.Formatter.zipFiles(Object.entries(files).map(([name, s]) => ({ name, data: enc.encode(s) })));
+  if(images.length){
+    files['[Content_Types].xml']=files['[Content_Types].xml'].replace('</Types>','<Default Extension="png" ContentType="image/png"/></Types>');
+    const refs=images.map((image,i)=>{
+      const name='media/pdf-figure-'+(i+1)+'.png';
+      files['word/'+name]=image;
+      return '<Relationship Id="rIdPdfFig'+(i+1)+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="'+name+'"/>';
+    }).join('');
+    files['word/_rels/document.xml.rels']=files['word/_rels/document.xml.rels'].replace('</Relationships>',refs+'</Relationships>');
+  }
+  return global.Formatter.zipFiles(Object.entries(files).map(([name, s]) => ({ name, data: typeof s==='string'?enc.encode(s):s })));
 }
 /** Список источников как .docx по п. 4.13.6.15: 1,5 интервала, по ширине, «1 …» с абзацного отступа. */
 function bibDocx(entries) {

@@ -3,9 +3,9 @@ name: Тесты СТО
 on:
   workflow_dispatch:
   push:
-    paths: [ 'site/antiplagiat/**', 'stats-api/**', '.github/workflows/sto-tests.yml' ]
+    paths: [ 'site/antiplagiat/**', 'scripts/prepare-pdf-assets.mjs', 'stats-api/**', '.github/workflows/sto-tests.yml' ]
   pull_request:
-    paths: [ 'site/antiplagiat/**', 'stats-api/**', '.github/workflows/sto-tests.yml' ]
+    paths: [ 'site/antiplagiat/**', 'scripts/prepare-pdf-assets.mjs', 'stats-api/**', '.github/workflows/sto-tests.yml' ]
 permissions:
   contents: read
 jobs:
@@ -23,6 +23,8 @@ jobs:
           node site/antiplagiat/tests/bib.test.js
           node site/antiplagiat/tests/lines.test.js
           node stats-api/tests/sto.test.js
+      - name: Подготовить модули PDF и OCR
+        run: node scripts/prepare-pdf-assets.mjs
       - name: Playwright
         run: |
           npm i --no-save --no-package-lock playwright@1
@@ -31,4 +33,5 @@ jobs:
         run: |
           node site/antiplagiat/tests/sto.test.js
           node site/antiplagiat/tests/sto-inspect.test.js
+          node site/antiplagiat/tests/ocr.test.js
           node site/antiplagiat/tests/defense.test.js

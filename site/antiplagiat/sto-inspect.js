@@ -8,13 +8,15 @@
 (function (global) {
 'use strict';
 const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const R_NS = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships';
+const serif = f => /times new roman|pt astra serif|tempora|liberation serif|tinos/i.test(f || '');
 const kids = (el, n) => el ? [...el.childNodes].filter(c => c.nodeType === 1 && c.namespaceURI === W && (!n || c.localName === n)) : [];
 const kid = (el, n) => kids(el, n)[0] || null;
 const at = (el, n) => el ? el.getAttributeNS(W, n) : null;
 const on = el => !!el && !['0', 'false', 'off'].includes(at(el, 'val'));
 const mono = f => /courier|consolas|mono|lucida console|jetbrains/i.test(f || '');
 
-const STRUCT = /^(лист для замечаний|реферат|аннотация|abstract|оглавление|содержание|нормативные ссылки|определения|обозначения и сокращения|определения, обозначения и сокращения|термины и определения|перечень сокращений( и обозначений)?|список сокращений|введение|заключение|выводы|список (использованных источников|использованной литературы|литературы|источников|использованных источников и литературы)|библиографический список|литература|приложения|информация об использовании технологий искусственного интеллекта( \(ии\))?)$/i;
+const STRUCT = /^(задание(?: на курсовую работу| на курсовой проект| на выпускную квалификационную работу)?|лист для замечаний|реферат|аннотация|abstract|оглавление|содержание|нормативные ссылки|определения|обозначения и сокращения|определения, обозначения и сокращения|термины и определения|перечень сокращений( и обозначений)?|список сокращений|введение|заключение|выводы|список (использованных источников|использованной литературы|литературы|источников|использованных источников и литературы)|библиографический список|литература|приложения|информация об использовании технологий искусственного интеллекта( \(ии\))?)$/i;
 
 /** Итоговые свойства абзаца и прогона по цепочке стилей. */
 function styleTable(stylesXml) {
@@ -48,8 +50,11 @@ function paraProps(T, p) {
     firstLine: ind ? (+at(ind, 'firstLine') || 0) - (+at(ind, 'hanging') || 0) : 0,
     jc: first(pp, x => at(kid(x, 'jc'), 'val')) || 'left',
     keepNext: on(first(pp, x => kid(x, 'keepNext'))),
+    keepLines: on(first(pp, x => kid(x, 'keepLines'))),
+    level: first(pp, x => at(kid(x, 'outlineLvl'), 'val')),
     pageBreakBefore: on(first(pp, x => kid(x, 'pageBreakBefore'))),
-    numbered: !!first(pp, x => kid(x, 'numPr')),
+    numbered: !!first(pp, x => at(kid(kid(x, 'numPr'), 'numId'), 'val') ?? (kid(x, 'numPr') ? '1' : null)) &&
+      first(pp, x => at(kid(kid(x, 'numPr'), 'numId'), 'val')) !== '0',
     sts, pPr
   };
 }
@@ -60,7 +65,8 @@ function runProps(T, r, P, theme) {
     if (th) return theme[/major/i.test(th) ? 'major' : 'minor'] || null; return at(f, 'ascii') || at(f, 'hAnsi') || at(f, 'cs') || null; }) || theme.minor || 'Calibri';
   const sz = +(first(rr, x => at(kid(x, 'sz'), 'val')) || 20) / 2;
   const va = first(rr, x => at(kid(x, 'vertAlign'), 'val'));
-  return { font, sz, bold: on(first(rr, x => kid(x, 'b'))), italic: on(first(rr, x => kid(x, 'i'))), sup: va === 'superscript' || va === 'subscript' };
+  const color = first(rr, x => kid(x, 'color'));
+  return { font, sz, color: at(color, 'val'), underline: first(rr, x => at(kid(x, 'u'), 'val')), bold: on(first(rr, x => kid(x, 'b'))), italic: on(first(rr, x => kid(x, 'i'))), sup: va === 'superscript' || va === 'subscript' };
 }
 function textOf(p) {
   let s = '';
@@ -73,13 +79,37 @@ function textOf(p) {
 }
 const ownRuns = p => [...p.getElementsByTagNameNS(W, 'r')].filter(r => { for (let a = r.parentNode; a; a = a.parentNode) { if (a === p) return true; if (a.localName === 'p' || a.localName === 'txbxContent') return false; } return false; });
 const inside = (el, stop, names) => { for (let a = el.parentNode; a && a !== stop; a = a.parentNode) if (names.includes(a.localName)) return true; return false; };
+function isTocParagraph(p, pr, body) {
+  const tocStyle = /(?:^| < )(?:toc|оглавление|содержание)\s*\d/i;
+  const instructions = [...p.getElementsByTagNameNS(W, 'instrText')].map(x => x.textContent).join('');
+  if (tocStyle.test(pr.style) || tocStyle.test(pr.styleId || '') || /\bTOC\b/.test(instructions)) return true;
+  for (let a = p.parentNode; a && a !== body; a = a.parentNode) {
+    if (a.localName !== 'sdt') continue;
+    const gallery = kid(kid(kid(a, 'sdtPr'), 'docPartObj'), 'docPartGallery');
+    if (/table of contents|оглавление/i.test(at(gallery, 'val') || '')) return true;
+  }
+  return false;
+}
+
 const cm = tw => Math.round(tw / 566.929 * 100) / 100;
-const mm = tw => Math.round(tw / 56.6929);
+const mm = tw => Math.round(tw / 56.6929 * 10) / 10;
+const closeTo = (actual, expected) => Number.isFinite(actual) && Math.abs(actual - expected) <= .15;
+const reduced = (actual, main) => actual >= main - 2 && actual <= main - 1;
+const caption = /^(рисунок|таблица)\s+((?:[а-яёa-z]\.\s*)?\d+(?:\.\d+)*)(?=\s*(?:\.(?!\d)|[–—:-]|$))/i;
 
 
 /* Пункт СТО и подсказка для каждого правила — «умная» проверка с пояснениями. */
 const RULE_META = {
   'Формат A4': ['4.1.2', 'Лист A4: 210 × 297 мм (книжная) или 297 × 210 (альбомная).'],
+  'Формат приложения или иллюстрации': ['4.1.2, 4.16.5', 'Проверьте назначение листа и формат по соответствующему пункту СТО.'],
+  'Цвет основного текста': ['4.1.8', 'Для основного текста используйте чёрный цвет шрифта.'],
+  'Заголовок: с новой страницы': ['4.2.1, 4.2.9', 'Начинайте структурный элемент и каждую главу с новой страницы.'],
+  'Заголовок: без пустых строк': ['4.2.8', 'Удалите пустые абзацы рядом с заголовком и задайте интервалы в его свойствах.'],
+  'Заголовок: без подчёркивания': ['4.2.1, 4.2.5', 'Уберите подчёркивание заголовка.'],
+  'Заголовок: интервал 1,5': ['4.2.7', 'Установите полуторный межстрочный интервал.'],
+  'Приложение: с новой страницы': ['4.16.3', 'Начинайте каждое приложение с новой страницы.'],
+  'Название таблицы: оформление': ['4.9.4, 4.9.6', 'Используйте кегль основного текста, одинарный интервал и по 6 пт до и после.'],
+  'Сноска: оформление': ['4.10.9, 4.10.11', 'Для текста сноски: 10 пт, одинарный интервал, выравнивание по ширине; начинайте с абзацного отступа.'],
   'Поля': ['4.1.3', 'Левое 25 мм (30 под переплёт), правое не менее 10, верхнее 20, нижнее не менее 20 мм.'],
   'Шрифт Times New Roman': ['4.1.5', 'Times New Roman (или PT Astra Serif / Tempora LGS); листинги — моноширинный.'],
   'Кегль основного текста': ['4.1.5', 'Единый кегль основного текста: 12–14 пт.'],
@@ -128,14 +158,13 @@ const RULE_META = {
   'Формула: номер в круглых скобках': ['4.6.1.6', 'Номер формулы — у правого поля в скобках: (1).'],
   'Ссылка на рисунок в тексте': ['4.14.10', 'На каждый рисунок нужна ссылка в тексте: «в соответствии с рисунком 1».'],
   'Ссылка на таблицу в тексте': ['4.14.10', 'На каждую таблицу нужна ссылка в тексте: «в таблице 1».'],
-  'Сноска: кегль на 1–2 пт меньше': ['4.10', 'Текст сноски — на 1–2 пт меньше основного (10–12 пт).'],
   'Приложение: допустимое обозначение': ['4.16.4', 'Буквы приложений: кроме Е, З, Й, О, Ч, Ь, Ы, Ъ.'],
 };
 
 /** Строгая проверка. opts: { size: 14|12, binding: bool }. */
 async function inspect(buf, opts) {
   opts = opts || {};
-  const prof = global.Formatter.PROFILES.safu, size = opts.size || prof.size;
+  const prof = global.Formatter.PROFILES.safu;
   const files = await global.Formatter.unzip(buf), dec = new TextDecoder();
   const get = n => { const e = files.find(x => x.name === n); return e ? dec.decode(e.data) : null; };
   const doc = new DOMParser().parseFromString(get('word/document.xml'), 'application/xml');
@@ -144,31 +173,68 @@ async function inspect(buf, opts) {
   if (th) { const t = new DOMParser().parseFromString(th, 'application/xml');
     for (const [k, tag] of [['minor', 'minorFont'], ['major', 'majorFont']]) { const f = t.getElementsByTagNameNS('*', tag)[0], l = f && f.getElementsByTagNameNS('*', 'latin')[0]; if (l) theme[k] = l.getAttribute('typeface'); } }
   const body = doc.getElementsByTagNameNS(W, 'body')[0];
+  if (!body) throw new Error('В файле не найден текст документа Word.');
   const issues = [], warnings = [], rules = new Set();
   let checked = 0, checks = 0;
-  const bad = (rule, where, need, found, p) => { const m = RULE_META[rule] || []; issues.push({ rule, where, need, found, clause: m[0] || '', hint: m[1] || '', idx: p ? P.indexOf(p) : -1, gi: p ? ALL.indexOf(p) : -1, text: p ? textOf(p).replace(/\s+/g, ' ').trim().slice(0, 80) : '' }); };
+  const bad = (rule, where, need, found, p) => { const m = RULE_META[rule] || []; issues.push({ rule, where, need, found, clause: m[0] || '', hint: m[1] || '', idx: p ? bodyIndex.get(p) ?? -1 : -1, gi: p ? previewIndex.get(p) ?? -1 : -1, text: p ? textOf(p).replace(/\s+/g, ' ').trim().slice(0, 80) : '' }); };
   const ok = rule => { rules.add(rule); checks++; };
   const warn = (rule, where, need, found) => { const m = RULE_META[rule] || []; warnings.push({ rule, where, need, found, clause: m[0] || '', hint: m[1] || '', severity: 'warn' }); };
 
   /* 1. листы: формат, поля — у каждого раздела (альбомные листы с широкими таблицами — свои поля) */
-  const sects = [...body.getElementsByTagNameNS(W, 'sectPr')];
-  const wantL = opts.binding ? prof.bindingLeft : prof.margins.left;
+  const sects = [...body.getElementsByTagNameNS(W, 'sectPr')].filter(s => !inside(s, body, ['tbl', 'sectPrChange']));
+  if (!sects.length) {
+    ok('Формат A4');
+    bad('Формат A4', 'документ', 'параметры листа A4', 'не заданы');
+    ok('Поля');
+    bad('Поля', 'документ', 'поля по п. 4.1.3', 'не заданы');
+  }
   sects.forEach((s, i) => {
-    const z = kid(s, 'pgSz'), m = kid(s, 'pgMar'); if (!z || !m) return;
-    const land = at(z, 'orient') === 'landscape' || +at(z, 'w') > +at(z, 'h');
+    const z = kid(s, 'pgSz'), m = kid(s, 'pgMar'), where = 'раздел ' + (i + 1);
     const w = mm(+at(z, 'w')), h = mm(+at(z, 'h'));
-    ok('Формат A4'); if (Math.abs(Math.min(w, h) - 210) > 2 || Math.abs(Math.max(w, h) - 297) > 2) bad('Формат A4', 'раздел ' + (i + 1), '210 × 297 мм', `${w} × ${h} мм`);
-    if (land) return;
-    const L = mm(+at(m, 'left')), R = mm(+at(m, 'right')), Tp = mm(+at(m, 'top')), B = mm(+at(m, 'bottom'));
-    // п. 4.1.3: левое 25 (30 под переплёт), правое — не менее 10, верхнее 20, нижнее — не менее 20 мм
-    ok('Поля'); if (L < 24 || L > 31 || R < 10 || Math.abs(Tp - 20) > 1 || B < 19)
-      bad('Поля', 'раздел ' + (i + 1), 'левое 25 (30 под переплёт), правое не менее 10, верхнее 20, нижнее не менее 20 мм', `левое ${L}, правое ${R}, верхнее ${Tp}, нижнее ${B} мм`);
+    const [small, large] = [w, h].sort((a, b) => a - b);
+    ok('Формат A4');
+    if (!closeTo(small, 210) || !closeTo(large, 297)) {
+      if ([[297, 420], [420, 594], [594, 841], [297, 630], [297, 841]].some(([x, y]) => closeTo(small, x) && closeTo(large, y))) {
+        warn('Формат приложения или иллюстрации', where, 'формат допустим в отдельных случаях', w + ' × ' + h + ' мм');
+      } else bad('Формат A4', where, '210 × 297 мм', z ? w + ' × ' + h + ' мм' : 'не задан');
+    }
+    const l = mm(+at(m, 'left') + +at(m, 'gutter')), r = mm(+at(m, 'right'));
+    const top = mm(+at(m, 'top')), bottom = mm(+at(m, 'bottom'));
+    ok('Поля');
+    if ((!closeTo(l, 25) && !closeTo(l, 30)) || r < 9.9 || !closeTo(top, 20) || bottom < 19.9) {
+      bad('Поля', where, 'левое или внутреннее 25 (30 под переплёт), правое или внешнее ≥ 10, верхнее 20, нижнее ≥ 20 мм',
+        m ? 'левое ' + l + ', правое ' + r + ', верхнее ' + top + ', нижнее ' + bottom + ' мм' : 'не заданы');
+    }
   });
 
   /* 2. абзацы основной части: от первого структурного заголовка (титульник не проверяем — у него своя форма) */
   const ALL = [...body.getElementsByTagNameNS(W, 'p')];   // все абзацы по порядку — для привязки к предпросмотру
   const P = ALL.filter(p => !inside(p, body, ['tbl', 'txbxContent']));
+  const bodyIndex = new Map(P.map((p, index) => [p, index]));
+  const previewIndex = new Map(ALL.map((p, index) => [p, index]));
   const texts = P.map(p => textOf(p).replace(/ /g, ' ').trim());
+  const props = P.map(p => paraProps(T, p));
+  const explicitHead = pr => pr.level !== null && +pr.level < 9 || /(?:^| < )(?:heading|заголовок)\s*\d/i.test(pr.style) || /^(?:heading|заголовок)\d/i.test(pr.styleId || '');
+  const prevBreak = p => {
+    if (!p) return false;
+    const sect = kid(kid(p, 'pPr'), 'sectPr');
+    return !!sect && at(kid(sect, 'type'), 'val') !== 'continuous' ||
+      [...p.getElementsByTagNameNS(W, 'br')].some(b => at(b, 'type') === 'page');
+  };
+  const blank = p => p?.localName === 'p' && !textOf(p).trim() &&
+    !['drawing', 'pict', 'fldChar', 'instrText'].some(name => p.getElementsByTagNameNS(W, name).length);
+  const startsPage = i => {
+    if (i === 0 || props[i].pageBreakBefore) return true;
+    const p = P[i];
+    let prev = p.previousElementSibling;
+    if (!prev && prevBreak(P[i - 1])) return true;
+    while (prev) {
+      if (prevBreak(prev)) return true;
+      if (!blank(prev)) return false;
+      prev = prev.previousElementSibling;
+    }
+    return false;
+  };
   // титульный лист — первая страница, у него своя форма (приложение Б): начинаем после первого разрыва страницы,
   // если перед ним есть титульные строки; иначе — с первого структурного заголовка
   const brk = i => { const p = P[i], pr = kid(p, 'pPr'); return [...p.getElementsByTagNameNS(W, 'br')].some(b => at(b, 'type') === 'page') || on(kid(pr, 'pageBreakBefore')) || !!kid(pr, 'sectPr'); };
@@ -176,7 +242,24 @@ async function inspect(buf, opts) {
   let start = -1;
   if (titleish) for (let i = 0; i < Math.min(P.length, 80); i++) if (brk(i)) { start = on(kid(kid(P[i], 'pPr'), 'pageBreakBefore')) ? i : i + 1; break; }
   if (start < 0) start = texts.findIndex((t, i) => STRUCT.test(t.replace(/[.:\s]+$/, '')) || /^(глава\s+)?1\s+\S/i.test(t) && paraProps(T, P[i]).keepNext);
-  if (start < 0) start = 0;
+  if (start < 0 || !titleish) start = 0;
+  let size = opts.size;
+  if (!size) {
+    const frequencies = new Map();
+    for (let i = start; i < P.length; i++) {
+      const t = texts[i], pr = props[i];
+      if (!t || STRUCT.test(t.replace(/[.:\s]+$/, '')) || caption.test(t) || explicitHead(pr) ||
+          isTocParagraph(P[i], pr, body) || /\t\s*\d+$/.test(textOf(P[i]))) continue;
+      for (const r of ownRuns(P[i])) {
+        const run = runProps(T, r, pr, theme);
+        for (const value of r.getElementsByTagNameNS(W, 't')) {
+          if (!run.sup && !mono(run.font)) frequencies.set(run.sz, (frequencies.get(run.sz) || 0) + value.textContent.length);
+        }
+      }
+    }
+    const mainSize = [...frequencies].sort((a, b) => b[1] - a[1])[0]?.[0];
+    size = mainSize >= 12 && mainSize <= 14 ? mainSize : prof.size;
+  }
   // исходный файл: на титульнике проверяем только шрифт (у титульника своя форма — приложение Б)
   if (opts.all) for (let i = 0; i < start; i++) {
     const p = P[i], t = texts[i]; if (!t) continue;
@@ -184,30 +267,47 @@ async function inspect(buf, opts) {
     const R = runs.map(r => runProps(T, r, pr, theme)); checked++; ok('Шрифт Times New Roman');
     if (R.some(x => !/times new roman|pt astra serif|tempora|courier|consolas|mono/i.test(x.font))) bad('Шрифт Times New Roman', '«' + (t.length > 60 ? t.slice(0, 57) + '…' : t) + '»', 'Times New Roman / PT Astra Serif / Tempora LGS', [...new Set(R.map(x => x.font))].join(', '), p);
   }
-  let inBib = false, inApp = false, inToc = false;
+  let inBib = false, inApp = false;
   for (let i = start; i < P.length; i++) {
     const p = P[i], t = texts[i]; if (!t) continue;
-    const pr = paraProps(T, p), low = t.toLowerCase().replace(/[.:\s]+$/, '');
-    const isToc = /^toc|оглавление \d|содержание \d/i.test(pr.style) || /TOC/.test([...p.getElementsByTagNameNS(W, 'instrText')].map(x => x.textContent).join(''));
-    if (isToc) { inToc = true; continue; }
+    const pr = props[i], low = t.toLowerCase().replace(/[.:\s]+$/, '');
+    if (isTocParagraph(p, pr, body)) continue;
     if (/\t\s*\d+\s*$/.test(textOf(p)) && t.length < 150) continue;   // строка оглавления «Название …… 12»
     const struct = STRUCT.test(low), app = /^приложение(\s+[а-яa-z0-9]{1,2}(?![а-яa-z0-9])|$)/i.test(low) && t.length < 120;
-    if (struct || app) { inToc = false; inBib = /список|библиограф|^литература$/.test(low); inApp = app || inApp && !struct; }
-    if (inToc || inApp && !app) continue;
+    if (struct || app) { inBib = /список|библиограф|^литература$/.test(low); inApp = app || inApp && !struct; }
+    if (inApp && !app) continue;
     const runs = ownRuns(p).filter(r => r.getElementsByTagNameNS(W, 't').length);
     if (!runs.length) continue;
     const R = runs.map(r => runProps(T, r, pr, theme));
     const where = '«' + (t.length > 60 ? t.slice(0, 57) + '…' : t) + '»';
     checked++;
     /* шрифт везде, кроме формул и кода */
-    const isCode = R.some(x => /courier|consolas|mono|lucida console/i.test(x.font));
+    const isCode = R.every(x => mono(x.font)) || /(?:^| < )(?:листинг|code|source code)(?:$| < )/i.test(pr.style);
     ok('Шрифт Times New Roman');   // п. 4.1.5: Times New Roman / PT Astra Serif / Tempora LGS
-    if (!isCode && R.some(x => !/times new roman|pt astra serif|tempora/i.test(x.font))) bad('Шрифт Times New Roman', where, 'Times New Roman / PT Astra Serif / Tempora LGS', [...new Set(R.map(x => x.font))].join(', '), p);
+    if (!isCode && R.some(x => !serif(x.font))) bad('Шрифт Times New Roman', where, 'Times New Roman / PT Astra Serif / Tempora LGS', [...new Set(R.map(x => x.font))].join(', '), p);
     // заголовок: по номеру или по оформлению (держится со следующим, короткий, по центру или с интервалом после)
     const looksHead = pr.keepNext && t.length < 160 && !/[;:,]$/.test(t) && (pr.jc === 'center' || pr.after >= 200 || R.every(x => x.bold));
-    const head = (struct || app || /^(\d+(\.\d+)*)\s+\S/.test(t) && pr.keepNext && t.length < 200 && !/[.;:,]$/.test(t) || looksHead) && !/^(рисунок|таблица)\s/i.test(t);
-    const fig = /^рисунок\s+[\dА-ЯA-Z]+(\.\d+)*/i.test(t), tab = /^таблица\s+[\dА-ЯA-Z]+(\.\d+)*/i.test(t);
+    const head = (struct || app || explicitHead(pr) || /^(\d+(\.\d+)*)\s+\S/.test(t) && pr.keepNext && t.length < 200 && !/[.;:,]$/.test(t) || looksHead) && !/^(рисунок|таблица)\s/i.test(t);
+    const role = t.match(caption)?.[1]?.toLowerCase();
+    const fig = role === 'рисунок', tab = role === 'таблица';
     const listItem = /^(–|-|•|\d+\)|[а-я]\))\s/.test(t) || pr.numbered;
+    if (head) {
+      ok('Заголовок: без подчёркивания');
+      if (R.some(x => x.underline && x.underline !== 'none')) bad('Заголовок: без подчёркивания', where, 'без подчёркивания', 'подчёркнут', p);
+      if (!app) {
+        ok('Заголовок: интервал 1,5');
+        if (pr.line !== 1.5) bad('Заголовок: интервал 1,5', where, 'полуторный', String(pr.line), p);
+      }
+      const mainHeading = struct || /^(?:(?:глава|раздел)\s+)?\d+\s+\S/i.test(t) || pr.level === '0';
+      if (mainHeading && !app) {
+        ok('Заголовок: с новой страницы');
+        if (!startsPage(i)) bad('Заголовок: с новой страницы', where, 'с новой страницы', 'разрыв страницы не задан', p);
+      }
+      const adjacent = [p.previousElementSibling, p.nextElementSibling].find(q => blank(q) &&
+        !prevBreak(q) && !on(kid(kid(q, 'pPr'), 'pageBreakBefore')));
+      ok('Заголовок: без пустых строк');
+      if (adjacent) bad('Заголовок: без пустых строк', where, 'интервал вместо пустого абзаца', 'рядом пустой абзац', p);
+    }
     if (struct || app) {
       ok('Заголовок раздела: по центру'); if (pr.jc !== 'center') bad('Заголовок раздела: по центру', where, 'по центру', pr.jc, p);
       ok('Заголовок раздела: без точки'); if (/\.$/.test(t) && !/(?<![а-яёa-z0-9])[а-я]\.$/i.test(t)) bad('Заголовок раздела: без точки', where, 'без точки в конце', 'точка в конце', p);
@@ -217,7 +317,7 @@ async function inspect(buf, opts) {
       ok('Заголовок раздела: полужирный'); if (!R.every(x => x.bold)) bad('Заголовок раздела: полужирный', where, 'полужирный', 'обычное начертание', p);
       ok('Заголовок раздела: без отступа'); if (Math.abs(cm(pr.firstLine + pr.left)) > .06) bad('Заголовок раздела: без отступа', where, 'без абзацного отступа', cm(pr.firstLine) + ' см', p);
       ok('Заголовок раздела: интервал 12 пт после'); if (Math.abs(pr.after - 240) > 20) bad('Заголовок раздела: интервал 12 пт после', where, '12 пт', (pr.after / 20) + ' пт', p);
-      if (app) { ok('Приложение: с новой страницы'); if (!pr.pageBreakBefore && !(i > 0 && brk(i - 1))) bad('Приложение: с новой страницы', where, 'с новой страницы', 'не с новой страницы', p);
+      if (app) { ok('Приложение: с новой страницы'); if (!startsPage(i)) bad('Приложение: с новой страницы', where, 'с новой страницы', 'не с новой страницы', p);
         const am = t.match(/^приложение\s+([А-ЯA-Z])/i); if (am && /[ЕЗЙОЧЬЫЪ]/.test(am[1].toUpperCase())) warn('Приложение: допустимое обозначение', where, 'кроме Е, З, Й, О, Ч, Ь, Ы, Ъ', 'буква ' + am[1]); }
       continue;
     }
@@ -226,7 +326,7 @@ async function inspect(buf, opts) {
       ok('Заголовок: кегль текста'); if (R.some(x => Math.abs(x.sz - size) > .25)) bad('Заголовок: кегль текста', where, size + ' пт', [...new Set(R.map(x => x.sz))].join(', ') + ' пт', p);
       /* п. 4.2.5, 4.2.7: полужирный, по левому краю, с абзацным отступом, интервал после 12 пт */
       ok('Заголовок: полужирный'); if (!R.every(x => x.bold)) bad('Заголовок: полужирный', where, 'полужирный', 'обычное начертание', p);
-      ok('Заголовок: по левому краю'); if (!['left', 'start', 'both'].includes(pr.jc)) bad('Заголовок: по левому краю', where, 'по левому краю', pr.jc, p);
+      ok('Заголовок: по левому краю'); if (!['left', 'start'].includes(pr.jc)) bad('Заголовок: по левому краю', where, 'по левому краю', pr.jc, p);
       ok('Заголовок: абзацный отступ 1,25 см'); if (Math.abs(cm(pr.firstLine + pr.left) - prof.indent) > .06) bad('Заголовок: абзацный отступ 1,25 см', where, '1,25 см', cm(pr.firstLine) + ' см', p);
       ok('Заголовок: интервал 12 пт после'); if (Math.abs(pr.after - 240) > 20) bad('Заголовок: интервал 12 пт после', where, '12 пт', (pr.after / 20) + ' пт', p);
       if (/^\d+\.\d+/.test(t)) { ok('Подзаголовок: интервал 12 пт до'); if (Math.abs(pr.before - 240) > 20) bad('Подзаголовок: интервал 12 пт до', where, '12 пт', (pr.before / 20) + ' пт', p); }
@@ -236,42 +336,52 @@ async function inspect(buf, opts) {
       ok('Подпись рисунка: по центру'); if (pr.jc !== 'center') bad('Подпись рисунка: по центру', where, 'по центру', pr.jc, p);
       ok('Подпись рисунка: без точки'); if (/\.$/.test(t) && !/(?<![а-яёa-z0-9])(др|т\.\s?д|т\.\s?п|г|гг|в|вв)\.$/i.test(t)) bad('Подпись рисунка: без точки', where, 'без точки в конце', 'точка в конце', p);
       /* п. 4.5.7: кегль на 1–2 пт меньше основного, без абзацного отступа */
-      ok('Подпись рисунка: кегль меньше основного'); if (R.some(x => x.sz > size - .5 || x.sz < 10)) bad('Подпись рисунка: кегль меньше основного', where, 'на 1–2 пт меньше (' + (size - 2) + '–' + (size - 1) + ' пт)', [...new Set(R.map(x => x.sz))].join(', ') + ' пт', p);
+      ok('Подпись рисунка: кегль меньше основного'); if (R.some(x => !reduced(x.sz, size))) bad('Подпись рисунка: кегль меньше основного', where, 'на 1–2 пт меньше (' + (size - 2) + '–' + (size - 1) + ' пт)', [...new Set(R.map(x => x.sz))].join(', ') + ' пт', p);
       ok('Подпись рисунка: без отступа'); if (Math.abs(cm(pr.firstLine + pr.left)) > .06) bad('Подпись рисунка: без отступа', where, 'без абзацного отступа', cm(pr.firstLine) + ' см', p);
       continue;
     }
     if (tab) {
       ok('Название таблицы: над таблицей'); const nx = p.nextSibling && p.nextElementSibling;
-      if (nx && nx.localName !== 'tbl' && !/продолжение/i.test(t)) { let n = nx; while (n && n.localName === 'p' && !textOf(n).trim() && !n.getElementsByTagNameNS(W, 'drawing').length) n = n.nextElementSibling; if (n && n.localName !== 'tbl') bad('Название таблицы: над таблицей', where, 'сразу над таблицей', 'таблицы под названием нет', p); }
+      const numberedOnly = /^таблица\s+(?:[а-яёa-z]\.\s*)?\d+(?:\.\d+)*\s*$/i.test(t);
+      const target = numberedOnly && ['right', 'end'].includes(pr.jc) && nx?.localName === 'p' ? nx.nextElementSibling : nx;
+      if (target?.localName !== 'tbl') bad('Название таблицы: над таблицей', where, 'сразу над таблицей', 'таблицы под названием нет', p);
+      ok('Название таблицы: оформление');
+      if (pr.before !== 120 || pr.after !== 120 || pr.line !== 1 || R.some(x => x.sz !== size) ||
+          (!['right', 'end'].includes(pr.jc) && !['left', 'start'].includes(pr.jc)) || Math.abs(pr.firstLine + pr.left) > 5)
+        bad('Название таблицы: оформление', where, 'одинарный интервал, 6 пт до и после, кегль ' + size + ' пт, без отступа', 'проверьте свойства абзаца и кегль', p);
       ok('Название таблицы: не отрывается'); if (!pr.keepNext) bad('Название таблицы: не отрывается', where, 'вместе с таблицей', 'может остаться на другой странице', p);
       continue;
     }
     if (p.getElementsByTagNameNS(W, 'drawing').length || p.getElementsByTagNameNS(W, 'pict').length || p.getElementsByTagNameNS('*', 'oMath').length) continue;
     if (isCode) {
-      if (R.every(x => mono(x.font))) {
+      if (!R.every(x => mono(x.font))) {
+        warn('Листинг: кегль 10–11', where, 'моноширинный шрифт, 10–11 пт', 'смешанные шрифты или пропорциональный шрифт');
+      } else {
         /* п. 6.1.1: моноширинный, 10–11 пт, одинарный интервал, по левому краю */
         ok('Листинг: кегль 10–11'); if (R.some(x => x.sz < 9.5 || x.sz > 11.5)) bad('Листинг: кегль 10–11', where, '10–11 пт', [...new Set(R.map(x => x.sz))].join(', ') + ' пт', p);
         ok('Листинг: одинарный интервал'); if (pr.line !== 1) bad('Листинг: одинарный интервал', where, 'одинарный', typeof pr.line === 'number' ? String(pr.line).replace('.', ',') : 'точный', p);
-        ok('Листинг: по левому краю'); if (!['left', 'start', 'both'].includes(pr.jc)) bad('Листинг: по левому краю', where, 'по левому краю', pr.jc, p);
+        ok('Листинг: по левому краю'); if (!['left', 'start'].includes(pr.jc)) bad('Листинг: по левому краю', where, 'по левому краю', pr.jc, p);
       }
       continue;
     }
-    if (/листинг/i.test(t) && t.length < 120) continue;
+    if (/^листинг\s+\d/i.test(t) && t.length < 120) continue;
     /* основной текст, списки, источники */
     const main = R.filter(x => !x.sup);
+    ok('Цвет основного текста');
+    if (main.some(x => x.color && !/^(?:auto|000000)$/i.test(x.color))) bad('Цвет основного текста', where, 'чёрный', 'задан другой цвет', p);
     ok('Кегль основного текста');
     if (main.some(x => Math.abs(x.sz - size) > .25)) bad('Кегль основного текста', where, size + ' пт', [...new Set(main.map(x => x.sz))].join(', ') + ' пт', p);
     ok('Межстрочный интервал 1,5');
     if (pr.line !== prof.line) bad('Межстрочный интервал 1,5', where, 'полуторный', typeof pr.line === 'number' ? String(pr.line).replace('.', ',') : 'точный', p);
     ok('Выравнивание по ширине');
-    if (!['both', 'distribute'].includes(pr.jc) && t.length > 90) bad('Выравнивание по ширине', where, 'по ширине', pr.jc, p);
+    if (pr.jc !== 'both' && !listItem) bad('Выравнивание по ширине', where, 'по ширине', pr.jc, p);
     if (!listItem && !inBib) {
       ok('Абзацный отступ 1,25 см');
-      if (Math.abs(cm(pr.firstLine) + cm(pr.left) - prof.indent) > .06 && t.length > 40) bad('Абзацный отступ 1,25 см', where, '1,25 см', cm(pr.firstLine) + ' см', p);
+      if (Math.abs(cm(pr.firstLine) + cm(pr.left) - prof.indent) > .06) bad('Абзацный отступ 1,25 см', where, '1,25 см', cm(pr.firstLine) + ' см', p);
     }
     if (inBib) {
       ok('Список источников: абзацный отступ 1,25 см');
-      if (Math.abs(cm(pr.firstLine) + cm(pr.left) - prof.indent) > .06 && t.length > 20) bad('Список источников: абзацный отступ 1,25 см', where, '1,25 см', cm(pr.firstLine) + ' см', p);
+      if (Math.abs(cm(pr.firstLine) + cm(pr.left) - prof.indent) > .06) bad('Список источников: абзацный отступ 1,25 см', where, '1,25 см', cm(pr.firstLine) + ' см', p);
     }
     ok('Без лишних интервалов между абзацами');
     if (pr.before > 0 || pr.after > 0) { const nx = p.nextElementSibling; if (!(nx && nx.localName === 'tbl') && !(p.previousElementSibling && p.previousElementSibling.localName === 'tbl')) bad('Без лишних интервалов между абзацами', where, '0 пт до и после', `${pr.before / 20} / ${pr.after / 20} пт`, p); }
@@ -301,24 +411,31 @@ async function inspect(buf, opts) {
       const CR = cruns.map(r => runProps(T, r, cpr, theme));
       const cwhere = '«' + (txt.length > 40 ? txt.slice(0, 37) + '…' : txt) + '»';
       ok('Текст таблицы: одинарный интервал'); if (cpr.line !== 1) bad('Текст таблицы: одинарный интервал', cwhere, 'одинарный', typeof cpr.line === 'number' ? String(cpr.line).replace('.', ',') : 'точный', cp);
-      ok('Текст таблицы: кегль на 1–2 пт меньше'); if (CR.some(x => x.sz > size - .5 || x.sz < 10)) bad('Текст таблицы: кегль на 1–2 пт меньше', cwhere, (size - 2) + '–' + (size - 1) + ' пт', [...new Set(CR.map(x => x.sz))].join(', ') + ' пт', cp);
+      ok('Текст таблицы: кегль на 1–2 пт меньше'); if (CR.some(x => !reduced(x.sz, size))) bad('Текст таблицы: кегль на 1–2 пт меньше', cwhere, (size - 2) + '–' + (size - 1) + ' пт', [...new Set(CR.map(x => x.sz))].join(', ') + ' пт', cp);
       ok('Текст таблицы: без абзацного отступа'); if (Math.abs(cm(cpr.firstLine + cpr.left)) > .06) bad('Текст таблицы: без абзацного отступа', cwhere, 'без абзацного отступа', cm(cpr.firstLine) + ' см', cp);
     }
   }
 
   /* 5. ссылки на рисунки и таблицы и сноски — рекомендации (п. 4.14.10, 4.10) */
-  const capRe = /^(рисунок|таблица)\s/i;
-  const plain = texts.filter(t => !capRe.test(t)).join(' ').toLowerCase();
+  const plain = texts.slice(start).filter(t => !caption.test(t)).join(' ').toLowerCase();
   const rx = s2 => s2.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-  const seenFig = new Set(), seenTab = new Set();
-  for (const t of texts) {
-    let m = t.match(/^рисунок\s+([\dА-ЯA-Z]+(?:\.\d+)*)/i); if (m) seenFig.add(m[1].toLowerCase());
-    m = t.match(/^таблица\s+([\dА-ЯA-Z]+(?:\.\d+)*)/i); if (m) seenTab.add(m[1].toLowerCase());
+  const seen = new Map([['рисунок', new Set()], ['таблица', new Set()]]);
+  for (const t of texts.slice(start)) {
+    const m = t.match(caption);
+    if (m) seen.get(m[1].toLowerCase()).add(m[2].toLowerCase().replace(/\s/g, ''));
   }
-  ok('Ссылки на рисунки в тексте');
-  for (const n of seenFig) if (!new RegExp('рисун[а-яё]*\\s+' + rx(n) + '(?![\\d.])').test(plain)) warn('Ссылка на рисунок в тексте', 'рисунок ' + n, 'ссылка «в соответствии с рисунком N»', 'в тексте ссылки нет');
-  ok('Ссылки на таблицы в тексте');
-  for (const n of seenTab) if (!new RegExp('таблиц[а-яё]*\\s+' + rx(n) + '(?![\\d.])').test(plain)) warn('Ссылка на таблицу в тексте', 'таблица ' + n, 'ссылка «в таблице N»', 'в тексте ссылки нет');
+  for (const [kind, stem, rule, sample] of [
+    ['рисунок', 'рисун', 'Ссылка на рисунок в тексте', 'в соответствии с рисунком N'],
+    ['таблица', 'таблиц', 'Ссылка на таблицу в тексте', 'в таблице N']
+  ]) {
+    ok(kind === 'рисунок' ? 'Ссылки на рисунки в тексте' : 'Ссылки на таблицы в тексте');
+    for (const num of seen.get(kind)) {
+      const pattern = rx(num).replace(/^([а-яёa-z]\\\.)/, '$1\\s*');
+      if (!new RegExp('(?:^|[^а-яё])' + stem + '[а-яё]*\\s+' + pattern + '(?=$|[^\\d.]|\\.(?!\\d))').test(plain)) {
+        warn(rule, kind + ' ' + num, 'ссылка «' + sample + '»', 'в тексте ссылки нет');
+      }
+    }
+  }
   ok('Формулы: номер в круглых скобках');
   for (let i = start; i < P.length; i++) {
     const p = P[i]; if (!p.getElementsByTagNameNS('*', 'oMath').length) continue;
@@ -327,35 +444,74 @@ async function inspect(buf, opts) {
   }
   const fns = get('word/footnotes.xml');
   if (fns) {
-    ok('Сноски: кегль на 1–2 пт меньше');
+    ok('Сноска: оформление');
     const fd = new DOMParser().parseFromString(fns, 'application/xml');
     for (const fn of fd.getElementsByTagNameNS(W, 'footnote')) {
-      const id = at(fn, 'id'); if (!id || id === '-1' || id === '0') continue;
-      for (const r of fn.getElementsByTagNameNS(W, 'r')) {
-        const szv = at(kid(kid(r, 'rPr'), 'sz'), 'val');
-        if (szv && (+szv / 2 < 9 || +szv / 2 > 12)) warn('Сноска: кегль на 1–2 пт меньше', 'сноска ' + id, '10–12 пт', (+szv / 2) + ' пт');
+      const type = at(fn, 'type');
+      if (type && type !== 'normal') continue;
+      for (const p of fn.getElementsByTagNameNS(W, 'p')) {
+        const t = textOf(p).trim(); if (!t) continue;
+        const pr = paraProps(T, p);
+        const runs = ownRuns(p).filter(r => r.getElementsByTagNameNS(W, 't').length).map(r => runProps(T, r, pr, theme));
+        if (pr.line !== 1 || pr.jc !== 'both' || Math.abs(cm(pr.firstLine) - prof.indent) > .06 ||
+            /\.$/.test(t) || runs.some(r => !r.sup && (r.sz !== 10 || !serif(r.font)))) {
+          bad('Сноска: оформление', 'сноска ' + at(fn, 'id'), '10 пт, одинарный интервал, по ширине, с отступом и без точки', t.slice(0, 60), p);
+        }
       }
     }
   }
 
   /* 4. номера страниц */
-  let pageNum = false, pageNumBad = null;
-  for (const f of files) {
-    if (!/^word\/footer\d*\.xml$/.test(f.name)) continue;
-    const xml = dec.decode(f.data); if (!/PAGE(?![A-Z])/.test(xml)) continue;
-    pageNum = true;
-    const fd = new DOMParser().parseFromString(xml, 'application/xml');
-    const szs = [...fd.getElementsByTagNameNS(W, 'sz')].map(e => +at(e, 'val') / 2);
-    if (szs.length && szs.some(sz => sz < 11 || sz > 15)) pageNumBad = [...new Set(szs)].join(', ');
+  const relsXml = get('word/_rels/document.xml.rels');
+  const footerPaths = new Map();
+  if (relsXml) {
+    const rels = new DOMParser().parseFromString(relsXml, 'application/xml');
+    for (const rel of rels.getElementsByTagNameNS('*', 'Relationship')) {
+      if (!rel.getAttribute('Type')?.endsWith('/footer') || rel.getAttribute('TargetMode') === 'External') continue;
+      const url = new URL(rel.getAttribute('Target'), 'https://docx.invalid/word/document.xml');
+      if (url.origin === 'https://docx.invalid') footerPaths.set(rel.getAttribute('Id'), url.pathname.slice(1));
+    }
   }
-  ok('Номера страниц'); if (!pageNum) bad('Номера страниц', 'колонтитулы', 'внизу по центру', 'нет');
-  ok('Номер страницы: кегль 12–14'); if (pageNumBad) bad('Номер страницы: кегль 12–14', 'колонтитулы', '12–14 пт', pageNumBad + ' пт');
+  const footerIds = new Set(sects.flatMap(s => kids(s, 'footerReference').map(ref => ref.getAttributeNS(R_NS, 'id'))));
+  const pageFields = [];
+  for (const id of footerIds) {
+    const xml = get(footerPaths.get(id));
+    if (!xml) continue;
+    const fd = new DOMParser().parseFromString(xml, 'application/xml');
+    for (const p of fd.getElementsByTagNameNS(W, 'p')) {
+      const pageInstruction = /^\s*PAGE(?:\s|$)/i;
+      const runs = ownRuns(p);
+      const fieldRuns = [...p.getElementsByTagNameNS(W, 'fldSimple')]
+        .filter(e => pageInstruction.test(at(e, 'instr') || '')).flatMap(e => kids(e, 'r'));
+      const stack = [];
+      for (const r of runs) {
+        const mark = at(kid(r, 'fldChar'), 'fldCharType');
+        if (mark === 'begin') stack.push({ instr: '', runs: [] });
+        const field = stack[stack.length - 1];
+        if (!field) continue;
+        field.instr += kids(r, 'instrText').map(e => e.textContent).join('');
+        if (kid(r, 't') || kid(r, 'instrText')) field.runs.push(r);
+        if (mark === 'end' && pageInstruction.test(stack.pop().instr)) fieldRuns.push(...field.runs);
+      }
+      if (!fieldRuns.length) continue;
+      const pr = paraProps(T, p);
+      pageFields.push({ pr, sizes: fieldRuns.map(r => runProps(T, r, pr, theme).sz), text: textOf(p).trim() });
+    }
+  }
+  ok('Номера страниц');
+  if (!pageFields.length || pageFields.some(x => x.pr.jc !== 'center' || Math.abs(x.pr.firstLine + x.pr.left) > 5 || /\.$/.test(x.text))) {
+    bad('Номера страниц', 'колонтитулы', 'поле PAGE внизу по центру, без отступа и точки',
+      pageFields.length ? 'проверьте выравнивание и текст номера' : 'поле PAGE не подключено к документу');
+  }
+  ok('Номер страницы: кегль 12–14');
+  const sizes = [...new Set(pageFields.flatMap(x => x.sizes).filter(sz => sz < 12 || sz > 14))];
+  if (sizes.length) bad('Номер страницы: кегль 12–14', 'колонтитулы', '12–14 пт', sizes.join(', ') + ' пт');
 
   const byRule = {};
   for (const x of issues) (byRule[x.rule] = byRule[x.rule] || []).push(x);
   const failed = Object.keys(byRule).length, total = rules.size;
-  const score = total ? Math.round(100 * (total - failed) / total) : 100;
-  const grade = score === 100 ? 'Готово к сдаче' : score >= 90 ? 'Почти готово' : score >= 70 ? 'Есть замечания' : 'Много замечаний';
+  const score = total ? Math.min(failed ? 99 : 100, Math.round(100 * (total - failed) / total)) : 0;
+  const grade = failed ? 'Есть нарушения' : warnings.length ? 'Есть рекомендации' : 'Проверенные правила соблюдены';
   return { checked, checks, rules: [...rules], issues, byRule, warnings, ok: !issues.length, failed, total, score, grade };
 }
 
