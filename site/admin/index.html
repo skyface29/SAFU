@@ -241,6 +241,7 @@ textarea:focus,select:focus,input:focus{border-color:var(--acc);box-shadow:0 0 0
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 select option,select optgroup{background-color:var(--panel);color:var(--ink)}
 .admin-status{font-size:13px;margin:6px 0 0;color:var(--muted);overflow-wrap:anywhere}.snapshot-field{width:100%;margin-top:8px;min-height:130px}.billing-meta{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.billing-meta a{color:inherit;text-underline-offset:3px}.snapshot-field[hidden]{display:none}
+#stoDetails[hidden],#stoHistoryNote[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -320,7 +321,8 @@ select option,select optgroup{background-color:var(--panel);color:var(--ink)}
           <div class="kpi"><span class="label">Всего работ</span><b id="stoN">—</b><small>с начала счёта</small></div>
           <div class="kpi"><span class="label">Исправлено нарушений</span><b id="stoF">—</b><small id="stoFavg">в среднем —</small></div>
         </div>
-        <div class="sto-cols">
+        <p id="stoHistoryNote" class="muted" role="status" hidden></p>
+        <div class="sto-cols" id="stoDetails">
           <div><h4>Работ по дням</h4><div class="bars" id="stoBars"><div class="muted">Загружаю…</div></div></div>
           <div><h4>Виды работ за 14 дней</h4><div class="klist" id="stoKinds"><div class="muted">Пока пусто</div></div></div>
         </div>
