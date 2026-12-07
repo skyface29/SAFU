@@ -116,3 +116,21 @@ test('заказ по старому тарифу, начатый до смен�
   const c = (await db.order(555)).code;
   assert.equal((await db.code(c)).left, 5);
 });
+
+test('одновременные уведомления о платеже создают один набор проверок', async () => {
+  const db = memoryDb();
+  const now = Date.now();
+  const [, order] = await handle({ action: 'create', plan: 'one' }, db, env, 'parallel', now);
+  const completed = [];
+  const save = db.completePayment;
+  db.completePayment = async code => {
+    completed.push(code.code);
+    return save(code);
+  };
+  const notices = await Promise.all(Array.from({ length: 10 }, () => handleResult(notify(order.inv, '79.00'), db, env, now)));
+  assert.ok(notices.every(response => response.body === 'OK' + order.inv));
+  const [, paid] = await handle({ action: 'status', order: order.order }, db, env, 'parallel', now);
+  const codes = await Promise.all(completed.map(code => db.code(code)));
+  assert.deepEqual(codes.filter(Boolean).map(code => code.code), [paid.code]);
+  assert.equal(paid.left, 1);
+});

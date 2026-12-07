@@ -305,33 +305,40 @@ function htmlToText(html) {
   return [title, text.trim()];
 }
 
+const PDFJS_BASE = 'https://cdn.jsdelivr.net/npm/pdfjs-dist@6.5.438/legacy/build/';
 let pdfjsReady = null;
 function loadPdfJs() {
   if (!pdfjsReady) {
-    pdfjsReady = new Promise((ok, fail) => {
-      const s = document.createElement('script');
-      s.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
-      s.onload = () => {
-        global.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-        ok(global.pdfjsLib);
-      };
-      s.onerror = () => { pdfjsReady = null; fail(new Error('Не удалось загрузить читалку PDF.')); };
-      document.head.appendChild(s);
+    pdfjsReady = import(PDFJS_BASE + 'pdf.min.mjs').then(lib => {
+      lib.GlobalWorkerOptions.workerSrc = PDFJS_BASE + 'pdf.worker.min.mjs';
+      return lib;
+    }).catch(() => {
+      pdfjsReady = null;
+      throw new Error('Не удалось загрузить читалку PDF.');
     });
   }
   return pdfjsReady;
 }
 async function pdfToText(buf, maxPages = 80) {
   const lib = await loadPdfJs();
-  const pdf = await lib.getDocument({ data: new Uint8Array(buf) }).promise;
-  const pages = [];
-  for (let p = 1; p <= Math.min(pdf.numPages, maxPages); p++) {
-    const content = await (await pdf.getPage(p)).getTextContent();
-    let s = '';
-    for (const it of content.items) s += it.str + (it.hasEOL ? '\n' : '');
-    pages.push(s);
+  const task = lib.getDocument({ data: new Uint8Array(buf), isEvalSupported: false, enableXfa: false });
+  try {
+    const pdf = await task.promise;
+    const pages = [];
+    for (let p = 1; p <= Math.min(pdf.numPages, maxPages); p++) {
+      const page = await pdf.getPage(p);
+      const content = await page.getTextContent();
+      let text = '';
+      for (const item of content.items) {
+        if (typeof item.str === 'string') text += item.str + (item.hasEOL ? '\n' : '');
+      }
+      page.cleanup();
+      pages.push(text);
+    }
+    return pages.join('\n').replace(/-\n(?=[a-zа-яё])/g, '').replace(/([^\n.!?:;])\n(?=[a-zа-яё(«"])/g, '$1 ');
+  } finally {
+    await task.destroy();
   }
-  return pages.join('\n').replace(/-\n(?=[a-zа-яё])/g, '').replace(/([^\n.!?:;])\n(?=[a-zа-яё(«"])/g, '$1 ');
 }
 
 /** Достаёт один файл из zip-архива (а .docx — это zip). */

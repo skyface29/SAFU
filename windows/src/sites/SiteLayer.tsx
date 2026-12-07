@@ -397,6 +397,7 @@ const SiteCard = React.memo(function SiteCard({ tab, visible, preload }: { tab: 
       const host = pageHost()
       if (!host) return
       const [p] = e.args || []
+      if (p?.host !== host) return
       if (e.channel === 'safu:form') {
         formHere = true
         setFormHost(host)
@@ -406,7 +407,7 @@ const SiteCard = React.memo(function SiteCard({ tab, visible, preload }: { tab: 
           const recent = (autoAttempts.get(host) || []).filter(t => now - t < 300_000)
           const submit = kv.get('sites.autoLogin', true) && recent.length < 2
           if (submit) autoAttempts.set(host, [...recent, now])
-          wv.send('safu:fill', c.user, c.pass, submit)
+          wv.send('safu:fill', host, c.user, c.pass, submit)
         }
       }
       if (e.channel === 'safu:gone') {
@@ -474,7 +475,7 @@ const SiteCard = React.memo(function SiteCard({ tab, visible, preload }: { tab: 
       { label: 'Файлы на странице…', icon: <FileText size={15} />, run: () => { if (wv) void showPageFiles(e, wv) } },
       { sep: true, label: '' },
       { label: kv.get('download.target', '') ? 'Скачивать в «Загрузки»' : 'Скачивать в папку предмета…', icon: <Download size={15} />, run: () => chooseDownloadTarget(e, subj) },
-      ...(saved ? [{ label: 'Вставить пароль', icon: <KeyRound size={15} />, run: () => ready(() => wv?.send('safu:fill', saved.user, saved.pass, false)) }] : []),
+      ...(saved ? [{ label: 'Вставить пароль', icon: <KeyRound size={15} />, run: () => ready(() => wv?.send('safu:fill', saved.host, saved.user, saved.pass, false)) }] : []),
       { sep: true, label: '' },
       { label: 'Все вкладки', icon: <Layers size={15} />, run: () => sites.stack() },
       { label: 'Закрыть', icon: <X size={15} />, danger: true, run: () => closeWithSnapshot(tab.id) }
@@ -521,7 +522,7 @@ const SiteCard = React.memo(function SiteCard({ tab, visible, preload }: { tab: 
         <AnimatePresence>
           {saved && formHost && (
             <motion.button className="btn sm primary" initial={{ opacity: 0, scale: 0.8 }} animate={{ opacity: 1, scale: 1 }} exit={{ opacity: 0, scale: 0.8 }}
-              onClick={() => ref.current?.send('safu:fill', saved.user, saved.pass, true)}>
+              onClick={() => ref.current?.send('safu:fill', saved.host, saved.user, saved.pass, true)}>
               <KeyRound size={14} /> Войти
             </motion.button>
           )}
