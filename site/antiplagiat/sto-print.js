@@ -2,6 +2,11 @@
 'use strict';
 
 const $ = id => document.getElementById(id);
+// Tell the parent about the frame before the larger deferred libraries load.
+// Wait for their execution before starting a document received by the frame.
+const dependencies = document.readyState==='complete'
+  ? Promise.resolve()
+  : new Promise(resolve=>window.addEventListener('DOMContentLoaded',resolve,{once:true}));
 const print = $('print');
 const inline = new URLSearchParams(location.search).get('inline') === '1';
 print.hidden = inline;
@@ -89,6 +94,8 @@ function rule(name, section, landscape) {
 async function render(blob, name) {
   const status = $('status'), dest = $('pages');
   try {
+    await dependencies;
+    if(!window.docx || !window.PagedModule?.Previewer)throw new Error('Не загрузились библиотеки просмотра.');
     document.title = name.replace(/\.docx$/i, '');
     const host = document.createElement('div'), styles = document.createElement('div'), flow = document.createElement('div');
     document.head.appendChild(styles);
