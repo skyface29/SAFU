@@ -31,3 +31,4 @@ jobs:
         run: |
           node site/antiplagiat/tests/sto.test.js
           node site/antiplagiat/tests/sto-inspect.test.js
+          node site/antiplagiat/tests/defense.test.js
