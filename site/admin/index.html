@@ -69,6 +69,29 @@ header.top .ttl small{color:var(--muted);font-size:13px}
 .gh{grid-column:1/-1;display:flex;align-items:baseline;gap:10px;margin:14px 2px -2px;scroll-margin-top:18px}
 .gh h2{margin:0;font:600 17px/1.2 var(--display)}
 .gh span{color:var(--muted);font-size:13px}
+/* Сводка */
+.overview{margin-bottom:14px;padding:20px;scroll-margin-top:72px;background:linear-gradient(145deg,color-mix(in srgb,var(--acc) 6%,var(--panel)),var(--panel) 70%)}
+.overview-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;margin-bottom:16px;flex-wrap:wrap}
+.overview-kicker{margin:0 0 4px;color:var(--ink2);font-size:10px;font-weight:600;letter-spacing:.13em}
+.overview h1{margin:0;font:600 clamp(21px,3vw,30px)/1.16 var(--display);letter-spacing:-.025em}
+.overview-tools{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.overview-health{display:inline-flex;align-items:center;gap:6px;padding:6px 9px;border:1px solid var(--line2);border-radius:8px;font-size:12px;color:var(--ink2)}
+.overview-health::before{content:"";width:6px;height:6px;border-radius:50%;background:var(--muted)}
+.overview-health[data-state=fresh]::before{background:var(--ok)}
+.overview-health[data-state=stale]::before{background:var(--gold)}
+.overview-cards{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:8px}
+.overview-card{display:flex;flex-direction:column;min-width:0;gap:3px;padding:12px 10px;text-decoration:none;color:var(--ink);background:var(--panel2);border:1px solid var(--line2);border-radius:10px}
+.overview-card:hover{border-color:var(--acc)}
+.overview-card span,.overview-card small{font-size:12px;line-height:1.28;color:var(--ink2)}
+.overview-card strong{font:600 clamp(17px,2.1vw,26px)/1.15 var(--display);font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+.overview-jumps{display:flex;gap:7px;flex-wrap:wrap;margin-top:12px}
+.overview-jumps a{display:inline-flex;align-items:center;gap:5px;flex-wrap:wrap;min-height:36px;padding:4px 8px;border:1px solid var(--line2);border-radius:8px;color:var(--ink2);text-decoration:none;font-size:12px}
+.overview-jumps a:hover{color:var(--ink);border-color:var(--acc)}
+.overview-jumps span{color:var(--acc)}
+.overview a:focus-visible{outline:2px solid var(--acc);outline-offset:2px}
+@media(max-width:730px){.overview-cards{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:560px){.overview{padding:13px}.overview-head{gap:9px;margin-bottom:10px}.overview-card{padding:8px}.overview-tools .btn{min-height:36px}.overview-health{font-size:11px}}
+@media(max-width:860px){.gh{scroll-margin-top:76px}}
 /* сейчас на сайте */
 .live{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.25fr);gap:18px;align-items:stretch}
 .hero{display:flex;flex-direction:column;justify-content:space-between;gap:14px;min-width:0}
@@ -217,7 +240,7 @@ textarea:focus,select:focus,input:focus{border-color:var(--acc);box-shadow:0 0 0
 @media (max-width:560px){.kpi b{font-size:22px}.thead,.sec{grid-template-columns:minmax(0,1fr) 60px 60px}.sec .n{font-size:17px}.dlists{grid-template-columns:1fr}.chart-wrap svg{height:220px}.clock{display:none}.links{grid-template-columns:1fr}.panel{padding:14px}.spent{font-size:28px}.bars small{font-size:9px}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 select option,select optgroup{background-color:var(--panel);color:var(--ink)}
-.admin-extra{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}.admin-extra .btn{min-height:44px}.admin-status{font-size:13px;margin:6px 0 0;color:var(--muted);overflow-wrap:anywhere}.snapshot-field{width:100%;margin-top:8px;min-height:130px}.billing-meta{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.billing-meta a{color:inherit;text-underline-offset:3px}.admin-extra[hidden],.snapshot-field[hidden]{display:none}
+.admin-status{font-size:13px;margin:6px 0 0;color:var(--muted);overflow-wrap:anywhere}.snapshot-field{width:100%;margin-top:8px;min-height:130px}.billing-meta{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.billing-meta a{color:inherit;text-underline-offset:3px}.snapshot-field[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -254,30 +277,42 @@ select option,select optgroup{background-color:var(--panel);color:var(--ink)}
   </section>
 
   <div id="dash" class="hide wrap">
-    <div class="admin-extra">
-      <button class="btn" type="button" id="copySnapshot" disabled>Скопировать сводку</button>
-      <span class="muted" id="dataHealth" role="status">Загружаю статистику…</span>
-    </div>
-    <textarea id="snapshotText" class="snapshot-field" rows="6" aria-label="Сводка для копирования" hidden readonly></textarea>
+    <section class="panel overview" id="p-now" aria-labelledby="overviewTitle">
+      <div class="overview-head">
+        <div><p class="overview-kicker">АРКТИКА · ПАНЕЛЬ УПРАВЛЕНИЯ</p><h1 id="overviewTitle">Сводка и состояние сервисов</h1></div>
+        <div class="overview-tools"><span id="dataHealth" class="overview-health" role="status">Загружаю статистику…</span><button class="btn" type="button" id="copySnapshot" disabled>Скопировать сводку</button></div>
+      </div>
+      <textarea id="snapshotText" class="snapshot-field" rows="6" aria-label="Сводка для копирования" hidden readonly></textarea>
+      <div class="overview-cards">
+        <a class="overview-card" href="#p-people"><span>Сегодня · МСК</span><strong id="overviewVisitors">—</strong><small>Уникальные браузеры</small></a>
+        <a class="overview-card" href="#p-sto"><span>Айсберг · СТО</span><strong id="overviewSto">—</strong><small>Работ оформлено сегодня</small></a>
+        <a class="overview-card" href="#p-svc"><span>Статус сервисов</span><strong id="overviewServices">—</strong><small id="overviewServicesNote">Проверяю…</small></a>
+        <a class="overview-card" href="#p-money"><span>Начисления за месяц</span><strong id="overviewCost">—</strong><small id="overviewCostNote">По выгрузке, до скидок</small></a>
+      </div>
+      <nav class="overview-jumps" aria-label="Быстрые действия">
+        <a href="#p-banner">Объявление <span id="overviewBanner">—</span></a>
+        <a href="#p-ctl">Управление сборками</a>
+      </nav>
+    </section>
     <div class="grid">
-      <section class="panel" id="p-now">
+      <section class="panel" aria-label="Активность на сайте">
         <div class="live">
           <div class="hero">
             <span class="onair" id="onair"><i></i><span id="onairText">в эфире</span></span>
-            <div class="big"><b id="online">0</b><span id="onlineWord">человек на сайте<br>прямо сейчас<small>были активны за последние 6 минут</small></span></div>
+            <div class="big"><b id="online">—</b><span id="onlineWord">браузеры на сайте<br>прямо сейчас<small>были активны за последние 6,5 минуты</small></span></div>
             <div class="chips" id="onlineBy"></div>
             <div class="refresh"><span id="upd">—</span><span class="track"><span id="updBar"></span></span></div>
           </div>
           <div class="kpis">
-            <div class="kpi"><span class="label">Сегодня</span><b id="today">0</b><small>разных посетителей с полуночи (МСК)</small></div>
-            <div class="kpi"><span class="label">За 7 дней</span><b id="week">0</b><small>разных посетителей</small></div>
+            <div class="kpi"><span class="label">Сегодня</span><b id="today">—</b><small>уникальных браузеров с полуночи (МСК)</small></div>
+            <div class="kpi"><span class="label">За 7 дней</span><b id="week">—</b><small>уникальных браузеров</small></div>
             <div class="kpi ok"><span class="label">Оформлено по СТО сегодня</span><b id="stoToday">—</b><small id="stoTodayNote">работ на сайте Айсберга</small></div>
             <div class="kpi"><span class="label">Сети сегодня</span><b id="netsDay">—</b><small>разных IP-адресов · сейчас <span id="netsNow">—</span></small></div>
           </div>
         </div>
       </section>
 
-      <div class="gh" id="p-sto"><h2>Оформление по СТО</h2><span>сколько работ прошло через Айсберг и что исправлено</span></div>
+      <div class="gh" id="p-sto"><h2>Оформление по СТО</h2><span>Оформление документов в Айсберге, не проверка на плагиат</span></div>
       <section class="panel">
         <div class="sto-kpis">
           <div class="kpi ok"><span class="label">Сегодня</span><b id="stoT">—</b><small id="stoTf">исправлено —</small></div>
@@ -291,9 +326,9 @@ select option,select optgroup{background-color:var(--panel);color:var(--ink)}
         </div>
       </section>
 
-      <div class="gh" id="p-people"><h2>Посетители</h2><span>разделы, устройства и график по часам</span></div>
+      <div class="gh" id="p-people"><h2>Посещаемость</h2><span>Браузеры, не люди: один человек может заходить с разных устройств</span></div>
       <section class="panel s7">
-        <div class="ph"><span class="label">Разделы</span><span class="muted">полоса — доля от всех посетителей за сегодня</span></div>
+        <div class="ph"><span class="label">Разделы</span><span class="muted">полоса — доля от всех браузеров за сегодня</span></div>
         <div class="thead"><span>Раздел</span><span>Сейчас</span><span>Сегодня</span></div>
         <div id="secs"></div>
       </section>
@@ -302,7 +337,7 @@ select option,select optgroup{background-color:var(--panel);color:var(--ink)}
         <div id="devs"><div class="muted">Загружаю…</div></div>
       </section>
       <section class="panel">
-        <div class="ph chart-head"><span class="label">Люди по часам</span><span class="seg" id="range"><button data-h="24">24 ч</button><button data-h="48" class="on">48 ч</button></span></div>
+        <div class="ph chart-head"><span class="label">Браузеры по часам</span><span class="seg" id="range"><button data-h="24">24 ч</button><button data-h="48" class="on">48 ч</button></span></div>
         <div class="cstats" id="cstats"></div>
         <div class="chart-wrap" id="chartBox"><svg id="chart" role="img" aria-label="График посещений по часам"></svg><div class="tip" id="tip"></div></div>
         <div class="legend" id="legend"></div>

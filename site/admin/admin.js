@@ -31,16 +31,28 @@ const span = t => { const s = Math.max(0, (Date.now() - t) / 1000); return s < 3
 try { localStorage.removeItem('arktika.admin'); } catch (e) {}
 let session = null;
 const makeSession = token => ({token, controller: new AbortController()});
-let timer = 0, side = 0, shown = {}, can = {}, last = null, lastOk = 0;
+let timer = 0, side = 0, can = {}, last = null, lastOk = 0;
 const EVERY = 30;   // секунд между обновлениями «сейчас на сайте»
 
 function tick(){ $('clock').textContent = new Date().toLocaleString('ru-RU', {weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: '2-digit'}); }
 tick(); setInterval(tick, 1000);
 function toast(msg){ const t = $('toast'); t.textContent = msg; t.classList.add('on'); clearTimeout(t._h); t._h = setTimeout(() => t.classList.remove('on'), 3400); }
-function tween(el, to){
-  const from = shown[el.id] || 0; shown[el.id] = to;
-  const t0 = performance.now();
-  (function step(t){ const k = Math.min(1, (t - t0) / 900), e = 1 - Math.pow(1 - k, 3); el.textContent = fmt(from + (to - from) * e); if(k < 1) requestAnimationFrame(step); })(t0);
+const metric = n => Number.isFinite(n) && n >= 0 ? fmt(n) : '—';
+const healthTime = new Intl.DateTimeFormat('ru-RU',{hour:'2-digit',minute:'2-digit',timeZone:'Europe/Moscow'});
+let loadFailed = false;
+function updateHealth() {
+  const box = $('dataHealth');
+  if(!lastOk || !last){
+    box.dataset.state = 'none'; box.textContent = 'Нет полученных данных'; return;
+  }
+  const age = Math.max(0, Date.now() - lastOk, Date.now() - last.now);
+  const stale = loadFailed || age > 65e3;
+  box.dataset.state = stale ? 'stale' : 'fresh';
+  box.textContent = (stale ? 'Последние данные' : 'Данные свежие') + ' · ' + healthTime.format(last.now) + ' МСК';
+}
+function paintMetric(el, to){
+  // Never animate from a fabricated zero or ask the reader to wait for the real value.
+  el.textContent = metric(to);
 }
 async function api(method, body, active = session){
   if(!active || session !== active) throw new DOMException('Сессия закрыта', 'AbortError');
@@ -65,19 +77,19 @@ async function load(){
   active.loading = true;
   clearTimeout(timer);
   $('refresh').disabled = true;
-  if(!$('dash').classList.contains('hide')) $('dataHealth').textContent = 'Обновляю данные…';
+  if(!$('dash').classList.contains('hide') && !lastOk) $('dataHealth').textContent = 'Загружаю статистику…';
   try{
     const d = await api('GET', undefined, active);
     if(session !== active) return;
     showDash(); render(d);
     $('lamp').classList.remove('off'); $('lampText').textContent = 'на связи';
-    $('onair').classList.remove('off'); $('onairText').textContent = 'в эфире'; lastOk = Date.now(); ticker(); $('dataHealth').textContent = 'Статистика получена'; $('copySnapshot').disabled = false;
+    $('onair').classList.remove('off'); $('onairText').textContent = 'в эфире'; lastOk = Date.now(); loadFailed = false; ticker(); $('copySnapshot').disabled = false;
   }catch(e){
     if(session !== active) return;
     $('lamp').classList.add('off'); $('lampText').textContent = 'нет связи';
     $('onair').classList.add('off'); $('onairText').textContent = 'нет связи';
     if($('dash').classList.contains('hide')) $('err').textContent = 'Не получилось: ' + e.message;
-    else $('dataHealth').textContent = 'Не удалось обновить. Показаны последние полученные данные.';
+    else { loadFailed = true; updateHealth(); }
   }finally{
     active.loading = false;
     if(session===active) $('refresh').disabled = false;
@@ -86,6 +98,7 @@ async function load(){
 }
 function ticker(){   // «обновлено N с назад» и полоска до следующего обновления
   if(!lastOk) return;
+  updateHealth();
   const s = Math.floor((Date.now() - lastOk) / 1000);
   $('upd').textContent = s < 3 ? 'обновлено только что' : 'обновлено ' + s + ' с назад';
   $('updBar').style.width = Math.min(100, 100 * s / EVERY) + '%';
@@ -94,20 +107,27 @@ setInterval(ticker, 1000);
 function render(d){
   can = d.can || {}; last = d;
   const on = d.online || {}, day = d.today || {};
-  tween($('online'), d.onlineTotal || 0); tween($('today'), d.todayTotal || 0); tween($('week'), d.weekTotal || 0);
-  if(d.onlineNets != null) tween($('netsNow'), d.onlineNets); else $('netsNow').textContent = '—';
-  if(d.todayNets != null) tween($('netsDay'), d.todayNets); else $('netsDay').textContent = '—';
-  $('onlineWord').innerHTML = plural(d.onlineTotal || 0, 'человек', 'человека', 'человек') + ' на сайте<br>прямо сейчас<small>были активны за последние 6 минут</small>';
+  paintMetric($('online'), d.onlineTotal); paintMetric($('today'), d.todayTotal); paintMetric($('week'), d.weekTotal);
+  if(d.onlineNets != null) paintMetric($('netsNow'), d.onlineNets); else $('netsNow').textContent = '—';
+  if(d.todayNets != null) paintMetric($('netsDay'), d.todayNets); else $('netsDay').textContent = '—';
+  const online = d.onlineTotal;
+  $('onlineWord').innerHTML = Number.isFinite(online)
+    ? plural(online, 'браузер', 'браузера', 'браузеров') + ' на сайте<small>Активность за последние 6,5 минуты</small>'
+    : 'Нет данных об активности<small>Окно: последние 6,5 минуты</small>';
   const secs = [...new Set([...SECTIONS, ...Object.keys(day), ...Object.keys(on)])];
   $('onlineBy').innerHTML = secs.map(p => '<span style="--c:' + (COLORS[p] || '#9ab') + '"' + (on[p] ? '' : ' class="zero"') + '><i></i>' + esc(NAMES[p] || p) + ' <b>' + fmt(on[p] || 0) + '</b></span>').join('');
   const dayTotal = Math.max(1, d.todayTotal || 0);
   $('secs').innerHTML = secs.sort((a, b) => (day[b] || 0) - (day[a] || 0)).map(p => { const n = on[p] || 0, t = day[p] || 0;
     return '<div class="sec" style="--c:' + (COLORS[p] || '#9ab') + '"><span class="nm"><i></i>' + esc(NAMES[p] || p) + '</span>' +
       '<span class="n now' + (n ? '' : ' z') + '" title="на сайте сейчас">' + fmt(n) + '<small>онлайн</small></span>' +
-      '<span class="n" title="разных посетителей за сегодня">' + fmt(t) + '<small>за день</small></span>' +
+      '<span class="n" title="уникальных браузеров за сегодня">' + fmt(t) + '<small>за день</small></span>' +
       '<div class="bar"><span style="width:' + (100 * t / dayTotal).toFixed(1) + '%"></span></div></div>'; }).join('');
   drawDevices(d); drawChart(); drawLimits(d); drawBannerState(d.banner); drawSto(d.sto);
-  $('navOnline').textContent = d.onlineTotal ? fmt(d.onlineTotal) : '';
+  $('navOnline').textContent = Number.isFinite(d.onlineTotal) ? fmt(d.onlineTotal) : '';
+  $('overviewVisitors').textContent = metric(d.todayTotal);
+  $('overviewSto').textContent = metric(d.sto?.today?.n);
+  $('overviewCost').textContent = $('spent').textContent;
+  $('overviewCostNote').textContent = Number.isFinite(d.usage?.cost) ? 'По выгрузке, до скидок' : $('limBadge').textContent;
   $('ctlNote').textContent = can.dispatch ? '' : 'Кнопки заработают, когда у функции будет задан GH_TOKEN (см. stats-api/README.md).';
   document.querySelectorAll('[data-wf]').forEach(b => b.disabled = !can.dispatch);
 }
@@ -241,7 +261,7 @@ function drawLimits(d){
   $('gauges').innerHTML = (u.free || []).filter(f=>Number.isFinite(f.limit) && f.limit>0).map(f => { if(!Number.isFinite(f.used))return '<div class="g"><b>'+esc(f.label)+'</b><span class="muted">Нет данных в выгрузке</span></div>'; const pct = Math.max(0, Math.min(100, 100 * f.used / f.limit)), col = pct >= 90 ? 'var(--warn)' : pct >= 70 ? 'var(--gold)' : 'var(--a1)';
     return '<div class="g"><b>' + esc(f.label) + '</b><div class="track"><span style="width:' + pct + '%;background:' + col + ';box-shadow:0 0 10px ' + col + '"></span></div><div class="v"><span>' + n(f.used) + ' / ' + n(f.limit) + ' ' + esc(f.unit) + '</span><span>' + Math.round(pct) + '%</span></div></div>'; }).join('');
   const skus = u.skus || [];
-  $('skus').innerHTML = '<tr><th>Сервис и услуга</th><th class="r">Объём</th><th class="r">Стоимость</th></tr>' + skus.map(e => '<tr><td>' + esc(e.service) + ' · ' + esc(e.sku) + '</td><td class="r">' + (Math.round(e.quantity * 1000) / 1000).toLocaleString('ru-RU') + ' ' + esc(e.unit) + '</td><td class="r">' + esc(currency.format(e.cost)) + '</td></tr>').join('');
+  $('skus').innerHTML = '<tr><th>Сервис и услуга</th><th class="r">Объём</th><th class="r">Стоимость</th></tr>' + skus.map(e => '<tr><td>' + esc(e.service) + ' · ' + esc(e.sku) + '</td><td class="r">' + (Number.isFinite(e.quantity) ? (Math.round(e.quantity * 1000) / 1000).toLocaleString('ru-RU') + ' ' + esc(e.unit) : '—') + '</td><td class="r">' + esc(currency.format(e.cost)) + '</td></tr>').join('');
   $('limDetails').classList.toggle('hide', !skus.length);
 }
 
@@ -255,17 +275,35 @@ async function probe(s){
   }catch(e){ return {ok: false, ms: Math.round(performance.now() - t0)}; }
   finally{ clearTimeout(tm); }
 }
+function overviewServiceStatus(res, safu) {
+  const at = Number(safu?.checked);
+  const fresh = at > 0 && Date.now() - at <= 15 * 60e3;
+  const remote = fresh && Array.isArray(safu.services) ? safu.services.filter(s => s && ['up','slow','down'].includes(s.state)) : [];
+  const local = res.map((r, i) => (!SERVICES[i].safu && !r.unknown && r.ok) ? (r.ms > 3000 ? 'slow' : 'up') : null).filter(Boolean);
+  const seen = [...local, ...remote.map(s => s.state)];
+  const failures = seen.filter(s => s === 'down').length;
+  const slow = seen.filter(s => s === 'slow').length;
+  const status = failures ? failures + ' со сбоем' : slow ? slow + ' медленно' : seen.length ? 'Без сбоев' : '—';
+  $('overviewServices').textContent = status;
+  $('overviewServicesNote').textContent = seen.length
+    ? 'Видно: ' + seen.length + (remote.length ? ' · САФУ и сайт' : ' · только сайт')
+    : 'Нет свежей проверки';
+}
 async function services(){
+  const active = session;
+  if(!active)return;
   const res = await Promise.all(SERVICES.map(probe));
+  if(session!==active)return;
   $('svcMine').innerHTML = SERVICES.map((s, i) => { const r = res[i], st = r.unknown ? 'slow' : !r.ok ? 'down' : r.ms > 3000 ? 'slow' : 'up';
     return '<div class="row"><span class="st ' + st + '"></span><span>' + esc(s.name) + '<small>' + esc(s.about) + '</small></span><span class="v">' + (r.unknown ? 'статус не виден' : r.ok ? r.ms + ' мс' : 'не отвечает') + '</span></div>'; }).join('');
   const safu = (res[SERVICES.findIndex(s => s.safu)] || {}).data;
-  if(safu && safu.services){
+  overviewServiceStatus(res, safu);
+  if(safu && Array.isArray(safu.services)){
     const dayAgo = Date.now() - 86400e3, inc = Object.create(null);
     for(const x of safu.incidents || []) if((x.end || Date.now()) > dayAgo) inc[x.id] = (inc[x.id] || 0) + 1;
-    $('svcSafu').innerHTML = safu.services.map(x => { const st = x.state === 'up' ? (x.ms > 4000 ? 'slow' : 'up') : 'down';
-      const extra = (x.since ? (x.state === 'up' ? 'работает ' : 'лежит ') + span(x.since) : '') + (inc[x.id] ? ' · сбоев за сутки: ' + inc[x.id] : '');
-      return '<div class="row"><span class="st ' + st + '"></span><span>' + esc(x.name) + '<small>' + esc(x.about || '') + (extra ? ' · ' + extra : '') + '</small></span><span class="v">' + (x.state === 'up' ? fmt(x.ms) + ' мс' : esc(x.why || 'не работает')) + '</span></div>'; }).join('')
+    $('svcSafu').innerHTML = safu.services.map(x => { const st = x.state === 'up' ? 'up' : x.state === 'slow' ? 'slow' : x.state === 'down' ? 'down' : '';
+      const extra = (x.since ? (x.state === 'down' ? 'не работает ' : 'состояние ' ) + span(x.since) : '') + (inc[x.id] ? ' · сбоев за сутки: ' + inc[x.id] : '');
+      return '<div class="row"><span class="st ' + st + '"></span><span>' + esc(x.name) + '<small>' + esc(x.about || '') + (extra ? ' · ' + extra : '') + '</small></span><span class="v">' + (['up','slow'].includes(x.state) && Number.isFinite(x.ms) ? fmt(x.ms) + ' мс' : esc(x.why || (x.state === 'down' ? 'не работает' : 'нет данных'))) + '</span></div>'; }).join('')
       + (safu.checked ? '<div class="muted" style="font-size:12px;margin-top:6px">проверено ' + ago(safu.checked) + '</div>' : '');
   } else $('svcSafu').innerHTML = '<div class="muted">Нет данных проверки САФУ.</div>';
   $('svcUpd').textContent = new Date().toLocaleTimeString('ru-RU');
@@ -296,7 +334,11 @@ async function builds(){
 function bKind(){ return (document.querySelector('input[name=bKind]:checked') || {}).value || 'info'; }
 function preview(){ $('bPreview').style.setProperty('--c', KIND_COLORS[bKind()]); $('bPreviewText').textContent = $('bText').value.trim() || 'Так увидят посетители — внизу страницы.'; }
 ['input', 'change'].forEach(ev => $('p-banner').addEventListener(ev, preview));
+function drawOverviewBanner(b){
+  $('overviewBanner').textContent = b === undefined ? '—' : b?.text ? 'активно' : 'не опубликовано';
+}
 function drawBannerState(b){
+  drawOverviewBanner(b);
   if(!b){ $('bLive').textContent = 'Сейчас объявлений нет.'; return; }
   const where = b.sections && b.sections.length ? b.sections.map(s => NAMES[s] || s).join(', ') : 'на всех страницах';
   const until = b.until ? 'до ' + new Date(b.until).toLocaleString('ru-RU', {day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit'}) : 'без срока';
@@ -322,20 +364,27 @@ document.querySelectorAll('[data-wf]').forEach(b => b.onclick = async () => {
 const KIND_NAMES = {referat: 'Реферат', kursovaya: 'Курсовая', kproekt: 'Курсовой проект', laba: 'Лабораторная', prakt: 'Практическая', kontrol: 'Контрольная', esse: 'Эссе', doklad: 'Доклад',
   rgr: 'РГР', praktika: 'Отчёт о практике', nir: 'Отчёт о НИР', statya: 'Статья', tezisy: 'Тезисы', vkr: 'ВКР бакалавра', specialist: 'ВКР специалиста', magistr: 'Магистерская'};
 function drawSto(st){
-  if(!st){ $('stoBars').innerHTML = '<div class="muted">Функция статистики ещё старой версии — обновите arktika-pulse из stats-api/pulse.js.</div>'; ['stoT','stoW','stoN','stoF','stoToday'].forEach(id => $(id).textContent = '—'); return; }
-  const days = st.days || [], week = days.reduce((a, d) => a + d.n, 0), wf = days.reduce((a, d) => a + d.f, 0), t = st.today || {n: 0, f: 0};
-  tween($('stoT'), t.n); tween($('stoW'), week); tween($('stoN'), st.total || 0); tween($('stoF'), st.fixed || 0); tween($('stoToday'), t.n);
-  $('stoTf').textContent = 'исправлено ' + fmt(t.f) + ' ' + plural(t.f, 'нарушение', 'нарушения', 'нарушений');
-  $('stoWavg').textContent = 'в среднем ' + (week / 14).toFixed(1).replace('.', ',') + ' в день';
-  $('stoFavg').textContent = st.total ? 'в среднем ' + Math.round(st.fixed / st.total) + ' на работу' : 'пока нет работ';
-  $('stoTodayNote').textContent = 'исправлено ' + fmt(t.f) + ' ' + plural(t.f, 'нарушение', 'нарушения', 'нарушений');
-  $('navSto').textContent = t.n ? fmt(t.n) : '';
+  if(!st){
+    $('stoBars').innerHTML = '<div class="muted">Нет данных об оформлении. Остальные разделы работают отдельно.</div>';
+    $('stoKinds').replaceChildren(); $('navSto').textContent = '';
+    ['stoT','stoW','stoN','stoF','stoToday','stoWavg','stoFavg','stoTf'].forEach(id => $(id).textContent = '—');
+    $('stoTodayNote').textContent = 'Данные не получены';
+    return;
+  }
+  const days = Array.isArray(st.days) ? st.days.filter(d => Number.isFinite(d?.n) && Number.isFinite(d?.f)) : [];
+  const sum = days.length ? days.reduce((a, d) => a + d.n, 0) : null, t = st.today || {};
+  paintMetric($('stoT'), t.n); paintMetric($('stoW'), sum); paintMetric($('stoN'), st.total); paintMetric($('stoF'), st.fixed); paintMetric($('stoToday'), t.n);
+  $('stoTf').textContent = Number.isFinite(t.f) ? 'исправлено ' + fmt(t.f) + ' ' + plural(t.f, 'нарушение', 'нарушения', 'нарушений') : 'Нет данных об исправлениях';
+  $('stoWavg').textContent = days.length ? 'в среднем ' + (sum / days.length).toFixed(1).replace('.', ',') + ' в день' : 'Нет данных по дням';
+  $('stoFavg').textContent = st.total > 0 && Number.isFinite(st.fixed) ? 'в среднем ' + Math.round(st.fixed / st.total) + ' на работу' : '—';
+  $('stoTodayNote').textContent = $('stoTf').textContent;
+  $('navSto').textContent = Number.isFinite(t.n) ? fmt(t.n) : '';
   const max = Math.max(1, ...days.map(d => d.n));
-  $('stoBars').innerHTML = days.map((d, i) => { const dt = new Date(d.day + 'T12:00:00'), lab = i === days.length - 1 ? 'сегодня' : dt.toLocaleDateString('ru-RU', {day: 'numeric', month: 'numeric'});
-    return '<div' + (i === days.length - 1 ? ' class="today"' : '') + ' title="' + esc(d.day) + ': ' + fmt(d.n) + ' ' + plural(d.n, 'работа', 'работы', 'работ') + ', исправлено ' + fmt(d.f) + '"><i style="height:' + Math.max(2, 100 * d.n / max).toFixed(1) + '%">' + (d.n ? '<b>' + fmt(d.n) + '</b>' : '') + '</i><small>' + lab + '</small></div>'; }).join('');
-  const kinds = Object.entries(st.kinds || {}).sort((a, b) => b[1] - a[1]), kt = kinds.reduce((a, [, n]) => a + n, 0);
+  $('stoBars').innerHTML = days.length ? days.map((d, i) => { const dt = new Date(d.day + 'T12:00:00'), lab = i === days.length - 1 ? 'сегодня' : dt.toLocaleDateString('ru-RU', {day: 'numeric', month: 'numeric'});
+    return '<div' + (i === days.length - 1 ? ' class="today"' : '') + ' title="' + esc(d.day) + ': ' + fmt(d.n) + ' ' + plural(d.n, 'работа', 'работы', 'работ') + ', исправлено ' + fmt(d.f) + '"><i style="height:' + Math.max(2, 100 * d.n / max).toFixed(1) + '%">' + (d.n ? '<b>' + fmt(d.n) + '</b>' : '') + '</i><small>' + lab + '</small></div>'; }).join('') : '<div class="muted">Нет данных по дням.</div>';
+  const kinds = Object.entries(st.kinds || {}).filter(([,n])=>Number.isFinite(n) && n>0).sort((a, b) => b[1] - a[1]), kt = kinds.reduce((a, [, n]) => a + n, 0);
   $('stoKinds').innerHTML = kinds.length ? kinds.slice(0, 8).map(([k, n]) => '<div><span>' + esc(KIND_NAMES[k] || k) + '</span><span>' + fmt(n) + ' · ' + Math.round(100 * n / kt) + '%</span><span class="b"><i style="width:' + (100 * n / kinds[0][1]).toFixed(1) + '%"></i></span></div>').join('')
-    : '<div class="muted">Пока никто не оформлял — виды появятся после первых работ.</div>';
+    : '<div class="muted">Нет данных по видам работ.</div>';
 }
 /* ---------- тема ---------- */
 function setTheme(t){ document.documentElement.dataset.theme = t; $('theme').textContent = t === 'light' ? 'Тёмная тема' : 'Светлая тема'; try{ localStorage.setItem('admin.theme', t); }catch(e){} if(last) drawChart(); }
@@ -355,7 +404,9 @@ function logout(msg){
   session = null;
   previous?.controller.abort();
   clearTimeout(timer); clearInterval(side);
-  last = null; lastOk = 0; can = {};
+  last = null; lastOk = 0; loadFailed = false; can = {};
+  updateHealth();
+  $('overviewServices').textContent='—'; $('overviewServicesNote').textContent='Проверяю…';
   $('copySnapshot').disabled=true; $('snapshotText').value=''; $('snapshotText').hidden=true; $('refresh').disabled=false;
   document.body.classList.remove('authed');
   $('dash').classList.add('hide'); $('logout').classList.add('hide'); $('refresh').classList.add('hide'); $('login').classList.remove('hide');
@@ -376,7 +427,7 @@ $('copySnapshot').onclick = async () => {
   const active=session, field=$('snapshotText');
   const f=n=>Number.isFinite(n) ? fmt(n) : 'нет данных';
   const date=new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeStyle:'short'}).format(lastOk || Date.now());
-  const summary=['Арктика: сводка на '+date, 'Посетители онлайн: '+f(last.onlineTotal), 'Посетители сегодня: '+f(last.todayTotal),
+  const summary=['Арктика: сводка на '+date, 'Браузеры онлайн: '+f(last.onlineTotal), 'Уникальные браузеры сегодня: '+f(last.todayTotal),
     'Работ оформлено сегодня: '+f(last.sto?.today?.n)].join('\n');
   try {
     await navigator.clipboard.writeText(summary);
