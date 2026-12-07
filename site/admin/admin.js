@@ -70,6 +70,28 @@ async function api(method, body, active = session){
   return d;
 }
 
+// The public STO totals endpoint is independent from the authenticated 14-day view.
+async function fillStoFallback(active, snapshot) {
+  const ctrl=new AbortController(), stop=()=>ctrl.abort();
+  const timeout=setTimeout(stop,6000);
+  active.controller.signal.addEventListener('abort',stop,{once:true});
+  try {
+    const response=await fetch(PULSE,{method:'POST',headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({ev:'sto-count'}),credentials:'omit',cache:'no-store',redirect:'error',
+      referrerPolicy:'no-referrer',signal:ctrl.signal});
+    if(!response.ok)return;
+    const d=await response.json();
+    const count=x=>Number.isSafeInteger(x)&&x>=0;
+    if(session!==active||last!==snapshot||!count(d.n))return;
+    snapshot.sto={total:d.n,fixed:count(d.fixed)?d.fixed:null,
+      today:{n:count(d.today?.n)?d.today.n:null,f:count(d.today?.f)?d.today.f:null}};
+    drawSto(snapshot.sto);
+    $('overviewSto').textContent=metric(snapshot.sto.today.n);
+  }catch{}finally{
+    clearTimeout(timeout);
+    active.controller.signal.removeEventListener('abort',stop);
+  }
+}
 /* ---------- люди ---------- */
 async function load(){
   const active = session;
@@ -82,6 +104,7 @@ async function load(){
     const d = await api('GET', undefined, active);
     if(session !== active) return;
     showDash(); render(d);
+    if(!Number.isFinite(d.sto?.total))void fillStoFallback(active,d);
     $('lamp').classList.remove('off'); $('lampText').textContent = 'на связи';
     $('onair').classList.remove('off'); $('onairText').textContent = 'в эфире'; lastOk = Date.now(); loadFailed = false; ticker(); $('copySnapshot').disabled = false;
   }catch(e){
@@ -364,20 +387,25 @@ document.querySelectorAll('[data-wf]').forEach(b => b.onclick = async () => {
 const KIND_NAMES = {referat: 'Реферат', kursovaya: 'Курсовая', kproekt: 'Курсовой проект', laba: 'Лабораторная', prakt: 'Практическая', kontrol: 'Контрольная', esse: 'Эссе', doklad: 'Доклад',
   rgr: 'РГР', praktika: 'Отчёт о практике', nir: 'Отчёт о НИР', statya: 'Статья', tezisy: 'Тезисы', vkr: 'ВКР бакалавра', specialist: 'ВКР специалиста', magistr: 'Магистерская'};
 function drawSto(st){
+  const hasDays=Array.isArray(st?.days)&&st.days.some(d=>Number.isFinite(d?.n)&&Number.isFinite(d?.f));
+  $('stoDetails').hidden=!hasDays;
+  $('stoHistoryNote').hidden=hasDays;
   if(!st){
-    $('stoBars').innerHTML = '<div class="muted">Нет данных об оформлении. Остальные разделы работают отдельно.</div>';
+    $('stoHistoryNote').textContent='Статистика СТО пока не получена.';
+    $('stoBars').replaceChildren();
     $('stoKinds').replaceChildren(); $('navSto').textContent = '';
     ['stoT','stoW','stoN','stoF','stoToday','stoWavg','stoFavg','stoTf'].forEach(id => $(id).textContent = '—');
     $('stoTodayNote').textContent = 'Данные не получены';
     return;
   }
-  const days = Array.isArray(st.days) ? st.days.filter(d => Number.isFinite(d?.n) && Number.isFinite(d?.f)) : [];
+  const days = hasDays ? st.days.filter(d => Number.isFinite(d?.n) && Number.isFinite(d?.f)) : [];
+  $('stoHistoryNote').textContent='Общий счётчик работает. История по дням пока не загрузилась.';
   const sum = days.length ? days.reduce((a, d) => a + d.n, 0) : null, t = st.today || {};
   paintMetric($('stoT'), t.n); paintMetric($('stoW'), sum); paintMetric($('stoN'), st.total); paintMetric($('stoF'), st.fixed); paintMetric($('stoToday'), t.n);
   $('stoTf').textContent = Number.isFinite(t.f) ? 'исправлено ' + fmt(t.f) + ' ' + plural(t.f, 'нарушение', 'нарушения', 'нарушений') : 'Нет данных об исправлениях';
   $('stoWavg').textContent = days.length ? 'в среднем ' + (sum / days.length).toFixed(1).replace('.', ',') + ' в день' : 'Нет данных по дням';
   $('stoFavg').textContent = st.total > 0 && Number.isFinite(st.fixed) ? 'в среднем ' + Math.round(st.fixed / st.total) + ' на работу' : '—';
-  $('stoTodayNote').textContent = $('stoTf').textContent;
+  $('stoTodayNote').textContent = Number.isFinite(t.n) ? $('stoTf').textContent : 'Данные за сегодня не получены';
   $('navSto').textContent = Number.isFinite(t.n) ? fmt(t.n) : '';
   const max = Math.max(1, ...days.map(d => d.n));
   $('stoBars').innerHTML = days.length ? days.map((d, i) => { const dt = new Date(d.day + 'T12:00:00'), lab = i === days.length - 1 ? 'сегодня' : dt.toLocaleDateString('ru-RU', {day: 'numeric', month: 'numeric'});
