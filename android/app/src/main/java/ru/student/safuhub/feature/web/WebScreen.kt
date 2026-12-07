@@ -6,7 +6,6 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.net.Uri
 import android.webkit.CookieManager
-import android.webkit.JavascriptInterface
 import android.webkit.JsPromptResult
 import android.webkit.JsResult
 import android.webkit.URLUtil
@@ -67,7 +66,6 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
-import org.json.JSONObject
 import ru.student.safuhub.core.Defaults
 import ru.student.safuhub.core.prefBool
 import ru.student.safuhub.data.AppScope
@@ -158,78 +156,7 @@ object CustomTabs {
 
 // MARK: - Скрипты для страниц
 
-object LoginScript {
-    val source = """
-    (function(){
-      if (window.__safuHooked) return; window.__safuHooked = true;
-      function visible(el){ return !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length)); }
-      function fields(){
-        var ps = Array.prototype.slice.call(document.querySelectorAll('input[type="password"]')).filter(visible);
-        if (!ps.length) return null;
-        var p = ps[0];
-        var scope = p.form || document;
-        var all = Array.prototype.slice.call(scope.querySelectorAll('input')).filter(function(i){
-          var t = (i.getAttribute('type') || 'text').toLowerCase();
-          return (t === 'text' || t === 'email' || t === 'tel') && visible(i);
-        });
-        var u = null;
-        for (var k = 0; k < all.length; k++) {
-          if (all[k].compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING) u = all[k];
-        }
-        if (!u && all.length) u = all[0];
-        return { u: u, p: p, form: p.form };
-      }
-      function post(msg){ try { window.safuLogin.postMessage(JSON.stringify(msg)); } catch(e) {} }
-      function setVal(el, v){
-        if (!el) return;
-        var setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
-        setter.call(el, v);
-        el.dispatchEvent(new Event('input', { bubbles: true }));
-        el.dispatchEvent(new Event('change', { bubbles: true }));
-        el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
-      }
-      window.__safuFill = function(user, pass, submit){
-        var f = fields(); if (!f) return false;
-        if (f.u && user) setVal(f.u, user);
-        setVal(f.p, pass);
-        if (submit) {
-          setTimeout(function(){
-            var scope = f.form || document;
-            var b = scope.querySelector('#submitButton, button[type="submit"], input[type="submit"], button:not([type]), [role="button"], .login-button, .btn-login');
-            if (b) { b.click(); }
-            else if (f.form) { f.form.submit(); }
-            else { f.p.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, which: 13, bubbles: true })); }
-          }, 400);
-        }
-        return true;
-      };
-      function capture(){
-        var f = fields(); if (!f || !f.p.value) return;
-        post({ kind: 'creds', host: location.host, user: f.u ? f.u.value : '', pass: f.p.value });
-      }
-      document.addEventListener('submit', capture, true);
-      document.addEventListener('change', function(e){ if (e.target && e.target.type === 'password') capture(); }, true);
-      document.addEventListener('input', function(e){ if (e.target && e.target.type === 'password') capture(); }, true);
-      document.addEventListener('click', function(){ if (fields()) capture(); }, true);
-      document.addEventListener('keydown', function(e){ if (e.key === 'Enter' && fields()) capture(); }, true);
-      var hadForm = false;
-      function check(){
-        var has = !!fields();
-        if (has && !hadForm) { post({ kind: 'form', host: location.host }); }
-        if (!has && hadForm) { post({ kind: 'gone', host: location.host }); }
-        hadForm = has;
-      }
-      check();
-      var timer = null;
-      new MutationObserver(function(){
-        if (timer) return;
-        timer = setTimeout(function(){ timer = null; check(); }, 400);
-      }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
-      window.addEventListener('load', check);
-      setTimeout(check, 1500); setTimeout(check, 4000);
-    })();
-    """.trimIndent()
-
+object SiteAppearanceScript {
     const val lightCss = "(function(){if(window.__safuLight)return;window.__safuLight=true;var s=document.createElement('style');s.textContent=':root{color-scheme:light only !important}';(document.head||document.documentElement).appendChild(s);})();"
 }
 
@@ -326,13 +253,9 @@ class WebModel(ctx: Context) {
     var title by mutableStateOf("")
     var errorText by mutableStateOf<String?>(null)
     var toast by mutableStateOf<String?>(null)
-    var pendingCredential by mutableStateOf<SiteCredential?>(null)
-    var loginUser by mutableStateOf<String?>(null)
     var homeURL: String? = null
     /** Сайт из списка (для памяти последней страницы) */
     var resource: Resource? = null
-    private var candidate: SiteCredential? = null
-    private val autoAttempts = HashMap<String, List<Long>>()
     private var triedFallback = false
     var fileCallback: ValueCallback<Array<Uri>>? = null
     var onFileChooser: ((WebChromeClient.FileChooserParams) -> Unit)? = null
@@ -343,7 +266,7 @@ class WebModel(ctx: Context) {
         setup()
     }
 
-    @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
+    @SuppressLint("SetJavaScriptEnabled")
     private fun setup() {
         val s = webView.settings
         s.javaScriptEnabled = true
@@ -361,7 +284,6 @@ class WebModel(ctx: Context) {
         s.userAgentString = s.userAgentString.replace("; wv", "")
         CookieManager.getInstance().setAcceptCookie(true)
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true)
-        webView.addJavascriptInterface(Bridge(), "safuLogin")
         webView.webViewClient = Client()
         webView.webChromeClient = Chrome()
         webView.setDownloadListener { dlUrl, ua, cd, mime, _ -> download(dlUrl, ua, cd, mime) }
@@ -410,95 +332,8 @@ class WebModel(ctx: Context) {
     }
 
     private fun injectScripts() {
-        webView.evaluateJavascript(LoginScript.source, null)
         webView.evaluateJavascript(ContrastFix.source, null)
-        if (Defaults.boolOrNull("web.light") ?: true) webView.evaluateJavascript(LoginScript.lightCss, null)
-    }
-
-    // MARK: логины и пароли
-
-    private fun js(s: String) = JSONObject.quote(s)
-
-    private fun currentHttpsHost(): String? {
-        val u = webView.url ?: return null
-        val uri = Uri.parse(u)
-        if (uri.scheme != "https") return null
-        return uri.host?.lowercase()
-    }
-
-    private inner class Bridge {
-        @JavascriptInterface
-        fun postMessage(json: String) {
-            webView.post { onMessage(json) }
-        }
-    }
-
-    private fun onMessage(json: String) {
-        // адрес берём у самого браузера, а не из сообщения страницы — подделать его нельзя
-        val host = currentHttpsHost() ?: return
-        val body = try { JSONObject(json) } catch (_: Throwable) { return }
-        when (body.optString("kind")) {
-            "form" -> {
-                if (CredentialStore.enabled) CredentialStore.get(host)?.let { c -> loginUser = c.user }
-                autofill(host)
-            }
-            "gone" -> {
-                loginUser = null
-                SessionKeeper.save()
-                val c = candidate
-                if (c != null && CredentialStore.get(c.host) != c) {
-                    candidate = null
-                    pendingCredential = c
-                }
-            }
-            "creds" -> if (CredentialStore.enabled) {
-                val pass = body.optString("pass")
-                if (pass.isNotEmpty()) candidate = SiteCredential(host, body.optString("user"), pass)
-            }
-        }
-    }
-
-    /** Кнопка «Вставить пароль» */
-    fun fillPasswordNow() {
-        val host = currentHttpsHost() ?: Uri.parse(webView.url ?: "").host ?: return
-        val c = CredentialStore.get(host)
-        if (c == null) {
-            showToast("Для этого сайта пароль ещё не сохранён — войди один раз вручную")
-            return
-        }
-        webView.evaluateJavascript("window.__safuFill ? window.__safuFill(${js(c.user)}, ${js(c.pass)}, false) : false") { v ->
-            if (v == "true") Haptics.success() else showToast("На этой странице нет поля для пароля")
-        }
-    }
-
-    private fun autofill(host: String) {
-        if (!CredentialStore.enabled) return
-        val c = CredentialStore.get(host) ?: return
-        // автонажатие «Войти» — не чаще 2 раз за 5 минут, чтобы не зациклиться при неверном пароле
-        val now = System.currentTimeMillis()
-        val recent = (autoAttempts[host] ?: emptyList()).filter { now - it < 300_000 }
-        val submit = CredentialStore.autoLogin && recent.size < 2
-        if (submit) autoAttempts[host] = recent + now
-        webView.evaluateJavascript("window.__safuFill && window.__safuFill(${js(c.user)}, ${js(c.pass)}, ${if (submit) "true" else "false"})", null)
-        if (submit) showToast("Вход выполняется автоматически…")
-    }
-
-    /** Если после ввода пароля страница больше не просит пароль — вход удался, предлагаем сохранить */
-    private fun offerToSaveIfLoggedIn() {
-        val c = candidate ?: return
-        webView.postDelayed({
-            webView.evaluateJavascript("!!document.querySelector('input[type=\"password\"]')") { v ->
-                if (v == "true") return@evaluateJavascript
-                candidate = null
-                if (CredentialStore.get(c.host) != c) pendingCredential = c
-            }
-        }, 1000)
-    }
-
-    fun saveCredential(c: SiteCredential) {
-        CredentialStore.save(c)
-        pendingCredential = null
-        showToast("Пароль сохранён")
+        if (Defaults.boolOrNull("web.light") ?: true) webView.evaluateJavascript(SiteAppearanceScript.lightCss, null)
     }
 
     // MARK: навигация
@@ -506,10 +341,8 @@ class WebModel(ctx: Context) {
     private inner class Client : WebViewClient() {
         override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
             errorText = null
-            loginUser = null
             isLoading = true
-            SessionKeeper.remember(Uri.parse(url ?: "").host)
-            if (Defaults.boolOrNull("web.light") ?: true) view.evaluateJavascript(LoginScript.lightCss, null)
+            if (Defaults.boolOrNull("web.light") ?: true) view.evaluateJavascript(SiteAppearanceScript.lightCss, null)
             update()
         }
 
@@ -524,7 +357,6 @@ class WebModel(ctx: Context) {
             injectScripts()
             update()
             SessionKeeper.save()
-            offerToSaveIfLoggedIn()
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) { update() }
@@ -663,7 +495,6 @@ class WebModel(ctx: Context) {
         fileCallback = null
         try {
             webView.stopLoading()
-            webView.removeJavascriptInterface("safuLogin")
             webView.destroy()
         } catch (_: Throwable) {}
     }
@@ -721,15 +552,6 @@ fun WebScreen(tab: SiteTab, model: WebModel) {
         }
     }
 
-    model.pendingCredential?.let { c ->
-        LaunchedEffect(c) {
-            Dialogs.alert("Сохранить пароль?",
-                "Для ${c.host}${if (c.user.isEmpty()) "" else " (${c.user})"}. В следующий раз вход будет автоматическим. Пароль хранится зашифрованно только на этом телефоне.",
-                AlertAction("Сохранить", AlertAction.Role.BOLD) { model.saveCredential(c) },
-                AlertAction("Не сейчас", AlertAction.Role.CANCEL) { model.pendingCredential = null })
-        }
-    }
-
     val ruzCandidate = model.url?.takeIf { it.contains("ruz.narfu.ru") }?.let { RuzClient.groupID(it) }
 
     Column(Modifier.fillMaxSize().background(Ios.background)) {
@@ -743,7 +565,6 @@ fun WebScreen(tab: SiteTab, model: WebModel) {
                     if (SiteTabs.tabs.size > 1) item("Все вкладки (${SiteTabs.tabs.size})", "square.on.square") { SiteTabs.minimize(); SiteTabs.stackOpen = true }
                     item("Открыть в браузере", "safari") { Share.url(ctx, currentURL) }
                     item("Скопировать ссылку", "link") { Share.copy(currentURL); Haptics.success() }
-                    item("Вставить пароль", "key.fill") { model.fillPasswordNow() }
                     hostOf(currentURL)?.let { host ->
                         item("Открывать как в браузере (если что-то не работает)", "safari") {
                             WebLauncher.setPlain(host, true)
@@ -774,16 +595,6 @@ fun WebScreen(tab: SiteTab, model: WebModel) {
             model.errorText?.let { err -> ErrorView(err, model, resource, currentURL) }
             Column(Modifier.align(Alignment.BottomCenter).padding(bottom = 14.dp), horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                AnimatedVisibility(model.loginUser != null, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
-                    val user = model.loginUser ?: ""
-                    Pressable({ model.fillPasswordNow() }) {
-                        Row(Modifier.iosShadow(Color.Black.copy(alpha = 0.25f), 8.dp, y = 3.dp, shape = CircleShape).clip(CircleShape)
-                            .background(Brand.gradient).padding(horizontal = 18.dp, vertical = 12.dp)) {
-                            IconLabel(if (user.isEmpty()) "Вставить пароль" else "Вставить пароль · $user", "key.fill",
-                                style = ft(Ts.subheadline, FontWeight.SemiBold), color = Color.White, maxLines = 1)
-                        }
-                    }
-                }
                 AnimatedVisibility(model.toast != null, enter = slideInVertically { it } + fadeIn(), exit = slideOutVertically { it } + fadeOut()) {
                     Glass(20.dp) {
                         Row(Modifier.padding(horizontal = 16.dp, vertical = 11.dp)) {

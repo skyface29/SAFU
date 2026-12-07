@@ -110,8 +110,6 @@ data class SiteCredential(val host: String, val user: String, val pass: String) 
 object CredentialStore {
     private const val prefix = "cred:"
 
-    val enabled: Boolean get() = Defaults.boolOrNull("web.savePasswords") ?: true
-    val autoLogin: Boolean get() = Defaults.boolOrNull("web.autoLogin") ?: true
 
     fun get(host: String): SiteCredential? {
         val d = SecureStore.get(prefix + host.lowercase()) ?: return null
@@ -134,55 +132,30 @@ object CredentialStore {
 // MARK: - Сохранение входа между перезапусками
 
 object SessionKeeper {
-    private const val key = "cookies"
-    private const val hostsKey = "web.cookieHosts"
-    @Volatile private var restored = false
+    private const val legacyKey = "cookies"
+    private const val legacyHostsKey = "web.cookieHosts"
+    private var cleanedLegacy = false
 
-    /** Сайты, на которые заходили во встроенном браузере */
-    fun remember(host: String?) {
-        val h = host?.lowercase() ?: return
-        val list = Defaults.stringArray(hostsKey) ?: emptyList()
-        if (!list.contains(h)) Defaults.set(hostsKey, (list + h).takeLast(40))
-    }
-
+    // Let WebView retain only cookies that the website made persistent. Snapshotting
+    // Cookie headers loses expiry, path, HttpOnly and SameSite policy.
     fun save() {
-        val cm = try { CookieManager.getInstance() } catch (_: Throwable) { return }
-        val o = JSONObject()
-        for (h in Defaults.stringArray(hostsKey) ?: emptyList()) {
-            val c = try { cm.getCookie("https://$h") } catch (_: Throwable) { null }
-            if (!c.isNullOrEmpty()) o.put(h, c)
-        }
-        cm.flush()
-        SecureStore.set(key, o.toString().toByteArray())
+        runCatching { CookieManager.getInstance().flush() }
     }
 
-    /** Возвращаем сохранённый вход (один раз за запуск приложения) */
+    @Synchronized
     fun restore() {
-        if (restored) return
-        restored = true
-        val d = SecureStore.get(key) ?: return
-        val cm = try { CookieManager.getInstance() } catch (_: Throwable) { return }
-        try {
-            val o = JSONObject(String(d))
-            for (h in o.keys()) {
-                val have = cm.getCookie("https://$h").orEmpty()
-                for (pair in o.getString(h).split(";").map { it.trim() }.filter { it.contains("=") }) {
-                    val name = pair.substringBefore("=")
-                    if (have.split(";").any { it.trim().substringBefore("=") == name }) continue
-                    cm.setCookie("https://$h", "$pair; Path=/; Max-Age=${30 * 86_400}; Secure")
-                }
-            }
-            cm.flush()
-        } catch (_: Throwable) {}
+        if (cleanedLegacy) return
+        // Old snapshots must not be used, even if they contain seemingly valid cookies.
+        SecureStore.delete(legacyKey)
+        Defaults.remove(legacyHostsKey)
+        cleanedLegacy = true
     }
 
     /** Выйти со всех сайтов */
     fun clearAll(done: () -> Unit = {}) {
-        SecureStore.delete(key)
-        restored = true
-        Defaults.remove(hostsKey)
+        restore()
         try {
-            CookieManager.getInstance().removeAllCookies { done() }
+            CookieManager.getInstance().removeAllCookies { save(); done() }
             android.webkit.WebStorage.getInstance().deleteAllData()
         } catch (_: Throwable) { done() }
     }

@@ -126,8 +126,6 @@ fun ProfileScreen() {
     var group by prefString("group", "")
     val lastBackup by prefDouble("backup.last", 0.0)
     var webLight by prefBool("web.light", true)
-    var savePasswords by prefBool("web.savePasswords", true)
-    var autoLogin by prefBool("web.autoLogin", true)
     var notifyPairs by prefBool("notify.pairs", true)
     var notifyMinutes by prefInt("notify.pairMinutes", 10)
     var notifyChanges by prefBool("notify.changes", true)
@@ -316,9 +314,7 @@ fun ProfileScreen() {
                 toggle("Итоги недели по воскресеньям", digest, { digest = it; schedule.refreshSideEffects() }, icon = "calendar.badge.clock")
             }
 
-            FormSection("Пароли и вход", footer = "Вход на сайты сохраняется даже после перезапуска приложения, пароль на сайте подставляется сам. Список сохранённых паролей открывается только по $bio или коду телефона. Пароли зашифрованы ключом этого телефона.") {
-                toggle("Запоминать пароли", savePasswords, { savePasswords = it }, icon = "key.fill")
-                toggle("Входить автоматически", autoLogin, { autoLogin = it }, icon = "bolt.fill", enabled = savePasswords)
+            FormSection("Пароли и вход", footer = "Входи через форму самого сайта. Сайт определяет, как долго остаётся активным вход. Сохранённые данные открываются только по $bio или коду телефона.") {
                 link("Сохранённые пароли", "lock.rectangle.stack") {
                     // открываются только по отпечатку или коду телефона
                     nav?.push { LockGate(always = true, title = "Пароли защищены", reason = "Доступ к сохранённым паролям") { PasswordsScreen() } }
@@ -395,7 +391,7 @@ fun PasswordsScreen() {
         FormColumn {
             FormSection(footer = "👁 — показать пароль, ⧉ — скопировать (буфер очистится через минуту). Смахни влево, чтобы удалить.") {
                 if (list.isEmpty()) row {
-                    Text("Пока нет. Войди на сайт внутри приложения, и оно предложит сохранить пароль.", style = ft(Ts.body), color = Ios.secondaryLabel)
+                    Text("Пока нет сохранённых данных. Вход на сайты выполняется вручную.", style = ft(Ts.body), color = Ios.secondaryLabel)
                 }
                 for (c in list) swipeRow({ CredentialStore.delete(c.host); list = CredentialStore.all() }) { PasswordRow(c, c.host in shown, {
                     shown = if (c.host in shown) shown - c.host else shown + c.host

@@ -128,21 +128,53 @@ object Plist {
         val t = bytes.size - 32
         val offSize = bytes[t + 6].toInt() and 0xFF
         val refSize = bytes[t + 7].toInt() and 0xFF
-        val numObjects = beLong(bytes, t + 8, 8).toInt()
-        val top = beLong(bytes, t + 16, 8).toInt()
-        val tableOffset = beLong(bytes, t + 24, 8).toInt()
-        if (numObjects <= 0 || tableOffset <= 0 || tableOffset >= bytes.size) throw Invalid()
-        val offsets = IntArray(numObjects) { beLong(bytes, tableOffset + it * offSize, offSize).toInt() }
+        val num = beLong(bytes, t + 8, 8)
+        val top = beLong(bytes, t + 16, 8)
+        val table = beLong(bytes, t + 24, 8)
+        if (offSize !in 1..8 || refSize !in 1..8 || num !in 1..500_000 ||
+            top !in 0 until num || table !in 8 until t.toLong() || num * offSize > t - table) throw Invalid()
+        val tableOffset = table.toInt()
+        val offsets = IntArray(num.toInt()) {
+            val offset = beLong(bytes, tableOffset + it * offSize, offSize)
+            if (offset !in 8 until table) throw Invalid()
+            offset.toInt()
+        }
+        var decoded = 0L
+        var visits = 0
+
+        fun requireRange(start: Int, size: Long) {
+            if (start !in 8..tableOffset || size < 0 || size > tableOffset - start) throw Invalid()
+        }
 
         fun lengthAt(pos: Int, low: Int): Pair<Int, Int> {
             if (low != 0x0F) return low to pos + 1
+            requireRange(pos + 1, 1)
             val m = bytes[pos + 1].toInt() and 0xFF
+            if (m and 0xF0 != 0x10 || m and 0x0F > 3) throw Invalid()
             val n = 1 shl (m and 0x0F)
-            return beLong(bytes, pos + 2, n).toInt() to pos + 2 + n
+            requireRange(pos + 2, n.toLong())
+            val len = beLong(bytes, pos + 2, n)
+            if (len !in 0..Int.MAX_VALUE.toLong()) throw Invalid()
+            return len.toInt() to pos + 2 + n
+        }
+
+        fun payload(pos: Int, low: Int, unit: Int): Pair<Int, Int> {
+            val (length, start) = lengthAt(pos, low)
+            val size = length.toLong() * unit
+            requireRange(start, size)
+            decoded += size
+            if (decoded > 64L * 1024 * 1024) throw Invalid()
+            return length to start
+        }
+
+        fun ref(pos: Int): Int {
+            val i = beLong(bytes, pos, refSize)
+            if (i !in 0 until num) throw Invalid()
+            return i.toInt()
         }
 
         fun obj(i: Int, depth: Int): Any? {
-            if (depth > 64 || i !in offsets.indices) return null
+            if (depth > 64 || ++visits > 1_000_000) throw Invalid()
             val pos = offsets[i]
             val m = bytes[pos].toInt() and 0xFF
             val type = m and 0xF0
@@ -151,6 +183,8 @@ object Plist {
                 0x00 -> when (m) { 0x08 -> false; 0x09 -> true; else -> null }
                 0x10 -> {
                     val n = 1 shl low
+                    if (n > 16) throw Invalid()
+                    requireRange(pos + 1, n.toLong())
                     val v = if (n <= 8) beLong(bytes, pos + 1, n) else beLong(bytes, pos + 1 + n - 8, 8)
                     // 1, 2 и 4 байта — без знака, 8 — со знаком
                     val value = if (n == 8) v else v and (if (n == 4) 0xFFFFFFFFL else -1L)
@@ -158,25 +192,31 @@ object Plist {
                 }
                 0x20 -> {
                     val n = 1 shl low
+                    if (n !in listOf(4, 8)) throw Invalid()
+                    requireRange(pos + 1, n.toLong())
                     if (n == 4) java.lang.Float.intBitsToFloat(beLong(bytes, pos + 1, 4).toInt()).toDouble()
                     else java.lang.Double.longBitsToDouble(beLong(bytes, pos + 1, 8))
                 }
-                0x30 -> appleSecondsToInstant(java.lang.Double.longBitsToDouble(beLong(bytes, pos + 1, 8)))
-                0x40 -> { val (n, start) = lengthAt(pos, low); bytes.copyOfRange(start, start + n) }
-                0x50 -> { val (n, start) = lengthAt(pos, low); String(bytes, start, n, Charsets.US_ASCII) }
-                0x60 -> { val (n, start) = lengthAt(pos, low); String(bytes, start, n * 2, Charsets.UTF_16BE) }
-                0x70 -> { val (n, start) = lengthAt(pos, low); String(bytes, start, n, Charsets.UTF_8) }
-                0x80 -> beLong(bytes, pos + 1, low + 1)
+                0x30 -> { requireRange(pos + 1, 8); appleSecondsToInstant(java.lang.Double.longBitsToDouble(beLong(bytes, pos + 1, 8))) }
+                0x40 -> { val (n, start) = payload(pos, low, 1); bytes.copyOfRange(start, start + n) }
+                0x50 -> { val (n, start) = payload(pos, low, 1); String(bytes, start, n, Charsets.US_ASCII) }
+                0x60 -> { val (n, start) = payload(pos, low, 2); String(bytes, start, n * 2, Charsets.UTF_16BE) }
+                0x70 -> { val (n, start) = payload(pos, low, 1); String(bytes, start, n, Charsets.UTF_8) }
+                0x80 -> { if (low >= 8) throw Invalid(); requireRange(pos + 1, low + 1L); beLong(bytes, pos + 1, low + 1) }
                 0xA0, 0xC0 -> {
                     val (n, start) = lengthAt(pos, low)
-                    (0 until n).mapNotNull { obj(beLong(bytes, start + it * refSize, refSize).toInt(), depth + 1) }
+                    requireRange(start, n.toLong() * refSize)
+                    if (n > 500_000) throw Invalid()
+                    (0 until n).mapNotNull { obj(ref(start + it * refSize), depth + 1) }
                 }
                 0xD0 -> {
                     val (n, start) = lengthAt(pos, low)
+                    requireRange(start, n.toLong() * 2 * refSize)
+                    if (n > 500_000) throw Invalid()
                     val out = LinkedHashMap<String, Any>()
                     for (k in 0 until n) {
-                        val key = obj(beLong(bytes, start + k * refSize, refSize).toInt(), depth + 1)?.toString() ?: continue
-                        val value = obj(beLong(bytes, start + (n + k) * refSize, refSize).toInt(), depth + 1) ?: continue
+                        val key = obj(ref(start + k * refSize), depth + 1)?.toString() ?: continue
+                        val value = obj(ref(start + (n + k) * refSize), depth + 1) ?: continue
                         out[key] = value
                     }
                     out
@@ -184,7 +224,7 @@ object Plist {
                 else -> null
             }
         }
-        return obj(top, 0)
+        return obj(top.toInt(), 0)
     }
 
     private fun beLong(b: ByteArray, pos: Int, n: Int): Long {
