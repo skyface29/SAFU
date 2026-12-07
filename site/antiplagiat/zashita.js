@@ -4,255 +4,221 @@
    презентации (.pptx) и лист вероятных вопросов комиссии с заготовками
    ответов. Всё в браузере: ни байта на сервер.
 
-   Zashita.build(buf, { minutes, title }) → { speech, slides, questions, pptx }
+   Zashita.build(buf, { minutes, title, theme, previewOnly }) → { speech, slides, questions, pptx }
      buf      — ArrayBuffer файла .docx
      minutes  — длительность доклада (по умолчанию 7)
      title    — данные титула (как StoTools.titleData): topic, student,
                 discipline, teacher, year… Если не передать — берём из файла.
+   previewOnly — пропускает упаковку PPTX; для скачивания вызывай exportDeck(slides, theme).
    ===================================================================== */
 (function (global) {
 'use strict';
 
-const WPM = 125;                 // средний темп доклада, слов в минуту
-const esc = s => String(s == null ? '' : s).replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
-const clean = s => (s || '').replace(/\s+/g, ' ').trim();
-const EMU = 914400;              // EMU в дюйме
-const SLIDE_W = 12192000, SLIDE_H = 6858000;   // 16:9
-
-/* ----------------------- разбор работы ----------------------- */
-/* Текст абзацев из document.xml без DOMParser: делим по </w:p>, снимаем теги.
-   Моноширинные листинги (команды, код) помечаем, чтобы не тащить их в речь. */
-function paragraphs(xml) {
-  const body = (xml.match(/<w:body[\s\S]*<\/w:body>/) || [''])[0];
-  return body.split(/<\/w:p>/).map(chunk => {
-    const mono = /w:ascii="(?:Courier|Consolas|[^"]*Mono[^"]*|Menlo)[^"]*"/i.test(chunk);
-    const txt = clean((chunk.match(/<w:t[^>]*>([\s\S]*?)<\/w:t>/g) || [])
-      .map(t => t.replace(/<[^>]+>/g, '')).join('')
-      .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&').replace(/&quot;/g, '"').replace(/&apos;/g, "'"));
-    const heading = /<w:pStyle[^>]*w:val="(?:[Hh]eading|[Зз]аголовок|\d)/i.test(chunk) || /<w:outlineLvl\b/.test(chunk);
-    return { txt, mono, heading };
-  }).filter(p => p.txt || p.heading);
-}
-
-/* Заголовок «1 Название» / «2.3 …» или помеченный стилем, короткий, без точки в конце. */
-function isHead(p) {
-  if (!p.txt) return false;
-  if (/^\d+(\.\d+)*\.?\s+\S/.test(p.txt) && p.txt.length < 90) return true;
-  return p.heading && p.txt.length < 90;
-}
-const stripNo = s => s.replace(/^\d+(\.\d+)*\.?\s+/, '').trim();
-
-/* первое содержательное предложение абзаца (для краткого пересказа раздела) */
-const sentences = (s, n) => { const m = clean(s).match(/[^.!?]+[.!?]+/g) || [clean(s)]; return m.slice(0, n || 1).join(' ').slice(0, 320); };
-const firstSentence = s => sentences(s, 1).slice(0, 220);
-const stripKind = n => stripNo(n).replace(/^(заключение|выводы?)\b.*/i, 'Выводы').trim();
-
-/* Собираем структуру: тема, цель, задачи, разделы верхнего уровня (с кратким пересказом), выводы. */
-function outline(ps) {
-  // индексы заголовков верхнего уровня («1 …», «2 …») — реальные разделы
-  const topIdx = [];
-  ps.forEach((p, i) => { if (!isHead(p)) return; const name = stripNo(p.txt);
-    if (/^\d+\s+\S/.test(p.txt) || (!/^\d/.test(p.txt) && p.heading && name.length > 3)) topIdx.push({ i, name }); });
-
-  const SERVICE = /^(цель|задачи|содержание|оглавление|введение|заключение|вывод|список|приложени|реферат|аннотац|ответы|контрольн)/i;
-  const summaryUnder = (from, to, n) => { for (let j = from; j < to; j++) { const p = ps[j]; if (p.mono || isHead(p) || /^(рисунок|таблица|\[встав)/i.test(p.txt) || p.txt.length < 40) continue; return sentences(p.txt, n || 1); } return ''; };
-  const sections = [];
-  topIdx.forEach((h, k) => {
-    if (SERVICE.test(h.name)) return;
-    const end = k + 1 < topIdx.length ? topIdx[k + 1].i : ps.length;
-    sections.push({ name: h.name, summary: summaryUnder(h.i + 1, end) });
-  });
-
-  // подпункты «2.1 …», «2.3 …» — реальные этапы работы (особенно у лабораторных),
-  // но только внутри содержательных глав (не под «Ответы на контрольные вопросы» и т.п.)
-  const parentOf = i => { let best = null; for (const t of topIdx) if (t.i < i) best = t; else break; return best; };
-  const subIdx = [];
-  ps.forEach((p, i) => { if (!isHead(p) || !/^\d+\.\d+\.?\s+\S/.test(p.txt) || SERVICE.test(stripNo(p.txt))) return;
-    const par = parentOf(i); if (par && SERVICE.test(par.name)) return; subIdx.push({ i, name: stripNo(p.txt) }); });
-  const steps = subIdx.map((h, k) => ({ name: h.name, summary: summaryUnder(h.i + 1, k + 1 < subIdx.length ? subIdx[k + 1].i : ps.length, 2) })).slice(0, 10);
-
-  const findAfter = re => {
-    const i = ps.findIndex(p => re.test(p.txt));
-    if (i < 0) return '';
-    const self = ps[i].txt.replace(re, '').trim().replace(/^[:–—-]\s*/, '').trim();
-    if (self.length > 15) return self;
-    for (let j = i + 1; j < ps.length && j < i + 4; j++) if (!ps[j].mono && ps[j].txt.length > 15 && !isHead(ps[j])) return ps[j].txt;
-    return self;
-  };
-  const goal = findAfter(/^\s*цель\s+работы|^\s*цель(?=[\s:–—-])/i);
-
-  let tasks = [];
-  const ti = ps.findIndex(p => /задач/i.test(p.txt) && p.txt.length < 140);
-  if (ti >= 0) {
-    const inline = ps[ti].txt.replace(/^.*?задач\S*\s*[:–—-]?\s*/i, '').split(/\s*\d\)\s*|\s*\d\.\s+|;\s*/).map(clean).filter(x => x.length > 8);
-    if (inline.length >= 2) tasks = inline;
-    else for (let j = ti + 1; j < ps.length && j < ti + 10; j++) { const t = ps[j].txt; if (isHead(ps[j])) break; if (/^(\d|[-–•])/.test(t) && t.length > 8) tasks.push(clean(t.replace(/^(\d+[).]?|[-–•])\s*/, ''))); }
-  }
-
-  let concl = [];
-  const ci = ps.findIndex(p => isHead(p) && /^(заключение|выводы?|общие\s+выводы)(?![а-яёa-z])/i.test(stripNo(p.txt)));
-  if (ci >= 0) for (let j = ci + 1; j < ps.length; j++) { const p = ps[j]; if (isHead(p) || /^(список|приложени)/i.test(p.txt)) break; if (p.txt.length > 25 && !p.mono) concl.push(p.txt); if (concl.length >= 4) break; }
-  // если «Выводы» одним абзацем — разложим на предложения
-  if (concl.length === 1) concl = (concl[0].match(/[^.!?]+[.!?]/g) || [concl[0]]).map(clean).filter(x => x.length > 20).slice(0, 4);
-
-  return { sections, steps, goal: clean(goal), tasks: tasks.slice(0, 6), concl };
-}
-
-/* ----------------------- речь по таймингу -----------------------
-   Живой доклад от первого лица, как на защите у кафедры: обращение,
-   переходы между частями, акценты, уверенная концовка. */
-const LEAD_IN = ['Прежде всего отмечу, что', 'Отдельно подчеркну, что', 'Здесь важно сказать, что', 'Замечу, что', 'Как показала работа,'];
-const STEP_INTRO = ['Начну с того, что', 'Первым шагом', 'Далее', 'Затем', 'После этого', 'Следующим этапом', 'Отдельное внимание я уделил тому, что', 'Также', 'Наконец', 'В завершение практической части'];
-
-function buildSpeech(meta, o, minutes) {
-  const target = Math.round(minutes * WPM);
-  const topic = meta.topic || 'представленной работы';
-  const kind = meta.kindWord || 'работа';
-  const S = [];
-
-  // 1. Обращение
-  S.push(`Уважаемый председатель, уважаемые члены комиссии! Вашему вниманию представляется ${kind} на тему «${topic}».`);
-
-  // 2. Актуальность + цель, связно
-  const goalTxt = o.goal.replace(/^цель[ьюи]?\s*(работы)?\s*[—:–-]?\s*/i, '').replace(/[.\s]+$/, '');
-  if (goalTxt) S.push(`Тема работы актуальна: рассматриваемые в ней вопросы имеют прямое практическое значение. Исходя из этого, цель работы я определил как ${lower(goalTxt)}.`);
-  else S.push(`Тема работы актуальна и имеет практическое значение. Цель работы — изучить и практически освоить вопросы, обозначенные в её названии.`);
-
-  // 3. Задачи
-  if (o.tasks.length) {
-    S.push(`Для достижения этой цели я поставил перед собой несколько задач: ${o.tasks.map((t, i) => `${i === o.tasks.length - 1 && o.tasks.length > 1 ? 'и, наконец, ' : ''}${lower(t).replace(/[.;\s]+$/, '')}`).join('; ')}.`);
-  }
-
-  // 4. Переход к содержанию + проход по этапам/разделам с живыми связками
-  const walk = o.steps && o.steps.length >= 3 ? o.steps : o.sections;
-  if (walk.length) {
-    S.push(walk === o.steps ? 'Позвольте коротко рассказать, что было сделано в практической части.' : 'Структурно работа построена следующим образом.');
-    walk.forEach((s, i) => {
-      const lead = walk === o.steps ? (STEP_INTRO[Math.min(i, STEP_INTRO.length - 1)] + ' ') : (ordinal(i + 1) + ' раздел посвящён теме «' + s.name + '». ');
-      const bodyTxt = s.summary ? cap(s.summary) : 'здесь приведены ход выполнения и полученные результаты.';
-      S.push(walk === o.steps ? `${lead}${lower(s.name)}: ${lower(bodyTxt)}` : `${lead}${bodyTxt}`);
-    });
-  }
-
-  // 5. Выводы
-  if (o.concl.length) {
-    S.push('Позвольте перейти к основным выводам.');
-    o.concl.forEach((c, i) => S.push((i === 0 ? '' : (i === o.concl.length - 1 ? 'И, наконец, ' : 'Кроме того, ')) + cap(c)));
-    S.push('Таким образом, поставленная цель достигнута, а все задачи работы выполнены.');
-  } else S.push('Подводя итог, отмечу: поставленная цель достигнута, а все задачи работы выполнены в полном объёме.');
-
-  // 6. Концовка
-  S.push('На этом мой доклад окончен. Благодарю за внимание и готов ответить на ваши вопросы.');
-
-  // подгонка под тайминг: длинно — режем пояснения к этапам из середины
-  let text = S.join('\n\n');
-  if (wc(text) > target * 1.15) {
-    while (wc(S.join('\n\n')) > target * 1.1) { const idx = S.findIndex((x, i) => i > 4 && i < S.length - 3 && x.length > 60); if (idx < 0) break; S.splice(idx, 1); }
-  }
-  return { text: S.join('\n\n'), words: wc(S.join('\n\n')), minutes, target };
-}
-
-/* ----------------------- вопросы комиссии ----------------------- */
-function buildQuestions(meta, o) {
-  const q = [];
-  const add = (question, hint) => q.push({ q: question, a: hint });
-  add(`В чём актуальность темы «${meta.topic || '…'}» сегодня?`, 'Свяжи с реальной задачей/проблемой из введения: почему это важно именно сейчас.');
-  if (o.goal) add('Почему была выбрана именно такая цель работы?', 'Покажи связь цели с проблемой: что не решалось без неё.');
-  if (o.sections[0]) add(`Что из раздела «${o.sections[0].name}» оказалось для вас новым?`, 'Назови 1–2 понятия/метода, которые разобрал впервые.');
-  add('С какими трудностями вы столкнулись при выполнении работы?', 'Честно: 1 трудность + как решил (это ценят больше «всё было легко»).');
-  if (o.tasks.length) add('Все ли поставленные задачи удалось выполнить полностью?', 'Пройдись по задачам из введения — по каждой короткий итог.');
-  add('Где результаты вашей работы можно применить на практике?', 'Один конкретный сценарий применения.');
-  add('Что бы вы улучшили или сделали иначе, будь больше времени?', 'Назови 1 направление развития — показывает глубину понимания.');
-  return q.slice(0, 7);
-}
-
-/* ----------------------- презентация .pptx -----------------------
-   Фирменный стиль «Айсберг»: тёмно-синий титул, акцентная полоса,
-   номера слайдов и подвал с темой. */
-const C = { dark: '1F3B57', accent: '2E6FB0', accent2: '4C9BD6', light: 'EAF2F8', muted: '7D93A6', white: 'FFFFFF' };
+const esc = s => String(s == null ? '' : s).replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f]/g,'').replace(/[<>&"']/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
+const EMU = 914400;
+const SLIDE_W = 12192000, SLIDE_H = 6858000;
+const THEMES = {
+  polar: { name:'Полярная', detail:'Холодные тона, геометрия', motif:'peaks', night:'071C2B', nightSoft:'0F3447', accent:'69E3C0', ink:'102B3B', muted:'466171', paper:'F2F9F8', card:'FFFFFF', line:'D2E5E3', coverText:'F6FFFC', coverMuted:'A7C9C6', label:'154B42' },
+  paper: { name:'Светлая', detail:'Тёплая бумага, строгая сетка', motif:'folio', night:'F4EDD9', nightSoft:'E7DCC3', accent:'A4561B', ink:'242A30', muted:'515956', paper:'FCFAF3', card:'FFFFFF', line:'E6DCC8', coverText:'242A30', coverMuted:'49534F', label:'693B17' },
+  graphite: { name:'Графит', detail:'Тёмный фон, лиловый свет', motif:'grid', night:'17172A', nightSoft:'2A2B48', accent:'B7AAFF', ink:'F0EFFF', muted:'C6C3DD', paper:'19192B', card:'25263D', line:'424364', coverText:'FCFCFF', coverMuted:'D1CCEE', label:'C9BFFF' },
+  cobalt: { name:'Кобальт', detail:'Синий титул, яркие круги', motif:'orbit', night:'172D82', nightSoft:'253F9D', accent:'D8F45E', ink:'142755', muted:'4B5D86', paper:'F1F4FE', card:'FFFFFF', line:'D9E1F7', coverText:'F8FAFF', coverMuted:'E2E9FF', label:'254892' },
+  forest: { name:'Хвоя', detail:'Тёмно-зелёный с золотом', motif:'arch', night:'123528', nightSoft:'254839', accent:'F1CB77', ink:'17382B', muted:'466357', paper:'F2F7EE', card:'FFFFFF', line:'DBE5D6', coverText:'FAFAEF', coverMuted:'D9E8D8', label:'315644' },
+  bordeaux: { name:'Бордо', detail:'Винный титул, розовый акцент', motif:'ribbon', night:'501F36', nightSoft:'73374E', accent:'F4B3AD', ink:'421F35', muted:'755366', paper:'FCF2F1', card:'FFFDFC', line:'EED6DD', coverText:'FFF8F5', coverMuted:'F2D7E0', label:'84334E' }
+};
+const themeKey = id => Object.hasOwn(THEMES,id) ? id : 'polar';
+const W = 13.333333, H = 7.5;
+const NS = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
+const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
+const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
+const group = '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>';
+const clrMap = '<p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr>';
+const tag = {goal:'01 / ЗАДАЧА',process:'МАРШРУТ',section:'ОСНОВНАЯ ЧАСТЬ',figure:'МАТЕРИАЛ ИЗ РАБОТЫ',result:'ИТОГ',title:'ЗАЩИТА РАБОТЫ',end:'ОБСУЖДЕНИЕ'};
+const inch = x => Math.round(x*EMU);
+const color = value => '<a:solidFill><a:srgbClr val="'+value+'"/></a:solidFill>';
 let SID = 1;
-function rect(x, y, w, h, fill, paras, line) {
-  return `<p:sp><p:nvSpPr><p:cNvPr id="${++SID}" name="s${SID}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>` +
-    `<p:spPr><a:xfrm><a:off x="${x}" y="${y}"/><a:ext cx="${w}" cy="${h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom>` +
-    (fill ? `<a:solidFill><a:srgbClr val="${fill}"/></a:solidFill>` : '<a:noFill/>') + (line ? `<a:ln w="${line.w || 12700}"><a:solidFill><a:srgbClr val="${line.c}"/></a:solidFill></a:ln>` : '<a:ln><a:noFill/></a:ln>') + `</p:spPr>` +
-    `<p:txBody><a:bodyPr wrap="square" lIns="91440" tIns="45720" rIns="91440" bIns="45720" anchor="${(paras && paras.anchor) || 't'}"><a:normAutofit/></a:bodyPr><a:lstStyle/>${(paras && paras.xml) || '<a:p/>'}</p:txBody></p:sp>`;
+function transform(x,y,w,h) {
+  return `<a:xfrm><a:off x="${inch(x)}" y="${inch(y)}"/><a:ext cx="${inch(w)}" cy="${inch(h)}"/></a:xfrm>`;
 }
-function run(t, o) { o = o || {}; return `<a:p>${o.bullet ? '<a:pPr marL="285750" indent="-285750"><a:spcBef><a:spcPts val="600"/></a:spcBef><a:buClr><a:srgbClr val="' + C.accent + '"/></a:buClr><a:buFont typeface="Arial"/><a:buChar char="▪"/></a:pPr>' : '<a:pPr algn="' + (o.algn || 'l') + '"/>'}<a:r><a:rPr lang="ru-RU" sz="${o.sz || 2000}"${o.b ? ' b="1"' : ''}${o.i ? ' i="1"' : ''}><a:solidFill><a:srgbClr val="${o.c || C.dark}"/></a:solidFill><a:latin typeface="Arial"/></a:rPr><a:t>${esc(t)}</a:t></a:r></a:p>`; }
+function box(x,y,w,h,fill,body='',geom='rect',anchor='ctr',stroke) {
+  const id=++SID;
+  return `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="Элемент ${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${transform(x,y,w,h)}<a:prstGeom prst="${geom}"><a:avLst/></a:prstGeom>${fill?color(fill):'<a:noFill/>'}<a:ln>${stroke?color(stroke):'<a:noFill/>'}</a:ln></p:spPr>` +
+    (body? `<p:txBody><a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" anchor="${anchor}"><a:normAutofit/></a:bodyPr><a:lstStyle/>${body}</p:txBody>` : '') + '</p:sp>';
+}
+function run(value, size, c, b=false, algn='l') {
+  return `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="ru-RU" sz="${size*100}"${b?' b="1"':''}>${color(c)}<a:latin typeface="Arial"/><a:ea typeface="Arial"/><a:cs typeface="Arial"/></a:rPr><a:t>${esc(value)}</a:t></a:r></a:p>`;
+}
+function pic(s,x,y,w,h) {
+  const id=++SID;
+  return `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="Изображение" descr="${esc(s.caption)}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdImage"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${transform(x,y,w,h)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
+}
 
-function slideDoc(s, no, total) {
-  SID = 1;
-  const shapes = [];
-  if (s.kind === 'title' || s.kind === 'end') {
-    shapes.push(rect(0, 0, SLIDE_W, SLIDE_H, C.dark));                      // фон
-    shapes.push(rect(0, 0, SLIDE_W, 220980, C.accent));                    // верхняя полоса
-    shapes.push(rect(0, SLIDE_H - 220980, SLIDE_W, 220980, C.accent));     // нижняя полоса
-  }
-  if (s.kind === 'title') {
-    shapes.push(rect(990600, 2360000, SLIDE_W - 1981200, 1700000, null, { anchor: 'b', xml: run(s.title, { sz: 3600, b: true, c: C.white, algn: 'ctr' }) }));
-    shapes.push(rect(SLIDE_W / 2 - 457200, 4180000, 914400, 54000, C.accent2)); // акцентная черта
-    shapes.push(rect(990600, 4360000, SLIDE_W - 1981200, 1500000, null, { anchor: 't', xml: s.body.map((b, i) => run(b, { sz: i === 0 ? 2200 : 1700, c: i === 0 ? C.white : C.light, algn: 'ctr' })).join('') }));
-  } else if (s.kind === 'end') {
-    shapes.push(rect(990600, 2600000, SLIDE_W - 1981200, 1200000, null, { anchor: 'b', xml: run(s.title, { sz: 4000, b: true, c: C.white, algn: 'ctr' }) }));
-    shapes.push(rect(SLIDE_W / 2 - 457200, 4060000, 914400, 54000, C.accent2));
-    shapes.push(rect(990600, 4240000, SLIDE_W - 1981200, 900000, null, { anchor: 't', xml: s.body.map(b => run(b, { sz: 1800, c: C.light, algn: 'ctr' })).join('') }));
+// Editable PowerPoint shapes and the browser preview use the same positions and palette.
+function scene(s, no, total, c) {
+  const shapes=[];
+  const shape=(x,y,w,h,fill,geom='rect',stroke)=>
+    shapes.push({x,y,w,h,fill,geom,stroke});
+  const txt=(x,y,w,h,value,size,fg,options={})=>
+    shapes.push({x,y,w,h,value,size,fg,anchor:options.anchor || 'ctr',align:options.algn || 'l',bold:!!options.b});
+  const L=.72, R=12.62;
+  const cover=s.kind==='title'||s.kind==='end';
+  shape(0,0,W,H,cover?c.night:c.paper);
+  if(cover) {
+    shape(9.25,0,W-9.25,7.44,c.nightSoft);
+    switch(c.motif) {
+      case 'folio':
+        for(let i=0;i<5;i++) shape(9.80,1.0+i*1.1,2.95,.022,c.accent);
+        shape(9.80,1,.022,4.43,c.accent);
+        shape(10.27,3.83,1.78,1.58,c.night,'rect',c.accent);
+        break;
+      case 'grid':
+        for(let x=0;x<5;x++) for(let y=0;y<7;y++)
+          shape(9.66+x*.68,1.33+y*.69,.42,.42,x+y>=6?c.accent:c.night,'ellipse');
+        break;
+      case 'orbit':
+        shape(9.59,1.57,3.38,3.38,c.night,'ellipse',c.accent);
+        shape(10.17,2.15,2.22,2.22,c.nightSoft,'ellipse',c.accent);
+        shape(10.80,2.78,.96,.96,c.accent,'ellipse');
+        shape(12.49,2.05,.34,.34,c.accent,'ellipse');
+        break;
+      case 'arch':
+        shape(9.94,1.34,2.66,2.66,c.accent,'ellipse');
+        shape(9.94,2.65,2.66,3.47,c.accent);
+        shape(10.40,2.19,1.74,1.74,c.night,'ellipse');
+        shape(10.40,3.0,1.74,3.13,c.night);
+        break;
+      case 'ribbon':
+        shape(9.25,.25,4.08,4.08,c.night,'rtTriangle');
+        shape(9.89,2.10,3.44,3.44,c.accent,'rtTriangle');
+        shape(10.65,3.82,2.68,2.68,c.night,'rtTriangle');
+        break;
+      default:
+        shape(9.25,1.98,3.98,5.44,c.night,'rtTriangle');
+        shape(10.03,3.96,2.95,3.48,c.accent,'triangle');
+        shape(10.08,4.92,2.64,2.51,c.nightSoft,'rtTriangle');
+    }
+    shape(L,1.28,1.05,.08,c.accent);
+    txt(L,.65,7.9,.45,tag[s.kind],13,c.coverMuted,{b:true});
+    txt(L,1.66,8.35,3.12,s.title,s.title.length>135?32:s.title.length>85?41:49,c.coverText,{b:true,anchor:'t'});
+    s.body.slice(0,3).forEach((value,i)=>txt(L,5.13+i*.55,8.30,.50,value,i===0?18:14,i===0?c.coverText:c.coverMuted,{b:i===0}));
+    txt(L,7.03,7.5,.20,'А Й С Б Е Р Г   /   З А Щ И Т А',9,c.coverMuted,{b:true});
   } else {
-    shapes.push(rect(0, 0, SLIDE_W, SLIDE_H, C.white));
-    shapes.push(rect(0, 0, 182880, SLIDE_H, C.accent));                     // левая акцентная полоса
-    // номер-бейдж
-    shapes.push(rect(609600, 400050, 700000, 700000, C.accent, { anchor: 'ctr', xml: run(String(no), { sz: 2400, b: true, c: C.white, algn: 'ctr' }) }));
-    shapes.push(rect(1430000, 400050, SLIDE_W - 2100000, 760000, null, { anchor: 'ctr', xml: run(s.title, { sz: 2600, b: true, c: C.dark }) }));
-    shapes.push(rect(1430000, 1230000, SLIDE_W - 2040000, 24000, C.light)); // тонкая линия под заголовком
-    shapes.push(rect(1370000, 1480000, SLIDE_W - 2040000, 4400000, null, { anchor: 't', xml: s.body.map(b => run(b, { sz: 2000, c: C.dark, bullet: true })).join('') }));
-    // подвал: тема слева, номер справа
-    shapes.push(rect(609600, SLIDE_H - 520000, SLIDE_W - 2400000, 360000, null, { anchor: 'ctr', xml: run(s.footer || '', { sz: 1100, c: C.muted }) }));
-    shapes.push(rect(SLIDE_W - 1700000, SLIDE_H - 520000, 1100000, 360000, null, { anchor: 'ctr', xml: run(no + ' / ' + total, { sz: 1100, c: C.muted, algn: 'r' }) }));
+    shape(L,.47,.30,.055,c.accent);
+    txt(L+.42,.32,9.2,.35,tag[s.kind],12,c.label,{b:true});
+    txt(L,.82,11.86,.94,s.title,s.title.length>68?27:s.title.length>49?32:40,c.ink,{b:true});
+    shape(L,1.87,R-L,.015,c.line);
+    if(s.kind==='figure'&&s.figure) {
+      shape(L,2.10,R-L,4.43,c.card,'roundRect',c.line);
+      const f=s.figure, w=Math.min(11.25,4.08*f.ratio),h=w/f.ratio;
+      shapes.push({figure:f,x:(W-w)/2,y:2.28+(4.08-h)/2,w,h});
+      txt(L,6.58,R-L,.37,f.caption,13,c.muted,{algn:'ctr'});
+    } else if(s.kind==='process') {
+      const blocks=s.steps||s.body, gap=.20, width=(R-L-gap*(blocks.length-1))/blocks.length;
+      shape(L+.30,3.16,R-L-.60,.035,c.accent);
+      blocks.forEach((value,i)=>{
+        const x=L+(width+gap)*i;
+        shape(x,3.64,width,1.94,c.card,'roundRect',c.line);
+        shape(x+.16,2.88,.59,.59,c.accent,'ellipse');
+        txt(x+.16,2.88,.59,.59,String(i+1),17,c.motif==='folio'?'FFFFFF':c.night,{b:true,algn:'ctr'});
+        txt(x+.19,3.93,width-.38,1.31,value,value.length>55?17:20,c.ink,{b:true,anchor:'t'});
+      });
+    } else if(s.kind==='result') {
+      const [headline,...others]=s.body, hasMore=others.length>0;
+      const w=hasMore?6.75:R-L;
+      shape(L,2.22,w,3.98,c.nightSoft,'roundRect');
+      shape(L+.29,2.63,.67,.05,c.accent);
+      txt(L+.29,2.78,w-.58,.52,'ГЛАВНЫЙ РЕЗУЛЬТАТ',12,c.coverMuted,{b:true});
+      txt(L+.29,3.43,w-.58,2.30,headline,headline.length>100?23:hasMore?29:34,c.coverText,{b:true,anchor:'t'});
+      others.forEach((value,i)=>{
+        const x=L+w+.22, h=Math.min(1.84,(3.98-(others.length-1)*.15)/others.length), y=2.22+i*(h+.15);
+        shape(x,y,R-x,h,c.card,'roundRect',c.line);
+        txt(x+.22,y+.07,R-x-.44,h-.14,value,value.length>98?15:19,c.ink);
+      });
+    } else if(s.kind==='section' && s.body.length===3) {
+      const w=(R-L-.46)/3;
+      s.body.forEach((value,i)=>{
+        const x=L+i*(w+.23);
+        shape(x,2.30,w,3.84,c.card,'roundRect',c.line);
+        shape(x+.24,3.20,.52,.045,c.label);
+        txt(x+.24,2.62,w-.48,.41,String(i+1).padStart(2,'0'),20,c.label,{b:true});
+        txt(x+.24,3.49,w-.48,2.33,value,value.length>105?18:21,c.ink,{anchor:'t'});
+      });
+    } else {
+      const rows=s.body, n=rows.length;
+      rows.forEach((value,i)=>{
+        const first=s.kind==='goal'&&i===0;
+        const h=n===1?1.93:n===2?1.48:n>3?.91:1.13;
+        const y=(n===1?2.85:n===2?2.52:2.20)+i*(h+.19);
+        shape(L,y,R-L,h,first?c.nightSoft:c.card,'roundRect',c.line);
+        shape(L+.22,y+(h-.48)/2,.47,.48,first?c.accent:c.paper,'roundRect');
+        txt(L+.22,y+(h-.48)/2,.47,.48,String(i+1),16,first?(c.motif==='folio'?'FFFFFF':c.night):c.label,{b:true,algn:'ctr'});
+        txt(L+.92,y+.10,R-L-1.15,h-.20,value,n<=2?25:first?23:21,first?c.coverText:c.ink,{b:first});
+      });
+    }
+    txt(L,7.07,8.8,.22,'АЙСБЕРГ / ЗАЩИТА',10,c.muted,{b:true});
   }
-  return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>` +
-    `<p:sld xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main">` +
-    `<p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>` +
-    `<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>` +
-    shapes.join('') + `</p:spTree></p:cSld><p:clrMapOvr><a:overrideClrMapping bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/></p:clrMapOvr></p:sld>`;
+  txt(11.32,7.07,1.25,.25,String(no).padStart(2,'0')+' / '+String(total).padStart(2,'0'),10,cover?c.coverMuted:c.muted,{algn:'r',b:true});
+  shape(0,7.44,W,.06,cover?c.nightSoft:c.line);
+  shape(0,7.44,W*no/total,.06,c.accent);
+  return shapes;
 }
 
-function buildSlides(meta, o) {
-  const foot = (meta.topic || '').length > 70 ? meta.topic.slice(0, 67) + '…' : (meta.topic || '');
-  const slides = [];
-  slides.push({ kind: 'title', title: meta.topic || 'Тема работы', body: [meta.student || '', meta.discipline ? '«' + meta.discipline + '»' : '', [meta.city, meta.year].filter(Boolean).join(' ')].filter(Boolean) });
-  const gt = [];
-  if (o.goal) gt.push('Цель: ' + o.goal.replace(/^цель[ью]?\s*(работы)?\s*[—:-]?\s*/i, ''));
-  o.tasks.forEach((t, i) => gt.push('Задача ' + (i + 1) + ': ' + t));
-  if (gt.length) slides.push({ kind: 'section', title: 'Цель и задачи', body: gt, footer: foot });
-  const walk = o.steps && o.steps.length >= 3 ? o.steps : o.sections;
-  walk.forEach(s => slides.push({ kind: 'section', title: s.name.length > 58 ? s.name.slice(0, 55) + '…' : s.name, body: s.summary ? splitBullets(s.summary) : ['Ключевые положения', 'Основные результаты'], footer: foot }));
-  slides.push({ kind: 'section', title: 'Выводы', body: o.concl.length ? o.concl.slice(0, 5) : ['Цель работы достигнута', 'Поставленные задачи выполнены'], footer: foot });
-  slides.push({ kind: 'end', title: 'Спасибо за внимание!', body: ['Готов ответить на ваши вопросы'] });
-  return slides;
+function slideDoc(s, no, total, c) {
+  SID=1;
+  const shapes=scene(s,no,total,c).map(v=>{
+    if(v.figure) return pic(v.figure,v.x,v.y,v.w,v.h);
+    const body=v.value===undefined?'':run(v.value,v.size,v.fg,v.bold,v.align);
+    return box(v.x,v.y,v.w,v.h,v.fill,body,v.geom,v.anchor,v.stroke);
+  });
+  return XML+`<p:sld ${NS}><p:cSld><p:spTree>`+group+shapes.join('')+'</p:spTree></p:cSld>'+clrMap+'</p:sld>';
 }
-/* длинный пересказ → 1–2 пункта для слайда */
-function splitBullets(s) { const parts = (s.match(/[^.!?]+[.!?]+/g) || [s]).map(clean).filter(x => x.length > 15); return parts.slice(0, 2).map(x => x.length > 160 ? x.slice(0, 157) + '…' : x); }
 
-async function packPptx(slides) {
+function notesText(s) {
+  const paras=[s.note, 'Подсказка: '+s.cue].map(x=>run(x,13,'222222')).join('');
+  return XML+`<p:notes ${NS}><p:cSld><p:spTree>`+group+
+    '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Заметки к выступлению"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr/><p:txBody><a:bodyPr/><a:lstStyle/>'+paras+
+    '</p:txBody></p:sp></p:spTree></p:cSld>'+clrMap+'</p:notes>';
+}
+const notesMaster=XML+`<p:notesMaster ${NS}><p:cSld><p:spTree>`+group+
+  '<p:sp><p:nvSpPr><p:cNvPr id="2" name="Заметки"/><p:cNvSpPr/><p:nvPr><p:ph type="body" idx="1"/></p:nvPr></p:nvSpPr><p:spPr>'+
+  transform(.80,3.65,5.90,5.1)+'</p:spPr><p:txBody><a:bodyPr/><a:lstStyle/><a:p/></p:txBody></p:sp></p:spTree></p:cSld>'+
+  '<p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:notesStyle/></p:notesMaster>';
+const relationship = (id,type,target) => `<Relationship Id="${id}" Type="${REL+type}" Target="${target}"/>`;
+const relationships = (...items) => XML+'<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'+items.join('')+'</Relationships>';
+
+async function packPptx(slides, palette) {
   const enc = new TextEncoder();
   const N = slides.length;
   const rels = slides.map((_, i) => `<Relationship Id="rId${i + 2}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide${i + 1}.xml"/>`).join('');
   const sldIds = slides.map((_, i) => `<p:sldId id="${256 + i}" r:id="rId${i + 2}"/>`).join('');
 
   const files = {};
-  files['[Content_Types].xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/><Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/><Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/>` +
-    slides.map((_, i) => `<Override PartName="/ppt/slides/slide${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/>`).join('') + `</Types>`;
+  files['[Content_Types].xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpeg" ContentType="image/jpeg"/><Override PartName="/ppt/presentation.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"/><Override PartName="/ppt/slideMasters/slideMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideMaster+xml"/><Override PartName="/ppt/slideLayouts/slideLayout1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slideLayout+xml"/><Override PartName="/ppt/theme/theme1.xml" ContentType="application/vnd.openxmlformats-officedocument.theme+xml"/><Override PartName="/ppt/notesMasters/notesMaster1.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml"/>` +
+    slides.map((_, i) => `<Override PartName="/ppt/slides/slide${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.slide+xml"/><Override PartName="/ppt/notesSlides/notesSlide${i + 1}.xml" ContentType="application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml"/>`).join('') + `</Types>`;
   files['_rels/.rels'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="ppt/presentation.xml"/></Relationships>`;
-  files['ppt/presentation.xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:sldIdLst>${sldIds}</p:sldIdLst><p:sldSz cx="${SLIDE_W}" cy="${SLIDE_H}" type="screen16x9"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`;
-  files['ppt/_rels/presentation.xml.rels'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/><Relationship Id="rIdTheme" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>${rels}</Relationships>`;
-  files['ppt/theme/theme1.xml'] = THEME;
+  files['ppt/presentation.xml'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:presentation xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:sldMasterIdLst><p:sldMasterId id="2147483648" r:id="rId1"/></p:sldMasterIdLst><p:notesMasterIdLst><p:notesMasterId r:id="rIdNotes"/></p:notesMasterIdLst><p:sldIdLst>${sldIds}</p:sldIdLst><p:sldSz cx="${SLIDE_W}" cy="${SLIDE_H}" type="screen16x9"/><p:notesSz cx="6858000" cy="9144000"/></p:presentation>`;
+  files['ppt/_rels/presentation.xml.rels'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="slideMasters/slideMaster1.xml"/><Relationship Id="rIdTheme" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="theme/theme1.xml"/>${relationship("rIdNotes","notesMaster","notesMasters/notesMaster1.xml")}${rels}</Relationships>`;
+  const themeColors={ '1F3B57':palette.ink,'EAF2F8':palette.paper,'2E6FB0':palette.label,'4C9BD6':palette.accent,'6FB7E0':palette.coverMuted,'9AD0EE':palette.line,'C8E6F7':palette.nightSoft };
+  files['ppt/theme/theme1.xml'] = THEME.replace(/1F3B57|EAF2F8|2E6FB0|4C9BD6|6FB7E0|9AD0EE|C8E6F7/g, color=>themeColors[color]);
   files['ppt/slideMasters/slideMaster1.xml'] = MASTER;
   files['ppt/slideMasters/_rels/slideMaster1.xml.rels'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/><Relationship Id="rId2" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/theme" Target="../theme/theme1.xml"/></Relationships>`;
   files['ppt/slideLayouts/slideLayout1.xml'] = LAYOUT;
   files['ppt/slideLayouts/_rels/slideLayout1.xml.rels'] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/></Relationships>`;
+  files['ppt/notesMasters/notesMaster1.xml'] = notesMaster;
+  files['ppt/notesMasters/_rels/notesMaster1.xml.rels'] = relationships(relationship('rId1','theme','../theme/theme1.xml'));
   slides.forEach((s, i) => {
-    files[`ppt/slides/slide${i + 1}.xml`] = slideDoc(s, i + 1, slides.length);
-    files[`ppt/slides/_rels/slide${i + 1}.xml.rels`] = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/></Relationships>`;
+    const no = i+1, art = s.figure ? 'image'+no+'.'+s.figure.ext : '';
+    if (art) files['ppt/media/'+art] = s.figure.data;
+    files['ppt/slides/slide'+no+'.xml'] = slideDoc(s,no,N,palette);
+    files['ppt/slides/_rels/slide'+no+'.xml.rels'] = relationships(
+      relationship('rId1','slideLayout','../slideLayouts/slideLayout1.xml'),
+      relationship('rIdNotes','notesSlide','../notesSlides/notesSlide'+no+'.xml'),
+      art ? relationship('rIdImage','image','../media/'+art) : '');
+    files['ppt/notesSlides/notesSlide'+no+'.xml'] = notesText(s);
+    files['ppt/notesSlides/_rels/notesSlide'+no+'.xml.rels'] = relationships(
+      relationship('rId1','notesMaster','../notesMasters/notesMaster1.xml'),
+      relationship('rId2','slide','../slides/slide'+no+'.xml'));
   });
-  return global.Formatter.zipFiles(Object.entries(files).map(([name, s]) => ({ name, data: enc.encode(s) })));
+  return global.Formatter.zipFiles(Object.entries(files).map(([name,value])=>({name,data:typeof value==='string'?enc.encode(value):value})));
 }
 
 /* минимальные тема/мастер/макет — чтобы файл открывали PowerPoint, Keynote и LibreOffice */
@@ -260,37 +226,24 @@ const THEME = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><a:theme x
 const MASTER = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst><p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz="2800" b="1"><a:solidFill><a:schemeClr val="dk2"/></a:solidFill><a:latin typeface="Arial"/></a:defRPr></a:lvl1pPr></p:titleStyle><p:bodyStyle><a:lvl1pPr><a:defRPr sz="2000"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="Arial"/></a:defRPr></a:lvl1pPr></p:bodyStyle><p:otherStyle/></p:txStyles></p:sldMaster>`;
 const LAYOUT = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank" preserve="1"><p:cSld name="Пустой"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMapOvr><a:overrideClrMapping bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/></p:clrMapOvr></p:sldLayout>`;
 
-/* ----------------------- мелкие помощники ----------------------- */
-const wc = s => (s.trim().match(/\S+/g) || []).length;
-const cap = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
-const lower = s => s ? s.charAt(0).toLowerCase() + s.slice(1) : s;
-function numWord(n, a, b, c) { const m10 = n % 10, m100 = n % 100; return n + ' ' + (m10 === 1 && m100 !== 11 ? a : (m10 >= 2 && m10 <= 4 && (m100 < 10 || m100 >= 20) ? b : c)); }
-const ORD = ['', 'Первый', 'Второй', 'Третий', 'Четвёртый', 'Пятый', 'Шестой', 'Седьмой', 'Восьмой'];
-const ordinal = n => ORD[n] || (n + '-й');
-
-/* ----------------------- точка входа ----------------------- */
-async function build(buf, opts) {
-  opts = opts || {};
-  const minutes = opts.minutes || 7;
-  let title = opts.title;
-  if (!title && global.Formatter && global.Formatter.readTitle) { try { title = await global.Formatter.readTitle(buf); } catch (e) { title = null; } }
-  title = title || {};
-  const TYPE_WORD = { laba: 'лабораторная работа', kursovaya: 'курсовая работа', kproekt: 'курсовой проект', referat: 'реферат', praktika: 'отчёт о практике', vkr: 'выпускная квалификационная работа', nir: 'научно-исследовательская работа' };
-  const meta = { topic: clean(title.topic), student: clean(title.student), discipline: clean(title.discipline), teacher: clean(title.teacher), year: clean(title.year), city: clean(title.city) || 'Архангельск', kindWord: TYPE_WORD[title.type] || 'работа' };
-
-  const ent = (await global.Formatter.unzip(buf)).find(x => x.name === 'word/document.xml');
-  if (!ent) throw new Error('В файле нет word/document.xml — это не .docx');
-  const xml = new TextDecoder().decode(ent.data);
-  const ps = paragraphs(xml);
-  if (!meta.topic) { const h = ps.find(isHead); if (h) meta.topic = stripNo(h.txt); }
-  const o = outline(ps);
-
-  const speech = buildSpeech(meta, o, minutes);
-  const slides = buildSlides(meta, o);
-  const questions = buildQuestions(meta, o);
-  const pptx = await packPptx(slides);
-  return { speech, slides, questions, pptx, meta, outline: o };
+async function build(buf, opts = {}) {
+  const plan=global.ZashitaPlan;
+  const minutes=[3,5,7,10].includes(Number(opts.minutes))?Number(opts.minutes):7;
+  const theme=themeKey(opts.theme);
+  const supplied=opts.title || {};
+  let found={};
+  if (!supplied.topic || !supplied.student) {
+    try { found=await global.Formatter.readTitle(buf) || {}; } catch {}
+  }
+  const names=['topic','student','group','discipline','teacher','year','city'];
+  const meta=Object.fromEntries(names.map(k=>[k,plan.clean(supplied[k]) || plan.clean(found[k])]));
+  const entries=await global.Formatter.unzip(buf);
+  const outline=plan.documentPlan(entries);
+  const prepared=plan.assemble(meta,outline,minutes);
+  const pptx=opts.previewOnly?null:await exportDeck(prepared.slides,theme);
+  return {...prepared,pptx,meta,theme,outline};
 }
-
-global.Zashita = { build, _outline: outline, _paragraphs: paragraphs, _buildSpeech: buildSpeech };
-})(typeof window !== 'undefined' ? window : globalThis);
+function exportDeck(slides, theme) { return packPptx(slides,THEMES[themeKey(theme)]); }
+global.Zashita={build,exportDeck,themeKey,themes:THEMES,slideSize:{w:W,h:H},
+  scene:(slide,no,total,theme)=>scene(slide,no,total,THEMES[themeKey(theme)])};
+})(window);
