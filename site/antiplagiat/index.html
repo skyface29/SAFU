@@ -1732,7 +1732,7 @@ function stoPick(file){
   // данные со старого титульника работы: собираем титул по форме СТО без ручного ввода
   $('stoKind').classList.remove('hide');
   STO.before = null; $('errSum').classList.add('hide'); $('errView').classList.add('hide'); $('errView').innerHTML = ''; delete $('errView').dataset.file;
-  file.arrayBuffer().then(b => StoInspect.inspect(b, { all: true, size: $('stoSmall').checked ? 12 : 14, binding: $('stoBind').checked })).then(r => { if(STO.file === file){ STO.before = r; errSummary(); } }).catch(() => {});
+  file.arrayBuffer().then(b => StoInspect.inspect(b, { all: true })).then(r => { if(STO.file === file){ STO.before = r; errSummary(); } }).catch(() => {});
   // поля конкретной работы — только из этого файла: тема и дисциплина прошлой работы сюда не переезжают
   ['tDiscipline','tTopic','tNum'].forEach(id => $(id).value = ''); STO.header = null; STO.fileTitleType = null;
   STO.titleP = file.arrayBuffer().then(b => Formatter.readTitle(b).catch(() => null).then(d => WorkKinds.guessDetailed(b, d && d.found ? d.type || d.workKind : null).catch(() => ({ kind: 'referat', by: 'default', conf: .2, why: '' })).then(g => {
@@ -1767,10 +1767,12 @@ async function stoKindReport(){
   const errs = kc.items.filter(x => x.level === 'err'), warns = kc.items.filter(x => x.level === 'warn');
   let score = 100 - gl.length * 8 - errs.length * 14 - warns.length * 4 - Math.min(20, insRules.length * 4);
   score = Math.max(5, Math.min(100, score));
-  const col = score >= 90 ? 'var(--ok)' : score >= 70 ? 'var(--para)' : 'var(--exact)';
+  const hasIssues = errs.length || gl.length || insRules.length;
+  const head = hasIssues ? 'Есть нарушения' : !ins ? 'Проверка оформления не завершена' : warns.length || ins.warnings.length ? 'Есть рекомендации' : 'Проверки пройдены';
+  const sub = hasIssues ? 'Открой замечания ниже и проверь отмеченные места.' : 'Перед сдачей посмотри страницы в Word: переносы, оглавление и колонтитулы зависят от вёрстки.';
+  if ((hasIssues || !ins) && score === 100) score = 99;
+  const col = hasIssues ? 'var(--exact)' : score >= 90 ? 'var(--ok)' : 'var(--para)';
   const C = 2 * Math.PI * 40, off = C * (1 - score / 100);
-  const head = score >= 95 ? 'Можно сдавать' : score >= 80 ? 'Почти готово' : score >= 60 ? 'Осталось доделать' : 'Нужно доработать';
-  const sub = (errs.length + warns.length + gl.length) ? 'Оформление исправлено автоматически. Ниже — что можно поправить только вручную: этого программа за тебя не напишет.' : 'Оформление по СТО и всё обязательное для вида «' + kc.name + '» на месте.';
   const row = (lvl, t, tag, how) => '<li class="' + lvl + '"><i>' + (lvl === 'err' ? '!' : lvl === 'warn' ? '?' : '✓') + '</i><div>' + esc(t) + (tag ? '<span class="kpill' + (tag === 'исправлю' ? ' auto' : '') + '">' + tag + '</span>' : '') + (how ? '<small class="how">Как исправить: ' + esc(how) + '</small>' : '') + '</div></li>';
   const list = errs.map(x => row('err', x.text, 'вручную', x.how)).concat(gl.map(x => row('err', x.name + ': ' + x.found + ' (нужно: ' + x.need + ')', 'вручную')), warns.map(x => row('warn', x.text, 'проверь', x.how)));
   box.innerHTML = '<div class="ready"><svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="40" fill="none" stroke="var(--line2)" stroke-width="9"/>' +
@@ -1807,10 +1809,10 @@ async function renderPages(box, buf, guides){
 const RULE_MANUAL = new Set(['Название таблицы: над таблицей']);
 function errSummary(){
   const ins = STO.before, el = $('errSum'); if(!ins){ el.classList.add('hide'); return; }
-  const paras = new Set(ins.issues.map(x => x.gi)).size;
+  const paras = new Set(ins.issues.filter(x => x.gi >= 0).map(x => x.gi)).size;
   el.classList.remove('hide');
   el.innerHTML = ins.issues.length
-    ? '<div><b>' + ins.issues.length + '</b> ' + plural(ins.issues.length, 'нарушение', 'нарушения', 'нарушений') + ' СТО в <b>' + paras + '</b> ' + plural(paras, 'абзаце', 'абзацах', 'абзацах') + '<small>' + (ins.grade ? esc(ins.grade) + ' · ' + ins.score + '% · ' : '') + (ins.warnings && ins.warnings.length ? ins.warnings.length + ' ' + plural(ins.warnings.length, 'рекомендация', 'рекомендации', 'рекомендаций') + ' · ' : '') + Object.keys(ins.byRule).slice(0, 3).map(r => esc(r) + ' — ' + ins.byRule[r].length).join(' · ') + '</small></div><button class="btn" id="errBtn" type="button">Посмотреть все — с картинками</button><button class="btn" id="repBtn" type="button">Скачать отчёт проверки</button>'
+    ? '<div><b>' + ins.issues.length + '</b> ' + plural(ins.issues.length, 'нарушение', 'нарушения', 'нарушений') + ' СТО' + (paras ? ' · отмечено абзацев: <b>' + paras + '</b>' : '') + '<small>' + (ins.grade ? esc(ins.grade) + ' · ' + ins.score + '% · ' : '') + (ins.warnings && ins.warnings.length ? ins.warnings.length + ' ' + plural(ins.warnings.length, 'рекомендация', 'рекомендации', 'рекомендаций') + ' · ' : '') + Object.keys(ins.byRule).slice(0, 3).map(r => esc(r) + ' — ' + ins.byRule[r].length).join(' · ') + '</small></div><button class="btn" id="errBtn" type="button">Посмотреть все — с картинками</button><button class="btn" id="repBtn" type="button">Скачать отчёт проверки</button>'
     : '<div><b>Нарушений не нашёл</b><small>' + (ins.grade ? esc(ins.grade) + ' · ' + ins.score + '% · ' : '') + ins.checked + ' ' + plural(ins.checked, 'абзац', 'абзаца', 'абзацев') + ' проверено — оформление всё равно приведу к единому виду</small></div><button class="btn" id="repBtn" type="button">Скачать отчёт проверки</button>';
 }
 async function openErrView(){

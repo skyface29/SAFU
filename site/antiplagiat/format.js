@@ -25,6 +25,7 @@ const STRUCT_SAFU = ['лист для замечаний', 'реферат', 'а
   'перечень сокращений и обозначений', 'список сокращений', 'введение', 'заключение', 'выводы', 'заключение/выводы',
   'список использованных источников', 'список использованной литературы', 'список литературы', 'список источников',
   'библиографический список', 'список использованных источников и литературы', 'литература', 'приложения',
+  'задание', 'задание на курсовую работу', 'задание на курсовой проект', 'задание на выпускную квалификационную работу',
   'информация об использовании технологий искусственного интеллекта',
   'информация об использовании технологий искусственного интеллекта (ии)'];
 
@@ -41,9 +42,9 @@ const PROFILES = {
     foot: { size: 10 },
     listing: { size: 10 },
     appendix: { line: 1, after: 12 },
-    hideNumbersOn: ['лист для замечаний', 'реферат', 'аннотация', 'abstract'],
+    hideNumbersOn: ['задание', 'задание на курсовую работу', 'задание на курсовой проект', 'задание на выпускную квалификационную работу', 'лист для замечаний', 'реферат', 'аннотация', 'abstract'],
     bibTitle: 'Список использованных источников', tocTitle: 'Оглавление', listsDash: true,
-    source: 'СТО САФУ 2026 «Методические указания по оформлению и изложению документов образовательной и научной деятельности обучающихся»'
+    source: 'СТО САФУ 2026 «Общие требования к оформлению и изложению документов учебной деятельности обучающихся»'
   },
   gost: {
     id: 'gost', name: 'ГОСТ 7.32-2017 (любой вуз)', short: 'ГОСТ 7.32',
@@ -979,7 +980,7 @@ async function formatOnce(buf, opts) {
         let num = m[2].replace(/\s/g, '').replace(/-/g, '.'), title = (m[3] || '').replace(/\.\s*$/, '').trim();
         if (title) title = title[0].toUpperCase() + title.slice(1);
         setParaText(p, prof.tab.word + ' ' + num + (title ? prof.tab.sep + title : ''));
-        setSpacing(pPr, x.afterTable ? prof.tab.afterTable : prof.tab.before, prof.tab.after, 1); setIndent(pPr, 0, 0); setJc(pPr, 'left');
+        setSpacing(pPr, x.afterTable && prof.id !== 'safu' ? prof.tab.afterTable : prof.tab.before, prof.tab.after, 1); setIndent(pPr, 0, 0); setJc(pPr, 'left');
         ensure(pPr, 'keepNext'); ensure(pPr, 'keepLines');
         runsOf(p, r => setRun(r, prof, size, { bold: false, italic: false, underline: false }));
         return;
@@ -1197,7 +1198,7 @@ async function formatOnce(buf, opts) {
     setAttrs(sz, land ? { w: 16838, h: 11906, orient: 'landscape' } : { w: 11906, h: 16838, orient: null, code: null });
     const m = ensure(s, 'pgMar');
     const T = Math.round(margins.top * TW_MM), Bm = Math.round(margins.bottom * TW_MM), L = Math.round(margins.left * TW_MM), Rr = Math.round(margins.right * TW_MM);
-    setAttrs(m, land ? { top: Rr, right: Bm, bottom: L, left: T } : { top: T, right: Rr, bottom: Bm, left: L });
+    setAttrs(m, land && prof.id !== 'safu' ? { top: Rr, right: Bm, bottom: L, left: T } : { top: T, right: Rr, bottom: Bm, left: L });
     setAttrs(m, { header: 709, footer: 567, gutter: 0 });
   };
   for (const s of allSects()) setPage(s);
@@ -1222,9 +1223,21 @@ async function formatOnce(buf, opts) {
 
     // где начинается нумерация: с содержания (СТО САФУ) или сразу после титула (ГОСТ)
     B = blocks(body);
-    let numStart = B.findIndex((b, i) => { const x = info.get(b); return x && x.kind === 'struct' && !prof.hideNumbersOn.includes(x.name); });
-    if (numStart < 0) numStart = B.findIndex(b => { const x = info.get(b); return x && x.zone !== 'title'; });
-    const hasTitle = B.slice(0, Math.max(0, numStart)).some(b => { const x = info.get(b); return x && x.zone === 'title' && x.kind !== 'empty'; }) || numStart > 0;
+    const structAt = (predicate) => B.findIndex(b => {
+      const x = info.get(b);
+      return x && x.kind === 'struct' && predicate(x.name);
+    });
+    let numStart = prof.id === 'safu' ? structAt(isTocName) : -1;
+    if (numStart < 0) numStart = structAt(name => !prof.hideNumbersOn.includes(name));
+    if (numStart < 0 && structAt(name => prof.hideNumbersOn.includes(name)) < 0) {
+      numStart = B.findIndex(b => {
+        const x = info.get(b);
+        return x && x.zone === 'main' && (x.kind === 'head' || x.kind === 'body');
+      });
+    }
+    const firstNumbered = B[numStart] || null;
+    const hasTitle = numStart > 0;
+    let beforeNumbersEnd = null;
     if (numStart > 0 && hasTitle) {
       const prev = B[numStart - 1];
       const prevSect = prev.localName === 'p' && kid(kid(prev, 'pPr'), 'sectPr');
@@ -1237,36 +1250,37 @@ async function formatOnce(buf, opts) {
         let holder = prev;
         if (prev.localName !== 'p') { holder = mk(doc, 'p'); prev.parentNode.insertBefore(holder, prev.nextSibling); }
         const hp = pPrOf(holder); drop(hp, 'sectPr'); hp.appendChild(s);
+        beforeNumbersEnd = holder;
         drop(pPrOf(B[numStart]), 'pageBreakBefore');
         removePageBreaks(holder);
         if (!paraText(holder).trim() && !hasDrawing(holder)) setSpacing(hp, 0, 0, 1);
       } else {
         drop(pPrOf(B[numStart]), 'pageBreakBefore');
         // разрыв после титула должен начинать новую страницу, даже если в исходнике он был «на текущей странице»
-        const ps = kid(kid(prev, 'pPr'), 'sectPr'), ty = kid(ps, 'type');
-        if (ty && attr(ty, 'val') === 'continuous') ty.parentNode.removeChild(ty);
+        ensure(prevSect, 'type', { val: 'nextPage' });
+        beforeNumbersEnd = prev;
         if (!paraText(prev).trim() && !hasDrawing(prev)) { drop(pPrOf(prev), 'pageBreakBefore'); removePageBreaks(prev); }
       }
     }
     B = blocks(body);
-    const startBlock = numStart >= 0 ? B.findIndex(b => b === (numStart >= 0 ? blocks(body)[numStart] : null)) : 0;
-    // разделы, которые заканчиваются до начала нумерации, — без колонтитула; остальные — с номером
-    const order = B.map(b => b);
-    const sectEnds = allSects().map(s => ({ s, at: s === lastSect ? order.length : order.indexOf(s.parentNode.parentNode) }));
-    const startAt = hasTitle && numStart > 0 ? order.findIndex(b => b.localName === 'p' && kid(kid(b, 'pPr'), 'sectPr')) : -1;
-    sectEnds.forEach(({ s, at }, k) => {
-      drop(s, 'footerReference', 'titlePg');
-      if (k > 0) drop(s, 'pgNumType');
-      const before = startAt >= 0 && at <= startAt && hasTitle;
-      if (!before) { const fr = mk(doc, 'footerReference', { type: 'default' }); fr.setAttributeNS(R_NS, 'r:id', rid); s.insertBefore(fr, s.firstChild); }
-      else {
-        // пустой колонтитул, чтобы раздел не унаследовал чужой
+    const startAt = firstNumbered ? B.indexOf(firstNumbered) : B.length + 1;
+    const endOfFrontMatter = beforeNumbersEnd ? B.indexOf(beforeNumbersEnd) : startAt - 1;
+    // The section ending immediately before the numbering boundary is still front matter.
+    const evenPages = kid(parse('word/settings.xml')?.documentElement, 'evenAndOddHeaders');
+    for (const s of allSects()) {
+      const at = s === lastSect ? B.length : B.indexOf(s.parentNode.parentNode);
+      drop(s, 'footerReference', 'titlePg', 'pgNumType');
+      if (at <= endOfFrontMatter) continue;
+      const fr = mk(doc, 'footerReference', { type: 'default' });
+      fr.setAttributeNS(R_NS, 'r:id', rid);
+      s.insertBefore(fr, s.firstChild);
+      // Existing Word files can enable separate even-page footers.
+      if (evenPages && !['0', 'false', 'off'].includes(attr(evenPages, 'val'))) {
+        const even = fr.cloneNode(true);
+        setAttrs(even, { type: 'even' });
+        s.insertBefore(even, fr.nextSibling);
       }
-    });
-    if (startAt < 0) { // титульника нет или он не отделён: номер на всех страницах, кроме первой (если она титульная)
-      if (hasTitle) ensure(lastSect, 'titlePg');
     }
-    void startBlock;
   }
 
   /* ---------- 7. стили документа ---------- */
@@ -1321,10 +1335,10 @@ async function formatOnce(buf, opts) {
       if (attr(fnEl, 'type') && attr(fnEl, 'type') !== 'normal') continue;
       for (const p of fnEl.getElementsByTagNameNS(W, 'p')) {
         const pPr = pPrOf(p);
-        setSpacing(pPr, 0, 0, 1); setIndent(pPr, 0, 0); setJc(pPr, 'both');
+        setSpacing(pPr, 0, 0, 1); setIndent(pPr, prof.id === 'safu' ? prof.indent : 0, 0); setJc(pPr, 'both');
         runsOf(p, r => setRun(r, prof, prof.foot.size, {}));
         // убираем точку в конце сноски (п. 4.10.11)
-        if (opts.profile === 'safu') replaceLastTrailing(p, /([^.])\.\s*$/, '$1');
+        if (prof.id === 'safu') replaceLastTrailing(p, /([^.])\.\s*$/, '$1');
       }
       stats.foot++;
     }
@@ -1448,7 +1462,7 @@ async function formatOnce(buf, opts) {
   if (stats.bib) list.push(`Список источников: ${stats.bib} ${pl(stats.bib, 'запись', 'записи', 'записей')} пронумерованы «1 …» с абзацного отступа${prof.bib.plain ? ', без полужирного и курсива' : ''}`);
   if (stats.title) list.push(stats.title === 'replaced' ? 'Титульный лист заменён на сгенерированный по форме СТО САФУ (приложение Б)' : 'Добавлен титульный лист по форме СТО САФУ (приложение Б)');
   if (stats.bibFixed) list.push(`Описания источников приведены к образцам приложения М СТО: ${stats.bibFixed} ${pl(stats.bibFixed, 'запись', 'записи', 'записей')} (заголовок «Фамилия, И. О.», «/ И. О. Фамилия», « – », город полностью, «С. 12–25», дата обращения)`);
-  if (stats.tocRenamed) list.push(`Заголовок «Содержание» заменён на «${prof.tocTitle}» (п. 3.3.1)`);
+  if (stats.tocRenamed) list.push(`Заголовок «Содержание» заменён на «${prof.tocTitle}» (п. 4.2.1)`);
   if (stats.renamed) list.push(`Заголовок списка литературы приведён к названию «${prof.bibTitle}» (п. 4.2.1)`);
   if (stats.lists) list.push('Перечисления: маркеры заменены на дефис «-», нумерация «1.» на «1)» (п. 4.4.3–4.4.4)');
   if (stats.appx) list.push(`Приложения (${stats.appx}): с новой страницы, по центру`);

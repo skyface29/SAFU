@@ -32,8 +32,8 @@ function docx(ins, file) {
   body.push(P('по СТО САФУ 2026', { size: 12, jc: 'center', after: 120 }));
   body.push(P('Файл: ' + ((file && file.name) || 'работа.docx'), { size: 12, after: 40 }));
   body.push(P('Дата проверки: ' + fmtDate(), { size: 12, after: 40 }));
-  const grade = ins.grade || (ins.ok ? 'Готово к сдаче' : 'Есть замечания');
-  body.push(P('Готовность: ' + grade + ' — ' + (ins.score != null ? ins.score : 100) + '%', { size: 12, bold: true, after: 40 }));
+  const grade = ins.grade || (ins.ok ? 'Проверенные правила соблюдены' : 'Есть замечания');
+  body.push(P('Готовность по проверенным правилам: ' + grade + ' — ' + (ins.score != null ? ins.score : 100) + '%', { size: 12, bold: true, after: 40 }));
   const errs = (ins.issues || []).length, warns = (ins.warnings || []).length;
   body.push(P('Ошибок: ' + errs + ' · рекомендаций: ' + warns + ' · проверено абзацев: ' + (ins.checked || 0), { size: 12, after: 160 }));
 
@@ -46,7 +46,7 @@ function docx(ins, file) {
   };
   if (errs) { sec('Ошибки оформления'); (ins.issues || []).forEach(line); }
   if (warns) { sec('Рекомендации'); (ins.warnings || []).forEach(line); }
-  if (!errs && !warns) body.push(P('Замечаний нет: оформление соответствует СТО САФУ.', { size: 12, after: 60 }));
+  if (!errs && !warns) body.push(P('По проверенным правилам замечаний нет. Просмотрите страницы в Word перед сдачей.', { size: 12, after: 60 }));
   body.push(P('Сформировано автоматически. Источник норм: СТО САФУ 2026.', { size: 10, italic: true, before: 160 }));
 
   return global.StoTools.docxFromBody(body.join(''));
