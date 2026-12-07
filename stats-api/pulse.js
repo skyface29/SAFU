@@ -26,6 +26,52 @@ const DAILY_CAP = +process.env.DAILY_CAP || 6000;
 let capDay = '', capCount = 0;
 let stoDay = '', stoPer = new Map();
 const BIBOT = ua => BOT.test(ua);
+// Optional short-lived keys live in the existing admin_kv table; the public total never expires.
+const CHECK_TOTAL = 'check.count.v1', CHECK_TEMP = 'check.tmp.';
+const CHECK_MAX_AGE_MS = 864e5, CHECK_SKEW_MS = 60000;
+const CHECK_BROWSER_DAY = 30, CHECK_GLOBAL_DAY = 1500;
+const checkLocalSecret = crypto.randomBytes(32);
+const checkDay = t => new Date(t).toISOString().slice(0, 10);
+const checkCount = v => /^\d+$/.test(String(v ?? '')) && Number.isSafeInteger(Number(v)) ? Number(v) : 0;
+const isCheck = body => body?.ev === 'check' || body?.ev === 'check-count';
+
+function checkKeys(body, now, secret) {
+  const match = typeof body.id === 'string' && /^(\d{13})-([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/i.exec(body.id);
+  if (!match || typeof body.s !== 'string' || !/^[\w-]{8,40}$/.test(body.s)) return null;
+  const at = Number(match[1]);
+  if (at < now - CHECK_MAX_AGE_MS || at > now + CHECK_SKEW_MS) return null;
+  const day = checkDay(now);
+  // No raw browser ID or event ID in storage. Receipt digests are independent of browser and not linkable to quotas.
+  const hash = value => crypto.createHash('sha256').update(value).digest('hex');
+  const rate = crypto.createHmac('sha256', secret).update('check-quota|' + day + '|' + body.s).digest('hex');
+  return {
+    receipt: CHECK_TEMP + checkDay(at) + '.r.' + hash(body.id.toLowerCase()),
+    quota: CHECK_TEMP + day + '.b.' + rate,
+    day: CHECK_TEMP + day + '.global',
+    cutoff: CHECK_TEMP + checkDay(now - CHECK_MAX_AGE_MS - CHECK_SKEW_MS) + '.',
+  };
+}
+
+async function plagiarismCounter(body, headers, db, now) {
+  if (body.ev === 'check-count') return [200, { n: await db.checkTotal() }];
+  const secret = process.env.CHECK_RATE_KEY || process.env.ADMIN_TOKEN || (!process.env.YDB_DATABASE && checkLocalSecret);
+  if (!secret) return [503, { error: 'Счётчик пока не подключён.' }];
+  const keys = checkKeys(body, now, secret);
+  if (!keys) return [400, { error: 'Не удалось принять событие проверки.' }];
+  const ua = headers['User-Agent'] || headers['user-agent'] || '';
+  if (!ua || BIBOT(ua)) return [200, { n: await db.checkTotal(), recorded: false }];
+  return [200, await db.checkRecord(keys)];
+}
+
+// Bound storage traffic per warm process, in addition to the persistent daily limits.
+let checkIngressAt = 0, checkIngressTokens = 40;
+function takeCheckIngress(now) {
+  checkIngressTokens = Math.max(0, Math.min(40, checkIngressTokens + Math.max(0, now - checkIngressAt) * 0.015));
+  checkIngressAt = now;
+  if (checkIngressTokens < 1) return false;
+  checkIngressTokens--;
+  return true;
+}
 /** Сутки статистики СТО из хранилища: { n — работ, f — исправлено нарушений, k — по видам работ }. */
 const parseDay = v => { try { const o = JSON.parse(v || '{}'); return { n: +o.n || 0, f: +o.f || 0, k: o.k && typeof o.k === 'object' ? o.k : {} }; } catch (e) { return { n: 0, f: 0, k: {} }; } };
 /** Статистика СТО для админки: всего, сегодня и по дням за две недели. */
@@ -62,7 +108,7 @@ const FREE = [   // бесплатный объём в месяц (yandex.cloud/
   { key: 'ydbru', label: 'Запросы к базе YDB', service: /ydb|database/i, sku: /request|запрос/i, limit: 1e6, unit: 'RU' },
   { key: 'ydbgb', label: 'Данные в YDB', service: /ydb|database/i, sku: /хранен|storage|данн/i, limit: 1, unit: 'ГБ' },
 ];
-function parseCsv(text) {
+function parseCsv(text, billing = false) {
   const rows = []; let row = [], cell = '', q = false;
   for (let i = 0; i < text.length; i++) {
     const c = text[i];
@@ -73,49 +119,157 @@ function parseCsv(text) {
   }
   if (cell || row.length) { row.push(cell); rows.push(row); }
   const head = (rows.shift() || []).map(h => h.trim());
-  return rows.filter(r => r.length === head.length).map(r => Object.fromEntries(head.map((h, i) => [h, r[i]])));
+  if (billing && (q || !['date', 'currency', 'cost'].every(k => head.includes(k)) || new Set(head).size !== head.length ||
+       rows.some(r => r.some(Boolean) && r.length !== head.length))) {
+    throw billingError('unavailable', 'Формат CSV детализации не распознан.');
+  }
+  return rows.filter(r => r.some(Boolean) && r.length === head.length).map(r => Object.fromEntries(head.map((h, i) => [h, r[i]])));
 }
+const billingError = (code, message) => Object.assign(new Error(message), { code });
+function billingReadError(status) {
+  if (status === 401 || status === 403) return billingError('unavailable', 'Сервисный аккаунт функции не может читать бакет. Проверьте право storage.viewer.');
+  if (status === 404) return billingError('unavailable', 'Бакет или файл выгрузки не найден. Проверьте настройки экспорта.');
+  return billingError('unavailable', 'Object Storage временно не отдал отчёт.');
+}
+const unescapeXml = s => s.replace(/&(amp|quot|apos|lt|gt);/g, (all, key) =>
+  ({ amp: '&', quot: '"', apos: "'", lt: '<', gt: '>' })[key]);
+async function billingText(url, headers, signal, maxBytes) {
+  const r = await fetch(url, { headers, signal, redirect: 'error' });
+  if (!r.ok) {
+    void r.body?.cancel().catch(() => {});
+    throw billingReadError(r.status);
+  }
+  if (!r.body || Number(r.headers.get('content-length')) > maxBytes) {
+    void r.body?.cancel().catch(() => {});
+    throw billingError('unavailable', 'Отчёт не получен или слишком большой.');
+  }
+  const reader = r.body.getReader(), decoder = new TextDecoder('utf-8', { fatal: true });
+  let n = 0, text = '';
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) return text + decoder.decode();
+      n += value.byteLength;
+      if (n > maxBytes) throw billingError('unavailable', 'Отчёт слишком большой.');
+      text += decoder.decode(value, { stream: true });
+    }
+  } finally { void reader.cancel().catch(() => {}); }
+}
+
 let usageCache = null;
 async function billingUsage(context, now) {
-  const bucket = process.env.BILLING_BUCKET, prefix = (process.env.BILLING_PREFIX || '').replace(/^\//, '');
-  const tok = context && context.token && context.token.access_token;
-  if (!bucket || !tok) return null;
-  if (usageCache && now - usageCache.at < 15 * 60e3) return usageCache.data;
-  const H = { 'X-YaCloud-SubjectToken': tok }, base = 'https://storage.yandexcloud.net/' + bucket;
-  const month = new Date(now + MSK).toISOString().slice(0, 7);          // «2026-11» по Москве
-  const keys = []; let token = '';
-  for (let page = 0; page < 10; page++) {
-    const r = await fetch(base + '?list-type=2&prefix=' + encodeURIComponent(prefix) + (token ? '&continuation-token=' + encodeURIComponent(token) : ''), { headers: H, signal: AbortSignal.timeout(8000) });
-    if (!r.ok) throw new Error('бакет выгрузки ответил ' + r.status);
-    const xml = await r.text();
-    for (const m of xml.matchAll(/<Key>([^<]+)<\/Key>/g)) if (/\.csv$/i.test(m[1])) keys.push(m[1]);
-    token = (/<NextContinuationToken>([^<]+)</.exec(xml) || [])[1];
-    if (!token) break;
+  const bucket = (process.env.BILLING_BUCKET || '').trim();
+  const prefix = (process.env.BILLING_PREFIX || '').trim().replace(/^[/]+/, '');
+  const folder = (process.env.BILLING_FOLDER_ID || '').trim();
+  if (!bucket) return null;
+  if(folder && !/^[a-z0-9]{10,40}$/.test(folder)) throw billingError('unavailable','Проверьте каталог отчёта.');
+  if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket) || bucket.includes('..')) {
+    throw billingError('unavailable', 'Проверьте имя бакета выгрузки.');
   }
-  const mm = month.replace('-', '');
-  const files = keys.filter(k => k.includes(month) || k.includes(mm)).slice(-40);
-  const skus = new Map(); let cost = 0, last = '';
-  for (const k of files) {
-    const r = await fetch(base + '/' + k.split('/').map(encodeURIComponent).join('/'), { headers: H, signal: AbortSignal.timeout(10000) });
-    if (!r.ok) continue;
-    for (const row of parseCsv(await r.text())) {
-      const date = row.date || row.Date || '';
-      if (date && !date.startsWith(month)) continue;
+  const tok = context?.token?.access_token;
+  if (typeof tok !== 'string' || !tok || /[\r\n]/.test(tok)) {
+    throw billingError('unavailable', 'У функции не подключён сервисный аккаунт для чтения выгрузки.');
+  }
+  const month = new Date(now + MSK).toISOString().slice(0, 7);
+  const scope = bucket + '\0' + prefix + '\0' + month + '\0' + folder;
+  if (usageCache?.scope === scope && now >= usageCache.at && now - usageCache.at < 15 * 60e3) return usageCache.data;
+  const left = context?.getRemainingTimeInMillis?.();
+  const timeout = Number.isFinite(left) ? Math.min(6500, Math.floor(left - 1000)) : 6500;
+  if (timeout <= 0) throw billingError('unavailable', 'Не хватило времени прочитать выгрузку.');
+  const signal = AbortSignal.timeout(timeout);
+  const headers = { Authorization: 'Bearer ' + tok };
+  const base = 'https://storage.yandexcloud.net/' + bucket;
+  const keys = new Set(), seen = new Set();
+  let token = '';
+  for (let page = 0; page < 10; page++) {
+    const params = new URLSearchParams({ 'list-type': '2', 'encoding-type': 'url', prefix });
+    if (token) params.set('continuation-token', token);
+    const xml = await billingText(base + '?' + params, headers, signal, 3 * 1024 * 1024);
+    if (!/<ListBucketResult\b/.test(xml)) throw billingError('unavailable', 'Object Storage вернул список неизвестного формата.');
+    const encoded = /<EncodingType>url<\/EncodingType>/.test(xml);
+    for (const m of xml.matchAll(/<Key>([^<]+)<\/Key>/g)) {
+      const raw = unescapeXml(m[1]);
+      const k = encoded ? decodeURIComponent(raw) : raw;
+      if (!k.startsWith(prefix) || !/\.csv$/i.test(k)) continue;
+      const name = k.slice(prefix.length);
+      if (name.includes(month) || name.includes(month.replace('-', ''))) keys.add(k);
+    }
+    const next = /<NextContinuationToken>([^<]+)<\/NextContinuationToken>/.exec(xml);
+    if (!next && !/<IsTruncated>true<\/IsTruncated>/.test(xml)) break;
+    token = next ? unescapeXml(next[1]) : '';
+    if (!token || seen.has(token) || page === 9) throw billingError('unavailable', 'Список выгрузок неполный. Проверьте префикс экспорта.');
+    seen.add(token);
+  }
+  const files = [...keys];
+  const finish = data => { usageCache = { scope, at: now, data }; return data; };
+  if (!files.length) return finish(null);
+  if (files.length > 40) throw billingError('unavailable', 'Слишком много файлов текущего месяца. Укажите префикс одной регулярной выгрузки.');
+
+  const groups = new Map(), currencies = new Set(), dateFiles = new Map();
+  let cost = 0, last = '', matched = 0;
+  async function readOne(k) {
+    const parts = k.split('/');
+    if (parts.some(p => p === '.' || p === '..')) throw billingError('unavailable', 'Не удалось прочитать имя объекта выгрузки.');
+    const csv = await billingText(base + '/' + parts.map(encodeURIComponent).join('/'), headers, signal, 4 * 1024 * 1024);
+    const rows = parseCsv(csv, true);
+    for (const row of rows) {
+      if(folder && !Object.hasOwn(row,'folder_id')) throw billingError('unavailable','В CSV нет идентификатора каталога.');
+      if(folder && row.folder_id.trim() !== folder) continue;
+      const date = row.date;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw billingError('unavailable', 'В выгрузке указана неверная дата строки.');
+      if (!date.startsWith(month + '-')) continue;
+      const previous = dateFiles.get(date);
+      if (previous && previous !== k) throw billingError('unavailable', 'За один день найдено несколько файлов. Укажите префикс одной регулярной выгрузки.');
+      dateFiles.set(date, k);
+      const amount = row.cost.trim() ? Number(row.cost) : NaN;
+      const quantity = row.pricing_quantity?.trim() ? Number(row.pricing_quantity) : NaN;
+      if (!Number.isFinite(amount) || !['RUB', 'USD', 'KZT'].includes(row.currency)) {
+        throw billingError('unavailable', 'В выгрузке не удалось проверить сумму или валюту.');
+      }
+      currencies.add(row.currency);
+      matched++;
       if (date > last) last = date;
-      const name = (row.service_name || '') + ' · ' + (row.sku_name || row.sku_id || '');
-      const e = skus.get(name) || { service: row.service_name || '', sku: row.sku_name || row.sku_id || '', unit: row.pricing_unit || '', quantity: 0, cost: 0 };
-      e.quantity += parseFloat(row.pricing_quantity) || 0; e.cost += parseFloat(row.cost) || 0;
-      skus.set(name, e); cost += parseFloat(row.cost) || 0;
+      const service = row.service_name || '', sku = row.sku_name || row.sku_id || '', unit = row.pricing_unit || '';
+      const key = JSON.stringify([service, sku, unit]);
+      const e = groups.get(key) || { service, sku, unit, quantity: 0, cost: 0 };
+      if (!Number.isFinite(quantity)) e.quantity = null;
+      else if (e.quantity !== null) e.quantity += quantity;
+      e.cost += amount;
+      groups.set(key, e);
+      cost += amount;
     }
   }
-  const list = [...skus.values()].sort((a, b) => b.cost - a.cost || b.quantity - a.quantity);
+  // Download with bounded parallelism and one deadline; any failed report makes the total unknowable.
+  let cursor = 0;
+  const reads = await Promise.allSettled(Array.from({ length: Math.min(4, files.length) }, async () => {
+    while (cursor < files.length && !signal.aborted) await readOne(files[cursor++]);
+  }));
+  const failed = reads.find(r => r.status === 'rejected');
+  if (failed) throw failed.reason;
+  if (signal.aborted) throw billingError('unavailable', 'Не хватило времени прочитать выгрузку.');
+  if (!matched) return finish(null);
+  if (currencies.size !== 1) throw billingError('unavailable', 'Выгрузка содержит разные валюты; общий итог не рассчитан.');
+  const list = [...groups.values()].sort((a, b) => b.cost - a.cost || (b.quantity ?? 0) - (a.quantity ?? 0));
   const free = FREE.map(f => {
-    const used = list.filter(e => f.service.test(e.service) && f.sku.test(e.sku)).reduce((s, e) => s + e.quantity, 0);
+    const rows = list.filter(e => f.service.test(e.service) && f.sku.test(e.sku));
+    const normalize = e => {
+      if(!Number.isFinite(e.quantity))return null;
+      const unit=String(e.unit).toLowerCase().replace(/\s+/g,'');
+      const m=unit.match(/^(1[km]\*)?(.+)$/);
+      if(!m)return null;
+      const u=m[2], scaled=m[1]==='1m*'?1e6:m[1]==='1k*'?1e3:1;
+      if(f.key==='calls' && /^(invocation|calls?|requests?)$/.test(u)) return e.quantity*scaled;
+      if(f.key==='ydbru' && /^(ru|request_units?)$/.test(u)) return e.quantity*scaled;
+      if(f.key==='compute' && /^(gb|gbyte|gib)[*·](hour|h)$/.test(u)) return e.quantity*scaled;
+      // The export uses GB-hours for YDB storage; it is not directly a GB meter.
+      if(f.key==='ydbgb' && /^(gb|gbyte|gib)$/.test(u)) return e.quantity*scaled;
+      return null;
+    };
+    const values=rows.map(normalize);
+    const used=values.length && values.every(Number.isFinite) ? values.reduce((a,b)=>a+b,0) : null;
     return { key: f.key, label: f.label, unit: f.unit, limit: f.limit, used };
   });
-  const data = { month, cost: Math.round(cost * 100) / 100, updated: last, files: files.length, free, skus: list.slice(0, 20) };
-  usageCache = { at: now, data };
-  return data;
+  return finish({ month, currency: [...currencies][0], cost: Math.round(cost * 100) / 100, updated: last, files: files.length, free, skus: list.slice(0, 20) });
 }
 
 /** Логика поверх хранилища db: beat(row), stats(clock) → ответ, purge(hour). */
@@ -164,6 +318,7 @@ function netPrint(ip, now) {
 }
 
 async function handle(method, body, headers, db, now = Date.now(), context = null, ip = '') {
+  if (method === 'POST' && isCheck(body)) return plagiarismCounter(body, headers, db, now);
   if (method === 'POST' && body && body.action) {                    // команды админки
     if (!isAdmin(headers)) return [403, { error: 'Нужен пароль администратора.' }];
     if (body.action === 'banner') {
@@ -225,20 +380,28 @@ async function handle(method, body, headers, db, now = Date.now(), context = nul
     const c = clock(now);
     const res = await db.stats(c);
     if (Math.random() < 0.05) db.purge(c.h - KEEP_HOURS).catch(() => {});   // изредка чистим старое
-    let usage = null, usageError = null;
-    try { usage = await billingUsage(context, now); } catch (e) { usageError = e.message; }
+    let usage = null, usageError = null, usageStatus = 'not_configured';
+    if ((process.env.BILLING_BUCKET || '').trim()) {
+      try {
+        usage = await billingUsage(context, now);
+        usageStatus = usage ? 'ready' : 'not_ready';
+      } catch (e) {
+        usageStatus = 'unavailable';
+        usageError = e?.code === 'unavailable' ? e.message : 'Не удалось прочитать выгрузку из Object Storage.';
+      }
+    }
     const cfg = await getConfig(db, now);
     // статистику СТО пересчитываем не чаще раза в 2 минуты: это 16 чтений из базы
     if (!stoCache || now - stoCache.at > 120e3) { try { stoCache = { at: now, v: await stoStats(db, now) }; } catch (e) { stoCache = { at: now, v: null }; } }
-    return [200, { now, ...res, usage, usageError, banner: liveBanner(cfg, now), sto: stoCache.v,
-      can: { dispatch: !!process.env.GH_TOKEN, billing: !!process.env.BILLING_BUCKET } }];
+    return [200, { now, ...res, usage, usageError, usageStatus, banner: liveBanner(cfg, now), sto: stoCache.v,
+      can: { dispatch: !!process.env.GH_TOKEN, billing: !!(process.env.BILLING_BUCKET || '').trim() } }];
   }
   return [405, { error: 'Метод не поддерживается.' }];
 }
 
 /* ---------- в памяти (только для проверки у себя) ---------- */
 function memoryDb() {
-  const rows = new Map(), kv = new Map();   // "h|p|s" → {h,p,s,t}
+  const rows = new Map(), kv = new Map(); let checkCleanupAt = '';   // "h|p|s" → {h,p,s,t}
   const distinct = (filter, key) => { const m = new Map(); for (const r of rows.values()) if (filter(r)) { const k = key(r); if (!m.has(k.g)) m.set(k.g, new Set()); m.get(k.g).add(k.v); } return m; };
   return {
     async beat(r) { rows.set(r.h + '|' + r.p + '|' + r.s, r); },
@@ -255,6 +418,22 @@ function memoryDb() {
         devices, onlineNets: nets(on), todayNets: nets(day) };
     },
     async purge(h) { for (const [k, r] of rows) if (r.h < h) rows.delete(k); },
+    async checkTotal() { return checkCount(kv.get(CHECK_TOTAL)); },
+    async checkRecord(keys) {
+      let n = checkCount(kv.get(CHECK_TOTAL));
+      const b = checkCount(kv.get(keys.quota)), day = checkCount(kv.get(keys.day));
+      if (kv.has(keys.receipt) || b >= CHECK_BROWSER_DAY || day >= CHECK_GLOBAL_DAY) return { n, recorded: false };
+      if (n >= Number.MAX_SAFE_INTEGER) throw new Error('check total is out of range');
+      kv.set(CHECK_TOTAL, String(++n));
+      kv.set(keys.receipt, '1');
+      kv.set(keys.quota, String(b + 1));
+      kv.set(keys.day, String(day + 1));
+      if (checkCleanupAt !== keys.cutoff) {
+        checkCleanupAt = keys.cutoff;
+        for (const k of kv.keys()) if (k.startsWith(CHECK_TEMP) && k < keys.cutoff) kv.delete(k);
+      }
+      return { n, recorded: true };
+    },
     async getKv(k) { return kv.get(k) || null; },
     async setKv(k, v) { kv.set(k, v); },
   };
@@ -263,6 +442,29 @@ function memoryDb() {
 /* ---------- YDB ---------- */
 let ydb = null, slow = null;
 const SLOW_MS = 10 * 60e3;
+// The SDK executes a table query as one serializable read/write transaction (AUTO_TX).
+// Parallel invocations therefore cannot both admit a duplicate or overwrite an increment.
+const CHECK_WRITE_YQL = `
+DECLARE $total AS Utf8; DECLARE $day AS Utf8;
+DECLARE $quota AS Utf8; DECLARE $receipt AS Utf8;
+DECLARE $browserLimit AS Uint64; DECLARE $dayLimit AS Uint64;
+$t = (SELECT COALESCE(MAX(CAST(v AS Uint64)), 0ul) AS n FROM admin_kv WHERE k = $total);
+$d = (SELECT COALESCE(MAX(CAST(v AS Uint64)), 0ul) AS n FROM admin_kv WHERE k = $day);
+$b = (SELECT COALESCE(MAX(CAST(v AS Uint64)), 0ul) AS n FROM admin_kv WHERE k = $quota);
+$r = (SELECT COUNT(*) AS n FROM admin_kv WHERE k = $receipt);
+$before = (SELECT t.n AS n, d.n AS dn, b.n AS bn,
+  (b.n < $browserLimit AND d.n < $dayLimit AND r.n = 0ul AND t.n < 9007199254740991ul) AS recorded
+FROM $t AS t CROSS JOIN $d AS d CROSS JOIN $b AS b CROSS JOIN $r AS r);
+$next = (SELECT n + IF(recorded, 1ul, 0ul) AS n, dn + 1ul AS dn, bn + 1ul AS bn, recorded FROM $before);
+$changes = (
+    SELECT $total AS k, CAST(n AS Utf8) AS v FROM $next WHERE recorded
+    UNION ALL SELECT $day AS k, CAST(dn AS Utf8) AS v FROM $next WHERE recorded
+    UNION ALL SELECT $quota AS k, CAST(bn AS Utf8) AS v FROM $next WHERE recorded
+    UNION ALL SELECT $receipt AS k, "1"u AS v FROM $next WHERE recorded);
+SELECT n, recorded FROM $next;
+UPSERT INTO admin_kv (k, v) SELECT k, v FROM $changes;
+`;
+let lastCheckCutoff = '';
 function ydbDb(context) {
   const { Driver, TokenAuthService, getCredentialsFromEnv, TypedValues, TypedData, Types, TableDescription, AlterTableDescription, Column } = require('ydb-sdk');
   const tok = context && context.token && context.token.access_token;
@@ -349,6 +551,24 @@ function ydbDb(context) {
         slowAt: slow.at };
     },
     async purge(h) { await q('DECLARE $h AS Uint32; DELETE FROM pulse WHERE h < $h;', { $h: H(h) }); },
+    async checkTotal() {
+      const [rows] = await q('DECLARE $k AS Utf8; SELECT v FROM admin_kv WHERE k = $k;', { $k: U(CHECK_TOTAL) });
+      return checkCount(rows?.[0]?.v);
+    },
+    async checkRecord(keys) {
+      const [rows] = await q(CHECK_WRITE_YQL, { $total: U(CHECK_TOTAL), $day: U(keys.day), $quota: U(keys.quota), $receipt: U(keys.receipt),
+        $browserLimit: T(CHECK_BROWSER_DAY), $dayLimit: T(CHECK_GLOBAL_DAY) });
+      const value = Number(rows?.[0]?.n);
+      if (!Number.isSafeInteger(value) || value < 0 || typeof rows?.[0]?.recorded !== 'boolean') throw new Error('check counter query response is invalid');
+      if (rows[0].recorded && lastCheckCutoff !== keys.cutoff) {
+        lastCheckCutoff = keys.cutoff;
+        try {
+          await q('DECLARE $lo AS Utf8; DECLARE $hi AS Utf8; DELETE FROM admin_kv WHERE k >= $lo AND k < $hi;',
+            { $lo: U(CHECK_TEMP), $hi: U(keys.cutoff) });
+        } catch { if (lastCheckCutoff === keys.cutoff) lastCheckCutoff = ''; }
+      }
+      return { n: value, recorded: rows[0].recorded };
+    },
     async getKv(k) { const [rows] = await q('DECLARE $k AS Utf8; SELECT v FROM admin_kv WHERE k = $k;', { $k: U(k) }); return rows && rows[0] ? rows[0].v : null; },
     async setKv(k, v) { await q('DECLARE $k AS Utf8; DECLARE $v AS Utf8; UPSERT INTO admin_kv (k, v) VALUES ($k, $v);', { $k: U(k), $v: U(v) }); },
   };
@@ -366,14 +586,21 @@ module.exports.handler = async (event, context) => {
   if (body.length > 2000) return reply(413, { error: 'big' }, head);
   try { body = body ? JSON.parse(body) : {}; } catch (e) { return reply(400, { error: 'bad' }, head); }
   try {
+    const now = Date.now();
+    const browserOrigin = h.Origin || h.origin || '';
+    if (method === 'POST' && isCheck(body)) {
+      if (!process.env.YDB_DATABASE && context?.functionName) return reply(503, { error: 'Счётчик пока не подключён.' }, head);
+      if (browserOrigin && !ORIGINS.includes(browserOrigin)) return reply(403, { error: 'Недопустимый источник.' }, head);
+      if (!takeCheckIngress(now)) return reply(429, { error: 'Слишком много запросов.' }, head);
+    }
     const db = process.env.YDB_DATABASE ? ydbDb(context) : (mem = mem || memoryDb());
     const ip = (event.requestContext && event.requestContext.identity && event.requestContext.identity.sourceIp)
       || String(h['X-Forwarded-For'] || h['x-forwarded-for'] || '').split(',')[0].trim();
-    const [status, obj] = await handle(method, body, h, db, Date.now(), context, ip);
+    const [status, obj] = await handle(method, body, h, db, now, context, ip);
     return reply(status, obj || {}, head);
   } catch (e) {
     console.error('pulse', e && e.message);
     return reply(500, { error: 'Статистика сейчас недоступна.' }, head);
   }
 };
-module.exports._test = { handle, memoryDb, clock, parseCsv, billingUsage, device, netPrint, resetSto: () => { stoCache = null; stoDay = ''; stoPer.clear(); } };
+module.exports._test = { CHECK_TOTAL, CHECK_GLOBAL_DAY, CHECK_BROWSER_DAY, checkKeys, handle, memoryDb, clock, parseCsv, billingUsage, device, netPrint, resetSto: () => { stoCache = null; stoDay = ''; stoPer.clear(); } };
