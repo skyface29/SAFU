@@ -7,10 +7,15 @@ module.exports = function d1Local(file) {
     bind: (...a) => stmt(sql, a),
     async first() { return db.prepare(sql).get(...args) || null; },
     async all() { return { results: db.prepare(sql).all(...args) }; },
-    async run() { db.prepare(sql).run(...args); return { success: true }; },
+    runSync() {
+      const prepared = db.prepare(sql);
+      if (prepared.columns().length) return { success: true, results: prepared.all(...args) };
+      prepared.run(...args); return { success: true, results: [] };
+    },
+    async run() { return this.runSync(); },
   });
   return {
     prepare: sql => stmt(sql),
-    async batch(list) { db.exec('BEGIN'); try { for (const s of list) await s.run(); db.exec('COMMIT'); } catch (e) { db.exec('ROLLBACK'); throw e; } },
+    async batch(list) { db.exec('BEGIN'); try { const results = list.map(s => s.runSync()); db.exec('COMMIT'); return results; } catch (e) { db.exec('ROLLBACK'); throw e; } },
   };
 };

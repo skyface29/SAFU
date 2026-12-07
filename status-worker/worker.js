@@ -11,6 +11,7 @@ const SERVICES = [
   // сайт narfu.ru на запросы проверки отвечает 404, поэтому пока не проверяется
   { id: 'mail', name: 'Почта', about: 'edu.narfu.ru', url: 'https://edu.narfu.ru/', mark: /edu\.narfu\.ru|Pronto/i },
 ];
+const PROBE_BYTES = 65536;
 const TIMEOUT = 20000, SLOW = 8000;          // дольше 8 с — «медленно», 20 с без ответа — «не работает»
 const KEEP_INCIDENTS = 60 * 864e5, KEEP_DAYS = 30;
 const TZ = 3 * 3600e3;                        // дни считаем по Москве
@@ -24,12 +25,16 @@ async function probe(s) {
     let text = '', got = 0;
     if (r.body) {
       const reader = r.body.getReader(), dec = new TextDecoder();
-      while (got < 65536) {
-        const { done, value } = await reader.read(); if (done) break;
-        got += value.length; text += dec.decode(value, { stream: true });
-        if (s.mark.test(text)) break;
-      }
-      reader.cancel().catch(() => {});
+      try {
+        while (got < PROBE_BYTES) {
+          const { done, value } = await reader.read(); if (done) break;
+          const part = value.subarray(0, PROBE_BYTES - got);
+          got += part.byteLength;
+          text += dec.decode(part, { stream: true });
+          if (s.mark.test(text)) break;
+        }
+        text += dec.decode();
+      } finally { void reader.cancel().catch(() => {}); }
     }
     const ms = Date.now() - t0, ok = r.ok && s.mark.test(text);
     return { ok, ms, code: r.status, why: ok ? '' : (r.ok ? 'страница без нужного содержимого' : 'ошибка ' + r.status) };
@@ -69,7 +74,7 @@ async function check(env) {
   return state;
 }
 
-const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, OPTIONS' };
+const CORS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS' };
 function out(state) {
   return {
     checked: state.checked,
@@ -86,9 +91,14 @@ export default {
     const u = new URL(req.url);
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
     if (u.pathname === '/status.json') {
-      let state = await env.STATUS.get('state', 'json');
-      if (!state) state = await check(env);   // самый первый запрос до первой проверки по расписанию
-      return new Response(JSON.stringify(out(state)), {
+      if (req.method !== 'GET' && req.method !== 'HEAD') return new Response(null, { status: 405, headers: { ...CORS, Allow: 'GET, HEAD, OPTIONS' } });
+      // Only the scheduled handler probes upstreams or writes to KV.
+      const state = await env.STATUS.get('state', 'json');
+      if (!state) return new Response(req.method === 'HEAD' ? null : '{"error":"not yet checked"}', {
+        status: 503,
+        headers: { ...CORS, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store', 'Retry-After': '60' },
+      });
+      return new Response(req.method === 'HEAD' ? null : JSON.stringify(out(state)), {
         headers: { ...CORS, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=60' },
       });
     }

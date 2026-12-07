@@ -24,7 +24,8 @@ const ONLINE_MS = 390e3;                       // «сейчас» — был н
 // базы YDB в месяц на всё облако; одна запись — около 2 RU, 6000 записей в сутки — около 360 тысяч RU в месяц).
 const DAILY_CAP = +process.env.DAILY_CAP || 6000;
 let capDay = '', capCount = 0;
-let stoDay = '', stoPer = new Map();
+const STO_DAILY_WRITES = 3000; // per warm instance; edge/global quotas are still needed
+let stoDay = '', stoWrites = 0, stoPer = new Map();
 const BIBOT = ua => BOT.test(ua);
 /** Сутки статистики СТО из хранилища: { n — работ, f — исправлено нарушений, k — по видам работ }. */
 const parseDay = v => { try { const o = JSON.parse(v || '{}'); return { n: +o.n || 0, f: +o.f || 0, k: o.k && typeof o.k === 'object' ? o.k : {} }; } catch (e) { return { n: 0, f: 0, k: {} }; } };
@@ -159,7 +160,9 @@ function device(ua, touch) {
 function netPrint(ip, now) {
   if (!ip) return '';
   const day = new Date(now + MSK).toISOString().slice(0, 10);   // соль меняется в полночь по Москве
-  const salt = crypto.createHmac('sha256', process.env.ADMIN_TOKEN || 'arktika-pulse').update('net|' + day).digest();
+  const secret = process.env.PULSE_NETWORK_KEY || process.env.ADMIN_TOKEN;
+  if (!secret) return '';   // No fixed fallback: skip network counts until a secret is configured.
+  const salt = crypto.createHmac('sha256', secret).update('net|' + day).digest();
   return crypto.createHmac('sha256', salt).update(String(ip)).digest('hex').slice(0, 16);
 }
 
@@ -179,7 +182,7 @@ async function handle(method, body, headers, db, now = Date.now(), context = nul
     }
     if (body.action === 'dispatch') {
       const wf = String(body.workflow || '');
-      if (!WORKFLOWS[wf]) return [400, { error: 'Неизвестное действие.' }];
+      if (!Object.hasOwn(WORKFLOWS, wf)) return [400, { error: 'Неизвестное действие.' }];
       if (!process.env.GH_TOKEN) return [400, { error: 'Кнопки управления не подключены: задайте GH_TOKEN у функции.' }];
       const r = await fetch('https://api.github.com/repos/' + REPO + '/actions/workflows/' + wf + '/dispatches', { method: 'POST', signal: AbortSignal.timeout(8000),
         headers: { Authorization: 'Bearer ' + process.env.GH_TOKEN, Accept: 'application/vnd.github+json', 'User-Agent': 'arktika-pulse', 'Content-Type': 'application/json' },
@@ -190,15 +193,16 @@ async function handle(method, body, headers, db, now = Date.now(), context = nul
     return [400, { error: 'Неизвестная команда.' }];
   }
   if (method === 'POST' && body && (body.ev === 'sto' || body.ev === 'sto-count')) {   // статистика оформления по СТО
-    const s = String(body.s || ''), ua = headers['User-Agent'] || headers['user-agent'] || '';
+    const s = typeof body.s === 'string' ? body.s : '', ua = headers['User-Agent'] || headers['user-agent'] || '';
     const mday = new Date(now + MSK).toISOString().slice(0, 10);   // сутки по Москве
     let n = +(await db.getKv('sto.count')) || 0, fixed = +(await db.getKv('sto.fixed')) || 0;
     let today = parseDay(await db.getKv('sto.d.' + mday));
     if (body.ev === 'sto' && /^[\w-]{8,40}$/.test(s) && !BIBOT(ua)) {
-      const day = new Date(now).toISOString().slice(0, 10), k = day + s;
-      if (stoDay !== day) { stoDay = day; stoPer.clear(); }
-      const c = (stoPer.get(k) || 0) + 1; stoPer.set(k, c);
-      if (c <= 30) {   // с одного браузера — не больше 30 работ в сутки
+      if (stoDay !== mday) { stoDay = mday; stoWrites = 0; stoPer.clear(); }
+      const c = stoPer.get(s) || 0;
+      if (c < 30 && stoWrites < STO_DAILY_WRITES) {
+        stoWrites++;
+        stoPer.set(s, c + 1);   // с одного браузера — не больше 30 работ в сутки
         const f = Math.max(0, Math.min(2000, Math.round(+body.fixed || 0)));   // исправленных нарушений в одной работе
         n++; fixed += f; today.n++; today.f += f;
         const kind = /^[a-z]{2,12}$/.test(String(body.kind || '')) ? String(body.kind) : '';
@@ -362,13 +366,19 @@ module.exports.handler = async (event, context) => {
   const method = event.httpMethod || 'GET';
   if (method === 'OPTIONS') return { statusCode: 204, headers: head, body: '' };
   let body = event.body || '';
-  if (event.isBase64Encoded) body = Buffer.from(body, 'base64').toString('utf8');
-  if (body.length > 2000) return reply(413, { error: 'big' }, head);
-  try { body = body ? JSON.parse(body) : {}; } catch (e) { return reply(400, { error: 'bad' }, head); }
+  if (typeof body !== 'string') return reply(400, { error: 'bad' }, head);
+  if (body.length > (event.isBase64Encoded ? 2668 : 2000)) return reply(413, { error: 'big' }, head);
+  try {
+    const bytes = Buffer.from(body, event.isBase64Encoded ? 'base64' : 'utf8');
+    if (bytes.length > 2000) return reply(413, { error: 'big' }, head);
+    const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    body = raw ? JSON.parse(raw) : {};
+  } catch { return reply(400, { error: 'bad' }, head); }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) return reply(400, { error: 'bad' }, head);
   try {
     const db = process.env.YDB_DATABASE ? ydbDb(context) : (mem = mem || memoryDb());
     const ip = (event.requestContext && event.requestContext.identity && event.requestContext.identity.sourceIp)
-      || String(h['X-Forwarded-For'] || h['x-forwarded-for'] || '').split(',')[0].trim();
+      || ''; // Ignore caller-controlled forwarding headers.
     const [status, obj] = await handle(method, body, h, db, Date.now(), context, ip);
     return reply(status, obj || {}, head);
   } catch (e) {
@@ -376,4 +386,4 @@ module.exports.handler = async (event, context) => {
     return reply(500, { error: 'Статистика сейчас недоступна.' }, head);
   }
 };
-module.exports._test = { handle, memoryDb, clock, parseCsv, billingUsage, device, netPrint, resetSto: () => { stoCache = null; stoDay = ''; stoPer.clear(); } };
+module.exports._test = { handle, memoryDb, clock, parseCsv, billingUsage, device, netPrint, resetSto: () => { stoCache = null; stoDay = ''; stoWrites = 0; stoPer.clear(); } };
