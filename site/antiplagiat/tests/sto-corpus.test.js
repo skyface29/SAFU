@@ -115,6 +115,21 @@ const layouts=['no-styles','wrong-font','table-caption','math','split-runs','man
       const cover=Array.from(new Uint8Array(await build(para('Министерство науки и высшего образования Российской Федерации')+
         para('Северный (Арктический) федеральный университет')+para('КУРСОВАЯ РАБОТА')+para('На тему: Свойства арктических данных')+
         para('Выполнил: Иванов Иван Иванович')+para('Архангельск 2026')+para('Введение')+content)));
+      const coverType={type:'referat',topic:'Сверка границ страниц',student:'Иванов Иван Иванович',year:'2026'};
+      const unknownToc=para('Оглавление с пометками проверяющего')+para('Введение.......... 3 (сверить)')+
+        para('Введение')+para('Авторское введение должно сохраниться отдельно от титула.')+para('Заключение')+para('Данные проверены.');
+      const splitCover=await Formatter.formatDocx(await build(unknownToc),{profile:'safu',toc:false,titleXml:StoTools.titleXml(coverType)});
+      const parts2=await Formatter.unzip(await splitCover.blob.arrayBuffer());
+      const doc2=parser.parseFromString(dec.decode(parts2.find(e=>e.name==='word/document.xml').data),'application/xml');
+      const paras=[...doc2.getElementsByTagNameNS(W,'p')];
+      const normalized=x=>x.replace(/\s+/gu,' ').toLowerCase();
+      const first=paras.find(x=>normalized(x.textContent).includes('оглавление с пометками'));
+      const prev=first?.previousElementSibling;
+      const separated=first?.getElementsByTagNameNS(W,'pageBreakBefore').length ||
+        prev?.getElementsByTagNameNS(W,'sectPr').length ||
+        [...(prev?.getElementsByTagNameNS(W,'br')||[])].some(e=>e.getAttributeNS(W,'type')==='page');
+      if(!separated || !normalized(doc2.documentElement.textContent).includes('авторское введение должно сохраниться'))
+        bad.push(['Отдельный титул с нестандартным оглавлением','потерян разрыв или исходный текст']);
       return {report,bad,ambiguous,file,cover};
     },{named,layouts});
     console.log(JSON.stringify({report:result.report,bad:result.bad,ambiguity:result.ambiguous},null,2));

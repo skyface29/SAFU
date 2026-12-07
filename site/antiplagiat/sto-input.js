@@ -210,15 +210,21 @@ async function readUserPdf(file, { onProgress, signal, layout = false } = {}) {
   }
 }
 
+function checkDocxSize(file) {
+  if(file.size > global.Formatter.zipInputBytes) throw new Error('DOCX больше 48 МБ. Уменьшите изображения или разделите документ.');
+}
+
 async function checkDocx(file) {
   const hint = 'Не удалось прочитать DOCX. Откройте файл в Word и сохраните его заново как .docx.';
   const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+  checkDocxSize(file);
   let doc;
   try {
     const [main] = await global.Formatter.unzip(await file.arrayBuffer(), 'word/document.xml');
     if (!main) throw new Error(hint);
     doc = new DOMParser().parseFromString(new TextDecoder().decode(main.data), 'application/xml');
-  } catch {
+  } catch (error) {
+    if(error.code === 'STO_ZIP_LIMIT') throw error;
     throw new Error(hint);
   }
   const main = doc.documentElement;
@@ -269,5 +275,5 @@ async function toDocx(file, options) {
   return output;
 }
 const note = file => [info.get(file), pdfNote].filter(Boolean).join(' ');
-global.StoInput = { accepts, isPdf, stem, pdfNote, toDocx, checkDocx, openPdf, readUserPdf, label, note, summary };
+global.StoInput = { accepts, isPdf, stem, pdfNote, toDocx, checkDocx, checkDocxSize, openPdf, readUserPdf, label, note, summary };
 })(window);

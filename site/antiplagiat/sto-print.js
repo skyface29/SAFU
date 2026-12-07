@@ -3,7 +3,58 @@
 
 const $ = id => document.getElementById(id);
 const print = $('print');
-print.onclick = () => window.print();
+const inline = new URLSearchParams(location.search).get('inline') === '1';
+print.hidden = inline;
+if (inline) document.body.classList.add('inline');
+if (!inline) print.onclick = () => window.print();
+
+function enablePager(dest, status) {
+  const sheets = [...dest.querySelectorAll('.pagedjs_page')];
+  let page = 0, actual = false;
+  const pager = $('pager'), prev = $('prev'), next = $('next'), zoom = $('zoom');
+  sheets.forEach(sheet => sheet.hidden = true);
+  let current;
+  const fit = () => {
+    if (!current) return;
+    current.style.zoom = '';
+    if (!actual && current.offsetWidth) {
+      current.style.zoom = Math.min(1, Math.max(100, document.documentElement.clientWidth - 16) / current.offsetWidth);
+    }
+  };
+  const show = i => {
+    const target = Math.max(0, Math.min(i, sheets.length - 1));
+    if (current) current.hidden = true;
+    page = target; current = sheets[page]; current.hidden = false; fit();
+    $('current').textContent = (page + 1) + ' / ' + sheets.length;
+    $('current').setAttribute('aria-label', 'Страница ' + (page + 1) + ' из ' + sheets.length);
+    prev.disabled = page === 0;
+    next.disabled = page === sheets.length - 1;
+    window.scrollTo(0, 0);
+  };
+  prev.onclick = () => show(page - 1);
+  next.onclick = () => show(page + 1);
+  zoom.onclick = () => {
+    actual = !actual;
+    dest.toggleAttribute('data-actual', actual);
+    zoom.setAttribute('aria-pressed', String(actual));
+    zoom.textContent = actual ? 'По ширине' : 'Увеличить';
+    fit(); window.scrollTo(0, 0);
+  };
+  dest.addEventListener('click', event => {
+    const link = event.target.closest('a[href^="#"]');
+    if (!link) return;
+    const id = link.getAttribute('href').slice(1);
+    const target = document.getElementById(id);
+    const i = sheets.indexOf(target?.closest('.pagedjs_page'));
+    if (i < 0) return;
+    event.preventDefault();
+    show(i); target.scrollIntoView({block:'nearest'});
+  });
+  window.addEventListener('resize', fit);
+  status.hidden = true;
+  pager.hidden = false;
+  show(0);
+}
 
 function prepareToc(flow) {
   // Word keeps cached TOC numbers. Paged.js resolves their links against the PDF layout.
@@ -71,8 +122,10 @@ async function render(blob, name) {
     }
     if (!flow.children.length) throw new Error('В документе нет страниц для экспорта.');
     prepareToc(flow);
-    for (const link of flow.querySelectorAll('a[href]')) {
-      if (!link.getAttribute('href').startsWith('#')) link.removeAttribute('href');
+    for (const link of flow.querySelectorAll('a,area')) {
+      for (const attr of ['target','ping','download','xlink:href']) link.removeAttribute(attr);
+      link.removeAttributeNS('http://www.w3.org/1999/xlink', 'href');
+      if (!(link.getAttribute('href') || '').startsWith('#')) link.removeAttribute('href');
     }
     await Promise.all([...flow.querySelectorAll('img')].map(img => img.decode().catch(() => {})));
     await document.fonts.ready;
@@ -116,12 +169,29 @@ async function render(blob, name) {
       if (firstSection?.dataset.paper === 'landscape') sheet.dataset.paper = 'landscape';
       if (firstSection?.dataset.numbered === '0') sheet.querySelector('.pagedjs_margin-bottom-center').style.visibility = 'hidden';
     }
-    print.disabled = false;
-    status.textContent = 'Страниц: ' + result.total + '. В окне печати выберите «Сохранить как PDF».';
+    if (inline) {
+      // The laid-out sheets are fixed. Hide/zoom must not trigger Paged.js to paginate them again.
+      for (const page of preview.chunker?.pages || []) page.removeListeners?.();
+      enablePager(dest, status);
+    }
+    else {
+      print.disabled = false;
+      status.textContent = 'Страниц: ' + result.total + '. В окне печати выберите «Сохранить как PDF».';
+    }
   } catch (e) {
     status.textContent = (e.message || 'Не удалось подготовить PDF.') + ' Сохраните DOCX и экспортируйте его из Word.';
     throw e;
   }
 }
 window.StoPrint = { render };
+const embedded = window.parent !== window;
+if (embedded) {
+  const receive = event => {
+    if(event.source !== window.parent || event.origin !== new URL(location.href).origin ||
+      event.data?.type !== 'sto-render' || !(event.data.blob instanceof Blob) || typeof event.data.name !== 'string') return;
+    window.removeEventListener('message', receive);
+    render(event.data.blob, event.data.name).catch(() => {});
+  };
+  window.addEventListener('message', receive);
+}
 })();

@@ -2,13 +2,23 @@
 <html lang="ru">
 <head>
 <meta charset="utf-8">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; base-uri 'none'; form-action 'none'">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Работа по СТО</title>
 <style>
   body{margin:0;background:#e7edf5;color:#162338;font:15px/1.45 system-ui,sans-serif}
   #tools{position:sticky;top:0;z-index:2;background:#fff;padding:12px 16px;border-bottom:1px solid #c9d4e4}
   #print{margin-right:12px;border:0;border-radius:8px;padding:8px 14px;background:#1a5dbb;color:#fff;font:inherit;cursor:pointer}
+  [hidden]{display:none!important}
+  #pager{align-items:center;gap:6px;flex-wrap:wrap}
+  #pager:not([hidden]){display:flex}
+  #pager button{min-width:42px;min-height:44px;background:white;color:#162338;border:1px solid #c0cddd;border-radius:8px;font:inherit;padding:5px 9px;cursor:pointer}
+  #pager button:disabled{opacity:.42;cursor:default}
+  #pager output{font-variant-numeric:tabular-nums;margin:0 6px}
+  .inline #tools{padding:7px 8px}
+  .inline{overflow:auto}
+  .inline #pages .pagedjs_page{margin:8px auto}
+  .inline #pages[data-actual] .pagedjs_page{margin-left:8px;margin-right:8px}
   #print:disabled{opacity:.5;cursor:default}
   #pages{overflow:auto}
   #pages .pagedjs_page{margin:16px auto;background:#fff;box-shadow:0 2px 8px #0002}
@@ -27,6 +37,12 @@
 <div id="tools">
   <button type="button" id="print" disabled>Сохранить / печать</button>
   <span id="status" role="status">Готовлю страницы…</span>
+  <div id="pager" role="group" aria-label="Страницы документа" hidden>
+    <button id="prev" type="button" aria-label="Предыдущая страница">←</button>
+    <output id="current" aria-live="polite"></output>
+    <button id="next" type="button" aria-label="Следующая страница">→</button>
+    <button id="zoom" type="button" aria-pressed="false">Увеличить</button>
+  </div>
 </div>
 <main id="pages"></main>
 </body>
