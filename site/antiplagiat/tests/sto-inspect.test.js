@@ -280,6 +280,72 @@ const eq = (got, want, msg) => { if (JSON.stringify(got) !== JSON.stringify(want
     });
     assert(r, 'абзац после оглавления пропущен');
   });
+  await T('СТО исправляет порядок однозначных подписей и не меняет номера ссылок', async () => {
+    const r=await page.evaluate(async ()=>{
+      const P=t=>'<w:p><w:r><w:t>'+t+'</w:t></w:r></w:p>';
+      const draw='<w:p><w:r><w:drawing/></w:r></w:p>';
+      const table='<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>'+P('Образцы')+'</w:tc></w:tr></w:tbl>';
+      const text='Согласно рисунку 7 и таблице 4 измерения повторяются.';
+      const doc=await StoTools.docxFromBody(P('Введение')+P(text)+P('Рис. № 7: данные опыта.')+'<w:p/>'+draw+
+        P('Текст между объектами.')+table+P('Табл. №4 — контрольная серия.')+P('Заключение')+P('Сравнены исходные измерения.'));
+      const opts={profile:'safu',size:14,toc:false};
+      const first=await Formatter.formatDocx(await doc.arrayBuffer(),opts);
+      const next=await Formatter.formatDocx(await first.blob.arrayBuffer(),opts);
+      const xml=new TextDecoder().decode((await Formatter.unzip(await next.blob.arrayBuffer())).find(x=>x.name==='word/document.xml').data);
+      const inspect=await StoInspect.inspect(await first.blob.arrayBuffer());
+      return {first:first.stats,next:next.stats,xml,text,issues:inspect.issues.map(x=>x.rule)};
+    });
+    assert(r.first.figMoved===1&&r.first.tabMoved===1,JSON.stringify(r.first));
+    assert(!r.next.figMoved&&!r.next.tabMoved,JSON.stringify(r.next));
+    assert(r.xml.indexOf('<w:drawing')<r.xml.indexOf('Рисунок 7. Данные опыта'),r.xml);
+    assert(r.xml.includes('Таблица 4. Контрольная серия')&&r.xml.indexOf('Таблица 4. Контрольная серия')<r.xml.indexOf('<w:tbl>'),r.xml);
+    assert(r.xml.includes(r.text),'Ссылки на старые номера изменились');
+    assert(!r.issues.includes('Подпись рисунка: под рисунком')&&!r.issues.includes('Название таблицы: над таблицей'),r.issues.join('; '));
+  });
+  await T('СТО не перемещает подписи через границу страницы и указывает повтор номера', async () => {
+    const r=await page.evaluate(async()=>{
+      const P=t=>'<w:p><w:r><w:t>'+t+'</w:t></w:r></w:p>';
+      const draw='<w:p><w:r><w:drawing/></w:r></w:p>';
+      const doc=await StoTools.docxFromBody(P('Введение')+P('Рисунок 2. Схема')+'<w:p><w:r><w:br w:type="page"/></w:r></w:p>'+draw+
+        P('Сверка исходных данных выполнена.')+draw+P('Рисунок 2. Повторный запуск')+P('Заключение')+P('Данные записаны.'));
+      const out=await Formatter.formatDocx(await doc.arrayBuffer(),{toc:false,profile:'safu'});
+      const check=await StoInspect.inspect(await out.blob.arrayBuffer());
+      return {moves:out.stats.figMoved,warn:check.warnings.some(x=>x.rule==='Повтор номера рисунка или таблицы')};
+    });
+    assert(r.moves===0&&r.warn,JSON.stringify(r));
+  });
+  await T('новый титул не удаляет первые абзацы документа без исходного титула', async () => {
+    const r=await page.evaluate(async()=>{
+      const P=t=>'<w:p><w:r><w:t>'+t+'</w:t></w:r></w:p>';
+      const before='Исходные измерения получены на пяти образцах.';
+      const doc=await StoTools.docxFromBody(P(before)+P('Диапазон измерения 15–25 мм.')+P('Введение')+P('Ниже приведена процедура проверки.')+
+        P('Материалы и методы')+P('Датчик калибровали перед каждым измерением.')+P('Заключение')+P('Исходные значения сохранены.'));
+      const titleXml=StoTools.titleXml({type:'laba',student:'Иванов Иван Иванович',topic:'Контрольный образец'});
+      const out=await Formatter.formatDocx(await doc.arrayBuffer(),{titleXml,profile:'safu'});
+      const xml=new TextDecoder().decode((await Formatter.unzip(await out.blob.arrayBuffer())).find(x=>x.name==='word/document.xml').data);
+      return {stats:out.stats,before,xml,notes:out.notes};
+    });
+    assert(r.stats.title==='added',JSON.stringify(r.stats));
+    assert(r.xml.replace(/\s/g,' ').includes(r.before)&&r.xml.includes('Диапазон измерения'),'авторский текст не найден в выходном документе');
+    assert(r.stats.recoveredHeads===1,JSON.stringify(r.stats));
+    assert(r.notes.some(n=>n.includes('вводный текст сохранён')));
+  });
+  await T('СТО создаёт настоящие стили Word, если экспортёр их не сохранил', async () => {
+    const r=await page.evaluate(async()=>{
+      const doc=await StoTools.docxFromBody(['Введение','В этом разделе приведены контрольные измерения.','Материалы и методы',
+        'Сравнили три серии данных.','Заключение','Подтверждена повторяемость.'].map(t=>'<w:p><w:r><w:t>'+t+'</w:t></w:r></w:p>').join(''));
+      const original=(await Formatter.unzip(await doc.arrayBuffer())).filter(f=>f.name!=='word/styles.xml'&&f.name!=='word/settings.xml');
+      const buf=await (await Formatter.zipFiles(original)).arrayBuffer();
+      const out=await Formatter.formatDocx(buf,{profile:'safu'});
+      const files=await Formatter.unzip(await out.blob.arrayBuffer());
+      const text=name=>new TextDecoder().decode(files.find(x=>x.name===name).data);
+      return {style:text('word/styles.xml'),main:text('word/document.xml'),types:text('[Content_Types].xml'),
+        settings:text('word/settings.xml'),refs:text('word/_rels/document.xml.rels')};
+    });
+    assert(r.style.includes('w:styleId="Heading1"')&&r.main.includes('<w:pStyle w:val="Heading1"'),JSON.stringify(r));
+    assert(r.settings.includes('updateFields'),'Word должен обновить оглавление');
+    assert(r.types.split('PartName="/word/styles.xml"').length===2&&r.refs.split('Target="styles.xml"').length===2,'дублируется стиль');
+  });
   await T('типографика: ловится пробел после скобки', async () => {
     const r = await page.evaluate(async () => await __inspect(await __mutate(await __fmt('REFERAT'), 'typo')));
     assert(r.issues.includes('Типографика: без пробела после скобки'), r.issues.join('; '));
