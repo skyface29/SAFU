@@ -13,6 +13,8 @@
 у себя это: python3 antiplagiat/site_dev.py --fake-yandex (поиск Яндекса подменяется пустой выдачей).
 """
 import hashlib
+import hmac
+import threading
 import json
 import os
 import secrets
@@ -30,7 +32,7 @@ SITE = os.path.normpath(os.path.join(HERE, "..", "site"))
 sys.path.insert(0, HERE)
 from antiplag import sources  # noqa: E402
 
-sources.GUARD = True  # только открытый интернет, как у настоящего помощника
+from app import local_request_allowed  # noqa: E402
 FAKE_YANDEX = "--fake-yandex" in sys.argv
 PAY_PORT = 8791
 POST_OK = ("https://cyberleninka.ru/api/search",)
@@ -40,6 +42,8 @@ TYPES = {"html": "text/html; charset=utf-8", "js": "text/javascript; charset=utf
 
 
 RING_DOCS, RING_IDX = {}, {}
+RING_LOCK = threading.Lock()
+RING_MAX_DOCS = 100
 STO_STATS = {"n": 0, "fixed": 0, "days": {}}
 
 
@@ -77,10 +81,14 @@ def ring_excerpt(text, positions, win=350, limit=40000):
 
 def ring_handle(body):
     """Повторяет handle() из antiplagiat-api/ring.js."""
+    if not isinstance(body, dict):
+        return 400, {"error": "Запрос не разобран."}
     action = body.get("action")
     if action == "ping":
         return 200, {"ok": True}
     if action == "add":
+        if len(RING_DOCS) >= RING_MAX_DOCS:
+            return 429, {"error": "Локальная коллекция заполнена."}
         text, title = str(body.get("text") or ""), str(body.get("title") or "").strip()[:160]
         fps = body.get("fps")
         if not (1000 <= len(text) <= 600000):
@@ -123,10 +131,14 @@ def ring_handle(body):
         doc = RING_DOCS.get(str(body.get("id")))
         if not doc:
             return 404, {"error": "Работа не найдена — возможно, уже удалена."}
-        if hashlib.sha256(str(body.get("key") or "").encode()).hexdigest() != doc["owner"]:
+        if not hmac.compare_digest(hashlib.sha256(str(body.get("key") or "").encode()).hexdigest(), doc["owner"]):
             return 403, {"error": "Неверный ключ удаления."}
         for fp in doc["fps"]:
-            RING_IDX.get(fp, {}).pop(str(body.get("id")), None)
+            postings = RING_IDX.get(fp)
+            if postings is not None:
+                postings.pop(str(body.get("id")), None)
+                if not postings:
+                    RING_IDX.pop(fp, None)
         del RING_DOCS[str(body.get("id"))]
         return 200, {"ok": True}
     return 400, {"error": "Неизвестное действие."}
@@ -196,6 +208,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", ctype)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         for k, v in extra:
             self.send_header(k, v)
         self.end_headers()
@@ -210,8 +223,9 @@ class Handler(BaseHTTPRequestHandler):
         if method == "POST":
             if url not in POST_OK:
                 return self.reply(403, "application/json", '{"error":"сюда отправлять нельзя"}'.encode())
-            length = min(int(self.headers.get("Content-Length") or 0), 10000)
-            data = self.rfile.read(length)
+            data = self.read_body(10000)
+            if data is None:
+                return
         try:
             headers = {"Content-Type": "application/json"} if data else None
             final, ctype, charset, raw, status = sources.http_get(url, timeout=15, max_bytes=MAX, headers=headers,
@@ -224,7 +238,13 @@ class Handler(BaseHTTPRequestHandler):
         except Exception as e:
             return self.reply(502, "application/json", json.dumps({"error": str(e)[:200]}).encode())
         ctype = (ctype or "application/octet-stream") + (f"; charset={charset}" if charset else "")
-        self.reply(200, ctype, raw[:MAX], [("X-Status", str(status)), ("X-Final-Url", final)])
+        # Fetch still receives the upstream content type and bytes, but a direct
+        # navigation must not execute a remote page with the dev app's origin.
+        self.reply(200, ctype, raw[:MAX], [
+            ("X-Status", str(status)), ("X-Final-Url", final),
+            ("Content-Disposition", "attachment"),
+            ("Content-Security-Policy", "sandbox; default-src 'none'; frame-ancestors 'none'"),
+        ])
 
     def pay(self, body=None):
         req = urllib.request.Request(f"http://127.0.0.1:{PAY_PORT}{self.path}", data=body, method="POST" if body is not None else "GET",
@@ -240,7 +260,25 @@ class Handler(BaseHTTPRequestHandler):
         extra = [("Location", headers["Location"])] if headers.get("Location") else []
         self.reply(status, headers.get("Content-Type") or "application/json", data, extra)
 
+    def allowed(self):
+        return local_request_allowed(self.headers.get("Host"), self.headers.get("Origin"), self.headers.get("Sec-Fetch-Site"))
+
+    def read_body(self, limit):
+        try:
+            n = int(self.headers.get("Content-Length", "0"))
+        except ValueError:
+            n = -1
+        if n < 0:
+            self.reply(400, "text/plain", b"Invalid length")
+        elif n > limit:
+            self.reply(413, "text/plain", b"Request too large")
+        else:
+            return self.rfile.read(n)
+        return None
+
     def do_GET(self):
+        if not self.allowed():
+            return self.reply(403, "text/plain", b"Forbidden")
         path = urlsplit(self.path).path
         if path == "/proxy":
             q = parse_qs(urlsplit(self.path).query)
@@ -261,24 +299,38 @@ class Handler(BaseHTTPRequestHandler):
         name = path.lstrip("/")
         if not name or name.endswith("/"):
             name += "index.html"
-        full = os.path.normpath(os.path.join(SITE, name))
+        full = os.path.realpath(os.path.join(SITE, name))
+        if not full.startswith(os.path.realpath(SITE) + os.sep):
+            return self.reply(404, "text/plain; charset=utf-8", "Не найдено".encode())
         if os.path.isdir(full):
             return self.reply(301, "text/plain", b"", [("Location", path + "/")])
-        if not full.startswith(SITE + os.sep) or not os.path.isfile(full):
+        if not os.path.isfile(full):
             return self.reply(404, "text/plain; charset=utf-8", "Не найдено".encode())
         with open(full, "rb") as f:
             self.reply(200, TYPES.get(full.rsplit(".", 1)[-1], "application/octet-stream"), f.read())
 
     def do_POST(self):
-        if urlsplit(self.path).path == "/proxy":
+        if not self.allowed():
+            return self.reply(403, "text/plain", b"Forbidden")
+        path = urlsplit(self.path).path
+        content_type = self.headers.get_content_type()
+        if content_type != "application/json" and (path, content_type) != ("/pulse", "text/plain"):
+            return self.reply(400, "text/plain", b"Expected JSON")
+        if path == "/proxy":
             return self.proxy("POST")
-        if urlsplit(self.path).path == "/pay":
-            length = min(int(self.headers.get("Content-Length") or 0), 10000)
-            return self.pay(self.rfile.read(length))
-        if urlsplit(self.path).path == "/pulse":
-            length = min(int(self.headers.get("Content-Length") or 0), 2000)
+        if path == "/pay":
+            data = self.read_body(10000)
+            if data is not None:
+                return self.pay(data)
+            return
+        if path == "/pulse":
+            data = self.read_body(2000)
+            if data is None:
+                return
             try:
-                d = json.loads(self.rfile.read(length).decode("utf-8"))
+                d = json.loads(data.decode("utf-8"))
+                if not isinstance(d, dict):
+                    raise ValueError()
                 import re as _re
                 now = time.time() * 1000
                 js = lambda code, obj: self.reply(code, "application/json; charset=utf-8", json.dumps(obj, ensure_ascii=False).encode())
@@ -314,10 +366,14 @@ class Handler(BaseHTTPRequestHandler):
             except ValueError:
                 pass
             return self.reply(400, "text/plain", b"bad")
-        if urlsplit(self.path).path == "/ring":
-            length = min(int(self.headers.get("Content-Length") or 0), 3_000_000)
+        if path == "/ring":
+            data = self.read_body(3_000_000)
+            if data is None:
+                return
             try:
-                status, obj = ring_handle(json.loads(self.rfile.read(length).decode("utf-8")))
+                payload = json.loads(data.decode("utf-8"))
+                with RING_LOCK:
+                    status, obj = ring_handle(payload)
             except ValueError:
                 status, obj = 400, {"error": "Запрос не разобран."}
             return self.reply(status, "application/json; charset=utf-8", json.dumps(obj, ensure_ascii=False).encode())

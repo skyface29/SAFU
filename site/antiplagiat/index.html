@@ -961,7 +961,7 @@ body.dragging .flood{opacity:1}body.dragging .flood b{transform:none}
         <label class="sw"><span><b>Кегль 12</b><small>по умолчанию 14 — оба варианта допускает п. 4.1.5</small></span><input type="checkbox" id="stoSmall"><i></i></label>
         <label class="sw"><span><b>Содержание</b><small>добавить автоматическое, если его нет</small></span><input type="checkbox" id="stoToc" checked><i></i></label>
         <label class="sw"><span><b>Типографика</b><small>пробелы, тире «–», кавычки «ёлочки», неразрывные пробелы</small></span><input type="checkbox" id="stoTypo" checked><i></i></label>
-        <label class="sw sto-ringopt hide" id="stoRingOpt"><span><b>Добавить в базу работ САФУ</b><small>без титульника и ФИО — по ней ищется списывание в чужих работах. Удалить можно в любой момент</small></span><input type="checkbox" id="stoRing"><i></i></label>
+        <label class="sw sto-ringopt hide" id="stoRingOpt"><span><b>Добавить в базу работ САФУ</b><small>текст отправится на сервер, фрагменты будут видны в чужих отчётах. Не добавляй работы с личными данными</small></span><input type="checkbox" id="stoRing"><i></i></label>
       </div>
     </details>
   </div>
@@ -1528,7 +1528,7 @@ $('btnDownload').onclick = () => {
   const rows = R.sources.filter(s => S.enabled.has(s.id)).map(srcView).map(s => '<tr><td>' + (s.id + 1) + '</td><td>' + esc(s.title) + '<br>' +
     (s.url ? '<a href="' + esc(s.url) + '">' + esc(s.url) + '</a>' : noUrlText(s.kind)) + '</td><td>' + (KIND[s.kind] || 'интернет') + '</td><td style="text-align:right">' + fmt(s.percent) + '%</td></tr>').join('');
   const html = '<!doctype html><html lang="ru" data-theme="light"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Отчёт о проверке на заимствования</title>' +
-    '<link href="https://fonts.googleapis.com/css2?family=Onest:wght@400;500;600&family=Unbounded:wght@500&display=swap" rel="stylesheet"><style>' + css +
+    `<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'"><meta name="referrer" content="no-referrer"><style>` + css +
     'main{margin:0 auto;padding-top:40px}.grain{display:none}table{border-collapse:collapse;width:100%;font-size:14px}td,th{border-top:1px solid var(--line);padding:9px 8px;text-align:left;vertical-align:top;overflow-wrap:anywhere}th{border-top:0;color:var(--muted);font-weight:600}mark{cursor:default}</style></head><body><main>' +
     '<h1 style="font:500 30px/1.15 var(--display);letter-spacing:-.03em;margin:0 0 8px">Отчёт о проверке на заимствования</h1><div class="muted" style="margin-bottom:22px">' + (S.name ? esc(S.name) + ' · ' : '') + esc(metaText()) + '</div>' +
     '<div class="panel"><div class="r-head"><div class="gauge">' + ringHTML() + '<div class="num"><b>' + fmt(S.pct.orig) + '<small>%</small></b><span>оригинальность</span></div></div>' +
@@ -1614,8 +1614,8 @@ $('btnRing').onclick = async () => {
   if(!S.result) return;
   const ok = confirm('Добавить эту работу в базу работ САФУ?\n\n' +
     '• По базе ищется списывание в работах других студентов.\n' +
-    '• Другие увидят только совпавшие куски, а не работу целиком.\n' +
-    '• Титульный лист, ФИО и список литературы вырезаются автоматически.\n' +
+    '• Текст отправится на сервер, совпавшие фрагменты появятся в чужих отчётах.\n' +
+    '• Сайт пытается убрать титул и ФИО, но может пропустить их. Не отправляй личные или закрытые данные.\n' +
     '• Удалить работу можно в любой момент: «Коллекция» → «Мои работы в базе САФУ».');
   if(!ok) return;
   const card = ringCard();
@@ -1632,7 +1632,7 @@ async function ringFromSto(blob){
     const { text } = await Iceberg.docxToText(await blob.arrayBuffer());
     const card = ringCard();
     await ringSubmit(text, card.title, card);
-    return 'Работа добавлена в базу САФУ без титульника и ФИО. Удалить: «Коллекция» → «Мои работы в базе САФУ».';
+    return 'Работа добавлена в базу САФУ. Удалить: «Коллекция» → «Мои работы в базе САФУ».';
   }catch(e){ return 'В базу САФУ не добавлено: ' + (e.message || e); }
 }
 const openModalPlain = $('btnSettings').onclick;

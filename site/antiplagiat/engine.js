@@ -278,16 +278,20 @@ function decodeBytes(buf, ctype) {
   return new TextDecoder('utf-8').decode(bytes);
 }
 
-const SKIP_TAGS = 'script,style,noscript,svg,nav,footer,aside,form,template,iframe,select,button,canvas,figure';
+const SKIP_TAGS = 'title,base,link,meta,script,style,noscript,svg,nav,footer,aside,form,template,iframe,select,button,canvas,figure';
 const BLOCK_TAGS = new Set(['p', 'div', 'li', 'ul', 'ol', 'tr', 'td', 'th', 'table', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
   'section', 'article', 'blockquote', 'pre', 'dd', 'dt', 'header', 'main']);
 /** [заголовок, текст] страницы без меню, скриптов и разметки. */
 function htmlToText(html) {
-  const doc = new DOMParser().parseFromString(html, 'text/html');
+  // Template contents live in an inert document. Never attach upstream markup
+  // to the page, including during extraction.
+  const template = document.createElement('template');
+  template.innerHTML = html;
+  const doc = template.content;
   const title = ((doc.querySelector('title') || {}).textContent || '').replace(/\s+/g, ' ').trim();
   doc.querySelectorAll(SKIP_TAGS).forEach(el => el.remove());
   const parts = [];
-  const stack = [doc.body || doc.documentElement];
+  const stack = [...doc.childNodes].reverse();
   // обход без рекурсии: у некоторых страниц разметка вложена очень глубоко
   while (stack.length) {
     const node = stack.pop();
@@ -533,9 +537,10 @@ async function readFile(file, options) {
     const result = await input.readUserPdf(file, options);
     return { text: result.pages.map(page => page.join('\n')).join('\n\n'), flags: {}, pdfNote: input.summary(result) };
   }
-  if (name.endsWith('.docx')) global.StoInput.checkDocxSize(file);
-  const buf = await file.arrayBuffer();
   if (/\.(doc|rtf|odt|pages)$/.test(name)) throw new Error('Этот формат не поддерживается. Сохраните документ как .docx или .pdf.');
+  if (name.endsWith('.docx')) global.StoInput.checkDocxSize(file);
+  else if (file.size > 4 * 1024 * 1024) throw new Error('Текстовый файл больше 4 МБ. Разделите его или сохраните как DOCX.');
+  const buf = await file.arrayBuffer();
   if (name.endsWith('.docx')) { const r = await docxToText(buf); try { r.gost = await gostCheck(buf); } catch (e) { r.gost = null; } return r; }
   return { text: decodeBytes(buf, ''), flags: {} };
 }
@@ -626,8 +631,11 @@ async function searchYandex(query, cancel) {
 }
 
 // разбор в отдельном «немом» документе: скрипты и картинки из чужой разметки там не запускаются и не грузятся
-const stripTags = s => (new DOMParser().parseFromString((s || '').replace(/<[^>]+>/g, ' '), 'text/html').body.textContent || '')
-  .replace(/\s+/g, ' ').trim();
+const stripTags = s => {
+  const template = document.createElement('template');
+  template.innerHTML = (s || '').replace(/<[^>]+>/g, ' ');
+  return (template.content.textContent || '').replace(/\s+/g, ' ').trim();
+};
 
 const DDG_HTML = /class="result__a"[^>]*href="([^"]+)"[^>]*>([\s\S]*?)<\/a>(?:[\s\S]*?class="result__snippet"[^>]*>([\s\S]*?)<\/a>)?/g;
 const DDG_HTML2 = /href="([^"]+)"[^>]*class="result__a"[^>]*>([\s\S]*?)<\/a>(?:[\s\S]*?class="result__snippet"[^>]*>([\s\S]*?)<\/a>)?/g;
@@ -754,6 +762,7 @@ function usableUrl(url) {
   if (!/^https?:\/\//i.test(url)) return false;
   let u;
   try { u = new URL(url); } catch (e) { return false; }
+  if (!/^https?:$/.test(u.protocol) || u.username || u.password) return false;
   const low = url.toLowerCase(), host = u.hostname.toLowerCase();
   if (SKIP_HOSTS.some(s => host.includes(s) || low.slice(0, 60).includes(s))) return false;
   return !SKIP_EXT.test(u.pathname.toLowerCase());

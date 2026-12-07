@@ -7,7 +7,7 @@
   • КиберЛенинка — открытая научная библиотека, полные тексты статей.
 По желанию можно подключить свои ключи Brave Search и Google Programmable Search.
 """
-import gzip
+import http.client
 import html as htmllib
 import ipaddress
 import json
@@ -46,40 +46,90 @@ class Forbidden(Exception):
 # На общем сервере адреса страниц приходят от посторонних людей и из поисковой выдачи.
 # Чтобы через сервис нельзя было дотянуться до внутренней сети сервера, в этом режиме
 # разрешены только обычные веб-адреса, ведущие в открытый интернет (в т. ч. при переадресации).
-GUARD = False
-
-
 def _guard(url):
-    parts = urllib.parse.urlsplit(url)
     try:
+        parts = urllib.parse.urlsplit(url)
         port = parts.port
-    except ValueError:
-        raise Forbidden(url)
-    if parts.scheme not in ("http", "https") or not parts.hostname or port not in (None, 80, 443):
-        raise Forbidden(url)
+    except ValueError as exc:
+        raise Forbidden("Некорректный адрес") from exc
+    if (parts.scheme not in ("http", "https") or not parts.hostname
+            or parts.username is not None or parts.password is not None
+            or port not in (None, 80, 443) or "%" in parts.hostname):
+        raise Forbidden("Адрес не разрешён")
+
+
+def _connect_public(endpoint, timeout, source_address):
+    host, port = endpoint
     try:
-        infos = socket.getaddrinfo(parts.hostname, None)
-    except OSError:
-        raise Forbidden(url)
-    if not infos:
-        raise Forbidden(url)
-    for info in infos:
+        infos = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+        addresses = [ipaddress.ip_address(info[4][0].split("%")[0]) for info in infos]
+    except (OSError, ValueError) as exc:
+        raise Forbidden("Адрес не разрешён") from exc
+    if not addresses or any(
+        not addr.is_global or addr.is_multicast or addr.is_reserved
+        or (isinstance(addr, ipaddress.IPv6Address) and
+            (addr.ipv4_mapped is not None or addr.sixtofour is not None or addr.teredo is not None))
+        for addr in addresses
+    ):
+        raise Forbidden("Адрес не разрешён")
+    deadline = time.monotonic() + timeout
+    for family, kind, proto, _, sockaddr in infos:
+        sock = socket.socket(family, kind, proto)
         try:
-            address = ipaddress.ip_address(info[4][0].split("%")[0])
-        except ValueError:
-            raise Forbidden(url)
-        if not address.is_global:
-            raise Forbidden(url)
+            sock.settimeout(max(0.001, deadline - time.monotonic()))
+            if source_address:
+                sock.bind(source_address)
+            sock.connect(sockaddr)
+            return sock
+        except OSError:
+            sock.close()
+            if time.monotonic() >= deadline:
+                break
+    raise OSError("Не удалось соединиться с источником")
+
+
+class _PublicHTTP(http.client.HTTPConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _connect_public
+
+
+class _PublicHTTPS(http.client.HTTPSConnection):
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self._create_connection = _connect_public
+
+
+class _PublicHTTPHandler(urllib.request.HTTPHandler):
+    def http_open(self, req):
+        return self.do_open(_PublicHTTP, req)
+
+
+class _PublicHTTPSHandler(urllib.request.HTTPSHandler):
+    def https_open(self, req):
+        return self.do_open(_PublicHTTPS, req, context=ssl.create_default_context())
 
 
 class _GuardedRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        if GUARD:
-            _guard(newurl)
-        return super().redirect_request(req, fp, code, msg, headers, newurl)
+        _guard(newurl)
+        target = urllib.parse.urlsplit(newurl)
+        initial = urllib.parse.urlsplit(req.full_url)
+        if req.get_method() not in ("GET", "HEAD") and (
+            target.scheme, target.netloc.lower()
+        ) != (initial.scheme, initial.netloc.lower()):
+            raise Forbidden("Переадресация запроса не разрешена")
+        redirect = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if redirect is not None and target.netloc.lower() != initial.netloc.lower():
+            for header in list(redirect.headers) + list(redirect.unredirected_hdrs):
+                if header.lower() not in ("accept", "accept-language", "accept-encoding", "user-agent"):
+                    redirect.remove_header(header)
+        return redirect
 
 
-_opener = urllib.request.build_opener(_GuardedRedirect)
+_opener = urllib.request.build_opener(
+    urllib.request.ProxyHandler({}), _GuardedRedirect(), _PublicHTTPHandler(), _PublicHTTPSHandler()
+)
 
 
 def http_get(url, timeout=12, max_bytes=3_000_000, headers=None, data=None, retries=1):
@@ -105,22 +155,28 @@ def http_get(url, timeout=12, max_bytes=3_000_000, headers=None, data=None, retr
 
 
 def _http_once(url, timeout, max_bytes, h, data):
-    if GUARD:
-        _guard(url)
+    _guard(url)
     req = urllib.request.Request(url, data=data, headers=h)
     with _opener.open(req, timeout=timeout) as resp:
         raw = resp.read(max_bytes + 1)
-        enc = (resp.headers.get("Content-Encoding") or "").lower()
-        if enc == "gzip":
-            try:
-                raw = gzip.decompress(raw)
-            except Exception:
-                raw = zlib.decompressobj(31).decompress(raw)
-        elif enc == "deflate":
-            try:
-                raw = zlib.decompress(raw)
-            except zlib.error:
-                raw = zlib.decompress(raw, -15)
+        if len(raw) > max_bytes:
+            raise ValueError("Ответ источника слишком большой.")
+        enc = (resp.headers.get("Content-Encoding") or "").strip().lower()
+        if enc in ("gzip", "deflate"):
+            modes = (31,) if enc == "gzip" else (15, -15)
+            for mode in modes:
+                try:
+                    decoder = zlib.decompressobj(mode)
+                    decoded = decoder.decompress(raw, max_bytes + 1)
+                    if len(decoded) > max_bytes or decoder.unconsumed_tail:
+                        raise ValueError("Ответ источника слишком большой.")
+                    if not decoder.eof:
+                        raise ValueError("Ответ источника неполный.")
+                    raw = decoded
+                    break
+                except zlib.error:
+                    if mode == modes[-1]:
+                        raise ValueError("Не удалось распаковать ответ источника.")
         ctype = (resp.headers.get_content_type() or "").lower()
         charset = resp.headers.get_content_charset()
         return resp.geturl(), ctype, charset, raw, resp.status
