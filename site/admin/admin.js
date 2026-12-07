@@ -52,25 +52,35 @@ async function api(method, body, active = session){
   if(session !== active) throw new DOMException('Сессия закрыта', 'AbortError');
   if(r.status === 401 || r.status === 403){ logout('Неверный пароль.'); throw new Error('нет доступа'); }
   if(!r.ok) throw new Error(d.error || 'сервер ответил ' + r.status);
+  if(method==='GET' && (!Number.isFinite(d.now) || typeof d.online !== 'object' || !d.online)) {
+    throw new Error('Вместо статистики сервер вернул другую страницу. Вход в Яндекс здесь не нужен.');
+  }
   return d;
 }
 
 /* ---------- люди ---------- */
 async function load(){
   const active = session;
-  if(!active) return;
+  if(!active || active.loading) return;
+  active.loading = true;
   clearTimeout(timer);
+  $('refresh').disabled = true;
+  if(!$('dash').classList.contains('hide')) $('dataHealth').textContent = 'Обновляю данные…';
   try{
     const d = await api('GET', undefined, active);
     if(session !== active) return;
     showDash(); render(d);
     $('lamp').classList.remove('off'); $('lampText').textContent = 'на связи';
-    $('onair').classList.remove('off'); $('onairText').textContent = 'в эфире'; lastOk = Date.now(); ticker();
+    $('onair').classList.remove('off'); $('onairText').textContent = 'в эфире'; lastOk = Date.now(); ticker(); $('dataHealth').textContent = 'Статистика получена'; $('copySnapshot').disabled = false;
   }catch(e){
     if(session !== active) return;
     $('lamp').classList.add('off'); $('lampText').textContent = 'нет связи';
     $('onair').classList.add('off'); $('onairText').textContent = 'нет связи';
     if($('dash').classList.contains('hide')) $('err').textContent = 'Не получилось: ' + e.message;
+    else $('dataHealth').textContent = 'Не удалось обновить. Показаны последние полученные данные.';
+  }finally{
+    active.loading = false;
+    if(session===active) $('refresh').disabled = false;
   }
   if(session === active && document.visibilityState === 'visible') timer = setTimeout(load, EVERY * 1000);
 }
@@ -206,19 +216,32 @@ new ResizeObserver(() => drawChart()).observe($('chartBox'));
 /* ---------- деньги и лимиты ---------- */
 function drawLimits(d){
   const u = d.usage;
-  if(!u){
-    $('spent').textContent = '—'; $('spent').className = 'spent'; $('gauges').innerHTML = ''; $('limDetails').classList.add('hide');
-    $('limNote').textContent = d.usageError ? 'Не удалось прочитать детализацию: ' + d.usageError : 'Не подключено: включите выгрузку детализации биллинга в бакет (stats-api/README.md).';
+  const help=$('billingHelp');
+  if(!u || !Number.isFinite(u.cost)){
+    $('spent').textContent = '—'; $('spent').className = 'spent'; $('gauges').replaceChildren(); $('skus').replaceChildren(); $('limDetails').classList.add('hide');
+    const status = d.usageStatus || (d.usageError ? 'unavailable' : 'not_configured');
+    const copy = {
+      not_configured: ['Не подключено','Нужна регулярная выгрузка из биллинга в Object Storage. Вход в Яндекс не загрузит расходы сам.'],
+      not_ready: ['Ждём данные','Выгрузка подключена, но отчёт за текущий месяц пока не появился.'],
+      unavailable: ['Нет доступа к выгрузке','Проверь, что функция может читать закрытый бакет с отчётом. Остальные разделы работают отдельно.']
+    }[status] || ['Нет данных','Подтверждённых данных о расходах пока нет.'];
+    $('limBadge').textContent = copy[0]; $('limNote').textContent = copy[1]; help.hidden=false;
     return;
   }
-  $('spent').textContent = 'потрачено ' + u.cost.toLocaleString('ru-RU', {minimumFractionDigits: 2, maximumFractionDigits: 2}) + ' ₽';
+  let currency;
+  try { currency=new Intl.NumberFormat('ru-RU',{style:'currency',currency:u.currency || 'RUB'}); }
+  catch { currency=new Intl.NumberFormat('ru-RU',{minimumFractionDigits:2}); }
+  $('spent').textContent = currency.format(u.cost);
   $('spent').className = 'spent ' + (u.cost > 0 ? 'bad' : 'ok');
-  $('limNote').textContent = (u.cost > 0 ? 'Есть платное потребление — смотрите строки ниже. ' : 'Всё в бесплатном объёме. ') + (u.updated ? 'Данные Яндекса на ' + u.updated + ', обновляются раз в сутки.' : '');
+  $('limBadge').textContent='Отчёт получен';
+  $('limNote').textContent=(u.updated ? 'Данные на ' + u.updated + '. ' : '') +
+    'По выгрузке, не сумма к оплате. Обновляется не в реальном времени.';
+  help.hidden=true;
   const n = v => v >= 1000 ? fmt(v) : (Math.round(v * 100) / 100).toLocaleString('ru-RU');
-  $('gauges').innerHTML = (u.free || []).map(f => { const pct = Math.min(100, 100 * f.used / f.limit), col = pct >= 90 ? 'var(--warn)' : pct >= 70 ? 'var(--gold)' : 'var(--a1)';
+  $('gauges').innerHTML = (u.free || []).filter(f=>Number.isFinite(f.limit) && f.limit>0).map(f => { if(!Number.isFinite(f.used))return '<div class="g"><b>'+esc(f.label)+'</b><span class="muted">Нет данных в выгрузке</span></div>'; const pct = Math.max(0, Math.min(100, 100 * f.used / f.limit)), col = pct >= 90 ? 'var(--warn)' : pct >= 70 ? 'var(--gold)' : 'var(--a1)';
     return '<div class="g"><b>' + esc(f.label) + '</b><div class="track"><span style="width:' + pct + '%;background:' + col + ';box-shadow:0 0 10px ' + col + '"></span></div><div class="v"><span>' + n(f.used) + ' / ' + n(f.limit) + ' ' + esc(f.unit) + '</span><span>' + Math.round(pct) + '%</span></div></div>'; }).join('');
   const skus = u.skus || [];
-  $('skus').innerHTML = '<tr><th>Сервис и услуга</th><th class="r">Объём</th><th class="r">₽</th></tr>' + skus.map(e => '<tr><td>' + esc(e.service) + ' · ' + esc(e.sku) + '</td><td class="r">' + (Math.round(e.quantity * 1000) / 1000).toLocaleString('ru-RU') + ' ' + esc(e.unit) + '</td><td class="r">' + e.cost.toFixed(2) + '</td></tr>').join('');
+  $('skus').innerHTML = '<tr><th>Сервис и услуга</th><th class="r">Объём</th><th class="r">Стоимость</th></tr>' + skus.map(e => '<tr><td>' + esc(e.service) + ' · ' + esc(e.sku) + '</td><td class="r">' + (Math.round(e.quantity * 1000) / 1000).toLocaleString('ru-RU') + ' ' + esc(e.unit) + '</td><td class="r">' + esc(currency.format(e.cost)) + '</td></tr>').join('');
   $('limDetails').classList.toggle('hide', !skus.length);
 }
 
@@ -227,15 +250,15 @@ async function probe(s){
   const t0 = performance.now(), ctl = new AbortController(), tm = setTimeout(() => ctl.abort(), 12000);
   try{
     const r = await fetch(s.url, {cache: 'no-store', signal: ctl.signal, mode: s.opaque ? 'no-cors' : 'cors'});
-    const ms = Math.round(performance.now() - t0), ok = s.opaque ? true : r.ok;   // no-cors: ответ пришёл — значит живо
-    return {ok, ms, data: s.safu && r.ok ? await r.json().catch(() => null) : null};
+    const ms = Math.round(performance.now() - t0), unknown = r.type==='opaque', ok = !unknown && r.ok;
+    return {ok, unknown, ms, data: s.safu && r.ok ? await r.json().catch(() => null) : null};
   }catch(e){ return {ok: false, ms: Math.round(performance.now() - t0)}; }
   finally{ clearTimeout(tm); }
 }
 async function services(){
   const res = await Promise.all(SERVICES.map(probe));
-  $('svcMine').innerHTML = SERVICES.map((s, i) => { const r = res[i], st = !r.ok ? 'down' : r.ms > 3000 ? 'slow' : 'up';
-    return '<div class="row"><span class="st ' + st + '"></span><span>' + esc(s.name) + '<small>' + esc(s.about) + '</small></span><span class="v">' + (r.ok ? r.ms + ' мс' : 'не отвечает') + '</span></div>'; }).join('');
+  $('svcMine').innerHTML = SERVICES.map((s, i) => { const r = res[i], st = r.unknown ? 'slow' : !r.ok ? 'down' : r.ms > 3000 ? 'slow' : 'up';
+    return '<div class="row"><span class="st ' + st + '"></span><span>' + esc(s.name) + '<small>' + esc(s.about) + '</small></span><span class="v">' + (r.unknown ? 'статус не виден' : r.ok ? r.ms + ' мс' : 'не отвечает') + '</span></div>'; }).join('');
   const safu = (res[SERVICES.findIndex(s => s.safu)] || {}).data;
   if(safu && safu.services){
     const dayAgo = Date.now() - 86400e3, inc = Object.create(null);
@@ -333,6 +356,7 @@ function logout(msg){
   previous?.controller.abort();
   clearTimeout(timer); clearInterval(side);
   last = null; lastOk = 0; can = {};
+  $('copySnapshot').disabled=true; $('snapshotText').value=''; $('snapshotText').hidden=true; $('refresh').disabled=false;
   document.body.classList.remove('authed');
   $('dash').classList.add('hide'); $('logout').classList.add('hide'); $('refresh').classList.add('hide'); $('login').classList.remove('hide');
   $('lamp').classList.add('off'); $('lampText').textContent = 'нет связи'; $('err').textContent = msg || ''; $('pass').value = '';
@@ -347,6 +371,21 @@ $('enter').onclick = () => {
 $('pass').addEventListener('keydown', e => { if(e.key === 'Enter') $('enter').click(); });
 $('logout').onclick = () => logout();
 $('refresh').onclick = () => { load(); services(); builds(); toast('Обновляю всё…'); };
+$('copySnapshot').onclick = async () => {
+  if(!session || !last) return;
+  const active=session, field=$('snapshotText');
+  const f=n=>Number.isFinite(n) ? fmt(n) : 'нет данных';
+  const date=new Intl.DateTimeFormat('ru-RU',{dateStyle:'short',timeStyle:'short'}).format(lastOk || Date.now());
+  const summary=['Арктика: сводка на '+date, 'Посетители онлайн: '+f(last.onlineTotal), 'Посетители сегодня: '+f(last.todayTotal),
+    'Работ оформлено сегодня: '+f(last.sto?.today?.n)].join('\n');
+  try {
+    await navigator.clipboard.writeText(summary);
+    if(session===active)toast('Сводка скопирована.');
+  }catch{
+    if(session!==active)return;
+    field.value=summary; field.hidden=false; field.focus(); field.select();
+  }
+};
 document.addEventListener('visibilitychange', () => { if(document.visibilityState === 'visible' && session) load(); });
 /* подсветка вкладки: последний раздел, чей верх уже выше трети экрана */
 let spy = 0;

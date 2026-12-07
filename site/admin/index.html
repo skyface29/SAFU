@@ -217,6 +217,7 @@ textarea:focus,select:focus,input:focus{border-color:var(--acc);box-shadow:0 0 0
 @media (max-width:560px){.kpi b{font-size:22px}.thead,.sec{grid-template-columns:minmax(0,1fr) 60px 60px}.sec .n{font-size:17px}.dlists{grid-template-columns:1fr}.chart-wrap svg{height:220px}.clock{display:none}.links{grid-template-columns:1fr}.panel{padding:14px}.spent{font-size:28px}.bars small{font-size:9px}}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 select option,select optgroup{background-color:var(--panel);color:var(--ink)}
+.admin-extra{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:10px 0}.admin-extra .btn{min-height:44px}.admin-status{font-size:13px;margin:6px 0 0;color:var(--muted);overflow-wrap:anywhere}.snapshot-field{width:100%;margin-top:8px;min-height:130px}.billing-meta{display:flex;gap:8px;flex-wrap:wrap;align-items:center}.billing-meta a{color:inherit;text-underline-offset:3px}.admin-extra[hidden],.snapshot-field[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -246,13 +247,18 @@ select option,select optgroup{background-color:var(--panel);color:var(--ink)}
   <section class="login panel" id="login">
     <div class="lbrand"><svg viewBox="0 0 36 36" aria-hidden="true"><rect width="36" height="36" rx="10" fill="#7c9cff"/><path d="M18 8l7 10-3 2 3 4H11l3-4-3-2z" fill="#fff"/><path d="M10 27h16" stroke="#fff" stroke-width="2" stroke-linecap="round" opacity=".8"/></svg></div>
     <h1>Вход в центр управления</h1>
-    <p>Только для администратора Арктики</p>
+    <p>Введи пароль админки Арктики. Аккаунт Яндекса для входа сюда не нужен.</p>
     <input type="password" id="pass" placeholder="Пароль администратора" autocomplete="current-password">
     <button class="primary" id="enter">Войти</button>
-    <div class="err" id="err"></div>
+    <div class="err" id="err" role="status"></div>
   </section>
 
   <div id="dash" class="hide wrap">
+    <div class="admin-extra">
+      <button class="btn" type="button" id="copySnapshot" disabled>Скопировать сводку</button>
+      <span class="muted" id="dataHealth" role="status">Загружаю статистику…</span>
+    </div>
+    <textarea id="snapshotText" class="snapshot-field" rows="6" aria-label="Сводка для копирования" hidden readonly></textarea>
     <div class="grid">
       <section class="panel" id="p-now">
         <div class="live">
@@ -316,7 +322,10 @@ select option,select optgroup{background-color:var(--panel);color:var(--ink)}
 
       <div class="gh" id="p-money"><h2>Расходы</h2><span>бесплатные лимиты Yandex Cloud</span></div>
       <section class="panel" >
-        <div class="ph"><span class="label">Yandex Cloud — расходы за месяц</span><span class="muted" id="limNote" style="max-width:560px"></span></div>
+        <div class="ph"><span class="label">Яндекс Облако: расходы по выгрузке</span><span class="muted" id="limBadge" aria-live="polite"></span></div>
+        <div class="billing-meta"><p class="admin-status" id="limNote"></p>
+          <a id="billingHelp" href="https://yandex.cloud/ru/docs/storage/tutorials/billing-resource-detailing" target="_blank" rel="noopener noreferrer">Как подключить выгрузку ↗</a>
+        </div>
         <div class="spent" id="spent">—</div>
         <div class="gauges" id="gauges"></div>
         <details id="limDetails" class="hide"><summary>Все строки детализации</summary><div class="tscroll"><table id="skus"></table></div></details>
