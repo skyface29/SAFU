@@ -839,7 +839,7 @@ async function formatOnce(buf, opts) {
       const tblPr = ensure(tbl, 'tblPr');
       const hasMathInside = tbl.getElementsByTagNameNS(M_NS, 'oMath').length > 0;
       const brd = kid(tblPr, 'tblBorders'), styled = !!kid(tblPr, 'tblStyle');
-      const visible = styled || (brd && kids(brd).some(e => !['nil', 'none'].includes(attr(e, 'val'))));
+      const visible = prof.id === 'safu' || styled || (brd && kids(brd).some(e => !['nil', 'none'].includes(attr(e, 'val'))));
       if (!hasMathInside) {
         ensure(tblPr, 'jc', { val: 'center' }); drop(tblPr, 'tblInd');
         if (visible) {
@@ -851,12 +851,12 @@ async function formatOnce(buf, opts) {
       }
       const rows = kids(tbl, 'tr');
       rows.forEach((tr, ri) => {
-        if (ri === 0 && rows.length > 2 && !hasMathInside) ensure(ensure(tr, 'trPr'), 'tblHeader');
+        if (ri === 0 && (rows.length > 1 || prof.id === 'safu') && !hasMathInside) ensure(ensure(tr, 'trPr'), 'tblHeader');
         for (const p of tr.getElementsByTagNameNS(W, 'p')) {
           const pPr = pPrOf(p);
           if (hasMath(p)) { runsOf(p, r => setRun(r, prof, null)); continue; }
           setSpacing(pPr, 0, 0, 1); setIndent(pPr, 0, 0); drop(pPr, 'pageBreakBefore');
-          if (ri === 0 && rows.length > 1) setJc(pPr, 'center');
+          if (ri === 0 && (rows.length > 1 || prof.id === 'safu')) setJc(pPr, 'center');
           runsOf(p, r => setRun(r, prof, cellSize, { keepFont: MONO.test(attr(kid(kid(r, 'rPr'), 'rFonts'), 'ascii') || '') }));
           if (opts.typography) fixTypography(p, stats);
         }
@@ -1146,7 +1146,7 @@ async function formatOnce(buf, opts) {
     B = blocks(body);
   }
   const tocHead = B.find(b => { const x = info.get(b); return x && x.kind === 'struct' && isTocName(x.name); });
-  if (tocHead && !tocField && opts.toc) {
+  if (tocHead && !tocField) {
     // оглавление набрано вручную: номера страниц в нём почти всегда неверны — заменяем на автоматическое
     const old = [];
     const normToc = t => t.toLowerCase().replace(/[^а-яёa-z0-9]+/g, '');
@@ -1159,7 +1159,7 @@ async function formatOnce(buf, opts) {
       old.push(B[k]);
     }
     const next = B[B.indexOf(tocHead) + 1 + old.length];
-    if (next) {
+    if (next && tocItems(next).length) {
       for (const p of old) { p.parentNode.removeChild(p); info.delete(p); }
       if (insertToc(next)) { stats.tocRebuilt = true; }
       B = blocks(body);
@@ -1202,6 +1202,41 @@ async function formatOnce(buf, opts) {
     setAttrs(m, { header: 709, footer: 567, gutter: 0 });
   };
   for (const s of allSects()) setPage(s);
+
+  if (prof.id === 'safu') {
+    // Limit inline pictures to the text area of their own section.
+    // The picture part and its crop stay intact.
+    let section = lastSect;
+    let wideTables = 0;
+    for (const block of [...blocks(body)].reverse()) {
+      section = kid(kid(block, 'pPr'), 'sectPr') || section;
+      const sz = kid(section, 'pgSz'), mar = kid(section, 'pgMar');
+      const width = +attr(sz, 'w') - +attr(mar, 'left') - +attr(mar, 'right');
+      const height = +attr(sz, 'h') - +attr(mar, 'top') - +attr(mar, 'bottom');
+      if (block.localName === 'tbl') {
+        const gridWidth = kids(kid(block, 'tblGrid'), 'gridCol').reduce((total, col) => total + (+attr(col, 'w') || 0), 0);
+        const tableWidth = kid(kid(block, 'tblPr'), 'tblW');
+        const fixed = attr(tableWidth, 'type') === 'dxa' ? +attr(tableWidth, 'w') : 0;
+        if (Math.max(fixed, gridWidth) > width + 20) wideTables++;
+        continue;
+      }
+      for (const inline of block.getElementsByTagNameNS(WP_NS, 'inline')) {
+        const extent = inline.getElementsByTagNameNS(WP_NS, 'extent')[0];
+        if (!extent || !inline.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/picture', 'pic').length) continue;
+        const cx = +extent.getAttribute('cx'), cy = +extent.getAttribute('cy');
+        if (!(cx > 0 && cy > 0)) continue;
+        const scale = Math.min(width * 635 / cx, (height - 1100) * 635 / cy);
+        if (!(scale > 0 && scale < 1)) continue;
+        const transform = inline.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/main', 'xfrm')[0];
+        for (const dims of [extent, [...(transform?.children || [])].find(el => el.localName === 'ext')]) {
+          if (!dims) continue;
+          for (const axis of ['cx', 'cy']) dims.setAttribute(axis, String(Math.round(+dims.getAttribute(axis) * scale)));
+        }
+        stats.scaledPictures = (stats.scaledPictures || 0) + 1;
+      }
+    }
+    if (wideTables) notes.push(`Таблиц шире текстового поля: ${wideTables}. Перестройте их или разместите на альбомных листах (п. 4.9.7–4.9.10 СТО).`);
+  }
 
   if (opts.pageNumbers) {
     // отдельный колонтитул с номером страницы по центру внизу
@@ -1408,12 +1443,24 @@ async function formatOnce(buf, opts) {
   if (tocLinks.length) {
     const pages = estimatePages(blocks(body), Object.assign({ margins, size, line: prof.line, font: prof.font, cellSize }, opts.est || {}));
     if (opts.est && opts.est.debug) stats.debugPages = blocks(body).map(b => [b.localName === 'tbl' ? '[таблица]' : paraText(b).slice(0, 40), pages.get(b) || 0]);
+    const bookmarks = [...doc.getElementsByTagNameNS(W, 'bookmarkStart')];
+    const names = new Set(bookmarks.map(b => attr(b, 'name')));
+    const ids = new Set(bookmarks.map(b => attr(b, 'id')));
+    let key = 0;
     for (const { p, head } of tocLinks) {
       const n = pages.get(head); if (!n) continue;
       const end = [...p.childNodes].reverse().find(c => c.localName === 'r' && c.getElementsByTagNameNS(W, 'fldChar').length && attr(c.getElementsByTagNameNS(W, 'fldChar')[0], 'fldCharType') === 'end');
       const tabR = runEl(doc, prof, size, '', false); tabR.removeChild(kid(tabR, 't')); tabR.appendChild(mk(doc, 'tab'));
       const numR = runEl(doc, prof, size, String(n), false);
-      p.insertBefore(tabR, end || null); p.insertBefore(numR, end || null);
+      do { key++; } while (ids.has(String(key)) || names.has('_StoToc' + key));
+      const name = '_StoToc' + key;
+      head.insertBefore(mk(doc, 'bookmarkStart', { id: key, name }), kid(head, 'pPr')?.nextSibling || null);
+      head.appendChild(mk(doc, 'bookmarkEnd', { id: key }));
+      const link = mk(doc, 'hyperlink', { anchor: name });
+      const label = kids(p, 'r').find(r => kid(r, 't'));
+      p.insertBefore(link, label || end || null);
+      if (label) link.appendChild(label);
+      link.append(tabR, numR);
     }
     // уровень вложенности: подразделы с отступом
     for (const { p, head } of tocLinks) { const t = paraText(head); if (/^\s*\d+\.\d+/.test(t)) setAttrs(ensure(pPrOf(p), 'ind'), { left: Math.round(prof.indent * TW_CM / 2), firstLine: 0 }); }
@@ -1458,6 +1505,7 @@ async function formatOnce(buf, opts) {
   else if (stats.tocRebuilt) list.push('Оглавление, набранное вручную, заменено на автоматическое (номера страниц обновятся при открытии в Word)');
   else if (tocField) list.push('Содержание обновится при открытии в Word');
   if (stats.figs || stats.figCaps) list.push(`Рисунки (${stats.figs}) по центру, подписи (${stats.figCaps}) в виде «${prof.fig.word} 1${prof.fig.sep}Название», кегль ${capSize}`);
+  if (stats.scaledPictures) list.push(`Подогнано под поля страницы без обрезки: ${stats.scaledPictures} рис.`);
   if (stats.tabCaps || stats.tables) list.push(`Таблицы (${stats.tables}): по центру, текст ${cellSize} пт с одинарным интервалом; заголовки (${stats.tabCaps}) «${prof.tab.word} 1${prof.tab.sep}Название» над таблицей слева`);
   if (stats.bib) list.push(`Список источников: ${stats.bib} ${pl(stats.bib, 'запись', 'записи', 'записей')} пронумерованы «1 …» с абзацного отступа${prof.bib.plain ? ', без полужирного и курсива' : ''}`);
   if (stats.title) list.push(stats.title === 'replaced' ? 'Титульный лист заменён на сгенерированный по форме СТО САФУ (приложение Б)' : 'Добавлен титульный лист по форме СТО САФУ (приложение Б)');

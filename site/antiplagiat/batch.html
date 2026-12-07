@@ -41,8 +41,8 @@
 
   <div class="drop" id="drop">
     <b>Перетащи работы сюда</b>
-    <small>.docx — можно выбрать сразу много (папку группы) или нажми</small>
-    <input type="file" id="file" accept=".docx" multiple hidden>
+    <small>DOCX или PDF с текстовым слоем. Можно выбрать сразу несколько.</small>
+    <input type="file" id="file" accept=".docx,.pdf" multiple hidden>
   </div>
 
   <div class="sum" id="sum"></div>
@@ -53,6 +53,8 @@
 
 <script src="format.js"></script>
 <script src="sto-tools.js"></script>
+<script src="sto-input.js"></script>
+<script src="sto-export.js"></script>
 <script src="work-kinds.js"></script>
 <script src="sto-inspect.js"></script>
 <script src="sto-report.js"></script>
@@ -66,8 +68,9 @@ let busy = false;
 let downloadUrls = [];
 
 async function one(file){
-  const buf = await file.arrayBuffer();
-  const r = await Formatter.formatDocx(buf, { profile:'safu', toc:true, typography:true, pageNumbers:true, size:14 });
+  const source = await StoInput.toDocx(file);
+  const buf = await source.arrayBuffer();
+  const r = await Formatter.formatDocx(buf, { profile:'safu', toc:true, typography:true, pageNumbers:true, size:14, unwrap:!StoInput.isPdf(file) });
   const out = await r.blob.arrayBuffer();
   const ins = await StoInspect.inspect(out, { size:14, binding:false });
   const errs = ins.issues.length, warns = (ins.warnings||[]).length;
@@ -79,18 +82,18 @@ function row(x, index){
   const cls = x.errs ? 's-bad' : x.warns ? 's-warn' : 's-ok';
   const url = URL.createObjectURL(x.blob);
   downloadUrls.push(url);
-  const name = x.file.name.replace(/\.docx$/i,'');
-  return '<tr><td class="name">' + esc(name) + '<small>' + esc(x.grade || '') + '</small></td>' +
+  const name = StoInput.stem(x.file.name);
+  return '<tr><td class="name">' + esc(name) + '<small>' + esc(x.grade || '') + '</small>' + (StoInput.isPdf(x.file) ? '<small>' + esc(StoInput.pdfNote) + '</small>' : '') + '</td>' +
     '<td><span class="score ' + cls + '">' + x.score + '%</span></td>' +
     '<td>' + (x.errs ? '<span class="tag e">' + x.errs + ' ошиб.</span>' : '<span class="tag">без ошибок</span>') + (x.warns ? '<span class="tag w">' + x.warns + ' рек.</span>' : '') + '</td>' +
-    '<td><a class="dl" href="' + url + '" download="' + esc(name) + ' (СТО САФУ).docx">Скачать</a> ' +
+    '<td><a class="dl" href="' + url + '" download="' + esc(name) + ' (СТО САФУ).docx">DOCX</a> <button type="button" data-pdf="' + index + '">PDF / печать</button> ' +
     '<button type="button" data-rep="' + index + '">Отчёт</button></td></tr>';
 }
 
 async function handle(files){
   if(busy) return; busy = true; errBox.textContent = '';
-  const arr = [...files].filter(f => /\.docx$/i.test(f.name)).slice(0, 20);
-  if(!arr.length){ errBox.textContent = 'Нужны файлы .docx'; busy = false; return; }
+  const arr = [...files].filter(StoInput.accepts).slice(0, 20);
+  if(!arr.length){ errBox.textContent = 'Нужны файлы DOCX или PDF с текстовым слоем.'; busy = false; return; }
   downloadUrls.forEach(url => URL.revokeObjectURL(url));
   downloadUrls = [];
   list.innerHTML = '<p class="muted" id="proc">Проверяю 0 из ' + arr.length + '…</p>';
@@ -110,20 +113,24 @@ async function handle(files){
   list.innerHTML = '<table><thead><tr><th>Работа</th><th>Готовность</th><th>Замечания</th><th></th></tr></thead><tbody>' +
     rows.map((r, index) => r.error ? '<tr><td class="name">' + esc(r.file.name) + '</td><td colspan="3" class="err">' + esc(r.error) + '</td></tr>' : row(r, index)).join('') +
     '</tbody></table>';
+  list.querySelectorAll('[data-pdf]').forEach(b => b.onclick = () => {
+    const found = rows[Number(b.dataset.pdf)];
+    StoExport.show(found.blob, StoInput.stem(found.file.name) + ' (СТО САФУ).docx');
+  });
   list.querySelectorAll('[data-rep]').forEach(b => b.onclick = async () => {
     const found = rows[Number(b.dataset.rep)];
     if (!found?.ins) return;
     const blob = await StoReport.docx(found.ins, { name: found.file.name });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
-    a.href = url; a.download = found.file.name.replace(/\.docx$/i, '') + ' (проверка СТО).docx'; a.click();
+    a.href = url; a.download = StoInput.stem(found.file.name) + ' (проверка СТО).docx'; a.click();
     setTimeout(() => URL.revokeObjectURL(url), 5000);
   });
   busy = false;
 }
 
 drop.addEventListener('click', () => input.click());
-input.addEventListener('change', () => handle(input.files));
+input.addEventListener('change', () => { const files = [...input.files]; input.value = ''; handle(files); });
 ['dragenter','dragover'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.add('over'); }));
 ['dragleave','drop'].forEach(ev => drop.addEventListener(ev, e => { e.preventDefault(); drop.classList.remove('over'); }));
 drop.addEventListener('drop', e => { if(e.dataTransfer && e.dataTransfer.files) handle(e.dataTransfer.files); });

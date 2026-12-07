@@ -305,33 +305,25 @@ function htmlToText(html) {
   return [title, text.trim()];
 }
 
-let pdfjsReady = null;
-function loadPdfJs() {
-  if (!pdfjsReady) {
-    pdfjsReady = new Promise((ok, fail) => {
-      const s = document.createElement('script');
-      s.src = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js';
-      s.onload = () => {
-        global.pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-        ok(global.pdfjsLib);
-      };
-      s.onerror = () => { pdfjsReady = null; fail(new Error('Не удалось загрузить читалку PDF.')); };
-      document.head.appendChild(s);
-    });
-  }
-  return pdfjsReady;
-}
 async function pdfToText(buf, maxPages = 80) {
-  const lib = await loadPdfJs();
-  const pdf = await lib.getDocument({ data: new Uint8Array(buf) }).promise;
-  const pages = [];
-  for (let p = 1; p <= Math.min(pdf.numPages, maxPages); p++) {
-    const content = await (await pdf.getPage(p)).getTextContent();
-    let s = '';
-    for (const it of content.items) s += it.str + (it.hasEOL ? '\n' : '');
-    pages.push(s);
+  const { task } = await global.StoInput.openPdf(buf);
+  try {
+    const pdf = await task.promise;
+    const pages = [];
+    for (let p = 1; p <= Math.min(pdf.numPages, maxPages); p++) {
+      const page = await pdf.getPage(p);
+      const content = await page.getTextContent();
+      let s = '';
+      for (const it of content.items) {
+        if (typeof it.str === 'string') s += it.str + (it.hasEOL ? '\n' : '');
+      }
+      pages.push(s);
+      page.cleanup();
+    }
+    return pages.join('\n').replace(/-\n(?=[a-zа-яё])/g, '').replace(/([^\n.!?:;])\n(?=[a-zа-яё(«"])/g, '$1 ');
+  } finally {
+    await task.destroy().catch(() => {});
   }
-  return pages.join('\n').replace(/-\n(?=[a-zа-яё])/g, '').replace(/([^\n.!?:;])\n(?=[a-zа-яё(«"])/g, '$1 ');
 }
 
 /** Достаёт один файл из zip-архива (а .docx — это zip). */

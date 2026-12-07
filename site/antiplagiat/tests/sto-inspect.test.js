@@ -4,7 +4,7 @@
 const { chromium } = require('playwright');
 const http = require('http'), fs = require('fs'), path = require('path');
 const SITE = path.resolve(__dirname, '..', '..');
-const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css', png: 'image/png', json: 'application/json' };
+const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8', css: 'text/css', png: 'image/png', json: 'application/json' };
 
 let fail = 0, n = 0;
 const results = [];
@@ -338,6 +338,53 @@ const eq = (got, want, msg) => { if (JSON.stringify(got) !== JSON.stringify(want
     assert(r.hint, 'нет подсказок');
   });
   await T('на странице нет ошибок JavaScript', async () => assert(!errors.length, errors.join(' | ')));
+
+  await T('PDF: титул без номера, главы на отдельных листах, оглавление ссылается на страницы', async () => {
+    const bytes = await page.evaluate(async () => Array.from(new Uint8Array(await __fmt('REFERAT'))));
+    const printPage = await browser.newPage();
+    try {
+      await printPage.goto(base + '/antiplagiat/sto-print.html');
+      const result = await printPage.evaluate(async bytes => {
+        await StoPrint.render(new Blob([new Uint8Array(bytes)]), 'Реферат.docx');
+        const sheets = [...document.querySelectorAll('.pagedjs_page')];
+        const shown = sheet => getComputedStyle(sheet.querySelector('.pagedjs_margin-bottom-center')).visibility !== 'hidden';
+        const toc = [...sheets[1].querySelectorAll('a.sto-print-toc')];
+        const intro = toc.find(a => a.textContent.trim() === 'Введение');
+        const destination = intro && document.getElementById(intro.hash.slice(1));
+        return {
+          count: sheets.length,
+          titleUnnumbered: !shown(sheets[0]),
+          contentsNumbered: shown(sheets[1]),
+          toLaterSheet: !!destination && sheets.indexOf(destination.closest('.pagedjs_page')) > 1,
+          pageSize: Math.round(sheets[0].querySelector('.pagedjs_sheet').getBoundingClientRect().width),
+          printReady: !document.getElementById('print').disabled,
+        };
+      }, bytes);
+      assert(result.count > 3 && result.printReady, 'PDF не разбит на страницы');
+      assert(result.titleUnnumbered && result.contentsNumbered, 'неверная область нумерации');
+      assert(result.toLaterSheet, 'ссылка на введение должна вести на отдельную страницу');
+      assert(Math.abs(result.pageSize - 794) <= 1, 'страница не A4');
+      const pdf = await printPage.pdf({ preferCSSPageSize: true });
+      assert(pdf.subarray(0, 5).toString() === '%PDF-', 'браузер не создал PDF');
+    } finally { await printPage.close(); }
+  });
+
+  await T('PDF с текстом можно оформить или передать в проверку', async () => {
+    const source = await browser.newPage();
+    try {
+      await source.setContent('<h1>Введение</h1><p>Проверяем импорт студенческой работы в Айсберг.</p>');
+      const pdf = await source.pdf({ format: 'A4' });
+      const result = await page.evaluate(async bytes => {
+        const input = new File([new Uint8Array(bytes)], 'Реферат.pdf', { type: 'application/pdf' });
+        const plain = await Iceberg.readFile(input);
+        const docx = await StoInput.toDocx(input);
+        const output = await Formatter.formatDocx(await docx.arrayBuffer(), { unwrap: false });
+        const formatted = await Iceberg.docxToText(await output.blob.arrayBuffer());
+        return [plain.text, formatted.text];
+      }, Array.from(pdf));
+      assert(result.every(t => t.includes('Проверяем импорт студенческой работы')), 'текст PDF потерян');
+    } finally { await source.close(); }
+  });
 
   console.log(results.join('\n'));
   console.log((n - fail) + ' из ' + n + ' проверок пройдено' + (fail ? ', провалено ' + fail : ''));

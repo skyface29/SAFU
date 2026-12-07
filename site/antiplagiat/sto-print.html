@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Работа по СТО</title>
+<style>
+  body{margin:0;background:#e7edf5;color:#162338;font:15px/1.45 system-ui,sans-serif}
+  #tools{position:sticky;top:0;z-index:2;background:#fff;padding:12px 16px;border-bottom:1px solid #c9d4e4}
+  #print{margin-right:12px;border:0;border-radius:8px;padding:8px 14px;background:#1a5dbb;color:#fff;font:inherit;cursor:pointer}
+  #print:disabled{opacity:.5;cursor:default}
+  #pages{overflow:auto}
+  #pages .pagedjs_page{margin:16px auto;background:#fff;box-shadow:0 2px 8px #0002}
+  @media print {
+    #tools{display:none}
+    html,body,#pages{background:white;overflow:visible}
+    #pages .pagedjs_page{margin:0;box-shadow:none}
+  }
+</style>
+<script src="vendor/jszip.min.js" defer></script>
+<script src="vendor/docx-preview.min.js" defer></script>
+<script src="vendor/paged.min.js" defer></script>
+<script src="sto-print.js" defer></script>
+</head>
+<body>
+<div id="tools">
+  <button type="button" id="print" disabled>Сохранить / печать</button>
+  <span id="status" role="status">Готовлю страницы…</span>
+</div>
+<main id="pages"></main>
+</body>
+</html>
