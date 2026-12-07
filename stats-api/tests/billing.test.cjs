@@ -6,7 +6,7 @@ const { billingUsage, handle, memoryDb } = require('../pulse.js')._test;
 const now = Date.UTC(2026, 11, 12);
 const context = { token: { access_token: 'fixture-only-iam' }, getRemainingTimeInMillis: () => 9000 };
 const env = (t, bucket) => {
-  const values = { BILLING_BUCKET: bucket, BILLING_PREFIX: '/export/', ADMIN_TOKEN: 'fixture-admin' };
+  const values = { BILLING_BUCKET: bucket, BILLING_PREFIX: '/export/', BILLING_FOLDER_ID: undefined, ADMIN_TOKEN: 'fixture-admin' };
   const old = Object.fromEntries(Object.keys(values).map(k => [k, process.env[k]]));
   for (const [k,v] of Object.entries(values)) if (v === undefined) delete process.env[k]; else process.env[k] = v;
   t.after(() => { for (const [k, v] of Object.entries(old)) if (v === undefined) delete process.env[k]; else process.env[k] = v; });
@@ -106,4 +106,17 @@ test('overlapping regular exports cannot double-count the same day', async t => 
   assert.equal(r.usage, null);
   assert.equal(r.usageStatus, 'unavailable');
   assert.match(r.usageError, /несколько файлов/);
+});
+
+test('folder-scoped export excludes unrelated charges and converts billed million-units', async t => {
+  env(t, 'billing-fixture-folder');
+  process.env.BILLING_FOLDER_ID='fixturearktikafolder';
+  t.mock.method(globalThis,'fetch',async raw=>new URL(raw).search
+    ? new Response(list('<Key>export/2026-12-01.csv</Key>'))
+    : new Response('folder_id,'+header+
+      'fixturearktikafolder,2026-12-01,RUB,Cloud Functions,Function invocation,0.09,1m*invocation,0.11,0\r\n'+
+      'otherprivatefolder,2026-12-01,USD,YDB,Storage,1,GB,99,0\r\n'));
+  const r=await billingUsage(context,now);
+  assert.equal(r.cost,0.11);
+  assert.equal(r.free.find(x=>x.key==='calls').used,90000);
 });

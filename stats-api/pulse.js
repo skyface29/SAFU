@@ -114,7 +114,9 @@ let usageCache = null;
 async function billingUsage(context, now) {
   const bucket = (process.env.BILLING_BUCKET || '').trim();
   const prefix = (process.env.BILLING_PREFIX || '').trim().replace(/^[/]+/, '');
+  const folder = (process.env.BILLING_FOLDER_ID || '').trim();
   if (!bucket) return null;
+  if(folder && !/^[a-z0-9]{10,40}$/.test(folder)) throw billingError('unavailable','Проверьте каталог отчёта.');
   if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket) || bucket.includes('..')) {
     throw billingError('unavailable', 'Проверьте имя бакета выгрузки.');
   }
@@ -123,7 +125,7 @@ async function billingUsage(context, now) {
     throw billingError('unavailable', 'У функции не подключён сервисный аккаунт для чтения выгрузки.');
   }
   const month = new Date(now + MSK).toISOString().slice(0, 7);
-  const scope = bucket + '\0' + prefix + '\0' + month;
+  const scope = bucket + '\0' + prefix + '\0' + month + '\0' + folder;
   if (usageCache?.scope === scope && now >= usageCache.at && now - usageCache.at < 15 * 60e3) return usageCache.data;
   const left = context?.getRemainingTimeInMillis?.();
   const timeout = Number.isFinite(left) ? Math.min(6500, Math.floor(left - 1000)) : 6500;
@@ -165,6 +167,8 @@ async function billingUsage(context, now) {
     const csv = await billingText(base + '/' + parts.map(encodeURIComponent).join('/'), headers, signal, 4 * 1024 * 1024);
     const rows = parseCsv(csv, true);
     for (const row of rows) {
+      if(folder && !Object.hasOwn(row,'folder_id')) throw billingError('unavailable','В CSV нет идентификатора каталога.');
+      if(folder && row.folder_id.trim() !== folder) continue;
       const date = row.date;
       if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) throw billingError('unavailable', 'В выгрузке указана неверная дата строки.');
       if (!date.startsWith(month + '-')) continue;
@@ -202,8 +206,21 @@ async function billingUsage(context, now) {
   const list = [...groups.values()].sort((a, b) => b.cost - a.cost || (b.quantity ?? 0) - (a.quantity ?? 0));
   const free = FREE.map(f => {
     const rows = list.filter(e => f.service.test(e.service) && f.sku.test(e.sku));
-    const units = new Set(rows.map(e => e.unit));
-    const used = rows.length && units.size === 1 && rows.every(e => e.quantity !== null) ? rows.reduce((s, e) => s + e.quantity, 0) : null;
+    const normalize = e => {
+      if(!Number.isFinite(e.quantity))return null;
+      const unit=String(e.unit).toLowerCase().replace(/\s+/g,'');
+      const m=unit.match(/^(1[km]\*)?(.+)$/);
+      if(!m)return null;
+      const u=m[2], scaled=m[1]==='1m*'?1e6:m[1]==='1k*'?1e3:1;
+      if(f.key==='calls' && /^(invocation|calls?|requests?)$/.test(u)) return e.quantity*scaled;
+      if(f.key==='ydbru' && /^(ru|request_units?)$/.test(u)) return e.quantity*scaled;
+      if(f.key==='compute' && /^(gb|gbyte|gib)[*·](hour|h)$/.test(u)) return e.quantity*scaled;
+      // The export uses GB-hours for YDB storage; it is not directly a GB meter.
+      if(f.key==='ydbgb' && /^(gb|gbyte|gib)$/.test(u)) return e.quantity*scaled;
+      return null;
+    };
+    const values=rows.map(normalize);
+    const used=values.length && values.every(Number.isFinite) ? values.reduce((a,b)=>a+b,0) : null;
     return { key: f.key, label: f.label, unit: f.unit, limit: f.limit, used };
   });
   return finish({ month, currency: [...currencies][0], cost: Math.round(cost * 100) / 100, updated: last, files: files.length, free, skus: list.slice(0, 20) });
