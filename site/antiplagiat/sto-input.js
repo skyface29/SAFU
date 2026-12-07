@@ -1,8 +1,9 @@
-/* PDF с текстовым слоем -> редактируемый Word для общего оформителя. */
+/* PDF -> редактируемый Word: извлечение текста и локальный OCR сканов. */
 (function (global) {
 'use strict';
 
-const PDFJS = new URL('vendor/pdfjs-5.4.624/', document.currentScript.src);
+const ROOT = new URL('.', document.currentScript.src);
+const PDFJS = new URL('vendor/pdfjs-6.5.438/', ROOT);
 let reader;
 function loadReader() {
   if (!reader) reader = import(new URL('pdf.min.mjs', PDFJS).href).then(lib => {
@@ -60,54 +61,143 @@ const pdfNote = 'PDF преобразован в редактируемый те
 async function openPdf(buf) {
   const lib = await loadReader();
   const task = lib.getDocument({
-    data: new Uint8Array(buf), isEvalSupported: false, useWasm: false, isOffscreenCanvasSupported: false
+    data: new Uint8Array(buf), isEvalSupported: false, enableXfa: false, useWasm: false, isOffscreenCanvasSupported: false,
+    cMapUrl: new URL("cmaps/", PDFJS).href, cMapPacked: true,
+    standardFontDataUrl: new URL("standard_fonts/", PDFJS).href, wasmUrl: new URL("wasm/", PDFJS).href
   });
   return { lib, task };
 }
 
-async function toDocx(file) {
-  if (!isPdf(file)) return file;
-  if (file.size > 30 * 1024 * 1024) throw new Error('Для импорта PDF нужен файл до 30 МБ.');
+const OCR_LIMIT = 25;
+const PDF_LIMIT = 200;
+const PDF_BYTES = 30 * 1024 * 1024;
+const info = new WeakMap();
+let ocrModule;
+function loadOcr() {
+  if (!ocrModule) ocrModule = new Promise((resolve, reject) => {
+    const script = document.createElement('script');
+    script.src = new URL('sto-ocr.js', ROOT).href;
+    script.onload = () => global.StoOcr ? resolve(global.StoOcr) : reject(new Error('Модуль распознавания не загрузился.'));
+    script.onerror = () => { script.remove(); reject(new Error('Модуль распознавания не загрузился. Повторите попытку.')); };
+    document.head.appendChild(script);
+  }).catch(error => { ocrModule = null; throw error; });
+  return ocrModule;
+}
+
+function useful(text) {
+  return (text.match(/[\p{L}\p{N}]/gu) || []).length;
+}
+function asParagraphs(text) {
+  return text.replace(/\r/g, '').replace(/\u00ad\n/g, '').split(/\n[\t ]*\n+/)
+    .map(p => p.replace(/\s+/g, ' ').trim()).filter(Boolean);
+}
+function label(progress) {
+  const { phase, page, total, fraction } = progress;
+  if (phase === 'load') return 'Загружаю модуль распознавания…';
+  if (phase === 'text') return 'Читаю PDF: страница ' + page + ' из ' + total;
+  if (phase === 'contrast') return 'Улучшаю контраст страницы ' + page + ' из ' + total + '…';
+  if (phase === 'rotate') return 'Проверяю поворот страницы ' + page + ' из ' + total + '…';
+  return 'Распознаю страницу ' + page + ' из ' + total +
+    (Number.isFinite(fraction) ? ' · ' + Math.min(100, Math.max(0, Math.round(fraction * 20) * 5)) + '%' : '…');
+}
+function summary(result) {
+  if (!result) return '';
+  const out = [];
+  if (result.ocr.length) out.push('OCR: ' + result.ocr.length + ' стр., русский и английский.');
+  if (result.review.length) {
+    const numbers = result.review.slice(0, 10).join(', ') + (result.review.length > 10 ? ' и другие' : '');
+    out.push('Сверьте с оригиналом страницы ' + numbers + ': на них часть текста могла не распознаться.');
+  }
+  return out.join(' ');
+}
+
+async function readUserPdf(file, { onProgress, signal } = {}) {
+  if (file.size > PDF_BYTES) throw new Error('Для импорта PDF нужен файл до 30 МБ.');
+  const guard = () => { if (signal?.aborted) throw new DOMException('Импорт отменён.', 'AbortError'); };
+  guard();
+  let ocr;
   const { lib, task } = await openPdf(await file.arrayBuffer());
+  const stop = () => {
+    void task.destroy().catch(() => {});
+    if (ocr) void ocr.destroy();
+  };
+  signal?.addEventListener('abort', stop, { once: true });
   try {
+    guard();
     const pdf = await task.promise;
-    if (pdf.numPages > 200) throw new Error('Импорт поддерживает PDF до 200 страниц. Для более длинной работы загрузите DOCX.');
+    if (pdf.numPages > PDF_LIMIT) throw new Error('Импорт поддерживает PDF до ' + PDF_LIMIT + ' страниц. Разделите файл или загрузите DOCX.');
     const pages = [];
-    const needOcr = [];
+    const result = { pages, ocr: [], review: [] };
+    const emit = (phase, page, fraction) => { if (!signal?.aborted) onProgress?.({ phase, page, total: pdf.numPages, fraction }); };
+    let scanned = 0;
     for (let i = 1; i <= pdf.numPages; i++) {
+      guard();
+      emit('text', i);
       const page = await pdf.getPage(i);
-      const { items } = await page.getTextContent();
-      const lines = linesOf(items);
-      if (!lines.length) {
-        const { fnArray } = await page.getOperatorList();
-        if (fnArray.some(op => [lib.OPS.paintImageXObject, lib.OPS.paintInlineImageXObject, lib.OPS.paintImageMaskXObject,
-          lib.OPS.paintJpegXObject, lib.OPS.constructPath].includes(op))) needOcr.push(i);
-      }
-      const height = page.view[3] - page.view[1];
-      while (lines.length > 1) {
-        const last = lines.at(-1);
-        if (!/^\d{1,4}$/.test(last.text.trim()) || last.y - page.view[1] > height * .08) break;
-        lines.pop();
-      }
-      pages.push(paragraphsOf(lines, page.view[2] - page.view[0]));
-      page.cleanup();
+      try {
+        const { items } = await page.getTextContent();
+        const lines = linesOf(items);
+        const height = page.view[3] - page.view[1];
+        while (lines.length) {
+          const last = lines.at(-1);
+          if (!/^\d{1,4}$/.test(last.text.trim()) || last.y - page.view[1] > height * .08) break;
+          lines.pop();
+        }
+        let paragraphs = paragraphsOf(lines, page.view[2] - page.view[0]);
+        const nativeCount = useful(paragraphs.join(' '));
+        if (nativeCount < 18) {
+          const { fnArray } = await page.getOperatorList();
+          const visual = [lib.OPS.paintImageXObject, lib.OPS.paintInlineImageXObject, lib.OPS.paintImageMaskXObject,
+            lib.OPS.paintImageXObjectRepeat, lib.OPS.paintInlineImageXObjectGroup, lib.OPS.constructPath]
+            .filter(Number.isInteger);
+          if (fnArray.some(op => visual.includes(op))) {
+            if (++scanned > OCR_LIMIT) throw new Error('За раз можно распознать до ' + OCR_LIMIT + ' страниц без текста. Разделите PDF на части.');
+            if (!ocr) {
+              emit('load', i);
+              const module = await loadOcr();
+              guard();
+              ocr = await module.create();
+            }
+            guard();
+            emit('ocr', i, 0);
+            const rec = await ocr.recognize(page, (phase, progress) => emit(phase, i, progress));
+            guard();
+            const recovered = asParagraphs(rec.text);
+            if (useful(recovered.join(' ')) > nativeCount) {
+              paragraphs = recovered;
+              result.ocr.push(i);
+              if (rec.confidence < 72) result.review.push(i);
+            } else if (nativeCount === 0 || rec.confidence < 60) result.review.push(i);
+          }
+        }
+        pages.push(paragraphs);
+      } finally { page.cleanup(); }
     }
-    if (needOcr.length || !pages.some(p => p.length)) {
-      throw new Error((needOcr.length ? 'Без текстового слоя страницы ' + needOcr.slice(0, 10).join(', ') + (needOcr.length > 10 ? ' и другие' : '') + '. ' : '') +
-        'Для сканов нужен PDF с распознанным текстом или исходный DOCX.');
-    }
-    const body = pages.flatMap((lines, index) => lines.map((line, i) =>
-      '<w:p>' + (index > 0 && i === 0 ? '<w:pPr><w:pageBreakBefore/></w:pPr>' : '') +
-      '<w:r><w:t xml:space="preserve">' + xml(line) + '</w:t></w:r></w:p>')).join('');
-    const blob = await global.StoTools.docxFromBody(body);
-    return new File([blob], file.name, { type: blob.type, lastModified: file.lastModified });
+    if (!pages.some(p => p.length)) throw new Error('Не удалось распознать текст. Попробуйте более чёткий скан без размытия, теней и сильного перекоса.');
+    return result;
   } catch (error) {
+    guard();
     if (error.name === 'PasswordException') throw new Error('PDF защищён паролем. Откройте его и сохраните копию без пароля или загрузите DOCX.');
     if (error.name === 'InvalidPDFException') throw new Error('Не удалось прочитать PDF. Проверьте, что файл открывается в просмотрщике.');
     throw error;
   } finally {
+    signal?.removeEventListener('abort', stop);
+    if (ocr) await ocr.destroy();
     await task.destroy().catch(() => {});
   }
 }
-global.StoInput = { accepts, isPdf, stem, pdfNote, toDocx, openPdf };
+
+async function toDocx(file, options) {
+  if (!isPdf(file)) return file;
+  const result = await readUserPdf(file, options);
+  const body = result.pages.flatMap((lines, index) => lines.map((line, i) =>
+    '<w:p>' + (index > 0 && i === 0 ? '<w:pPr><w:pageBreakBefore/></w:pPr>' : '') +
+    '<w:r><w:t xml:space="preserve">' + xml(line) + '</w:t></w:r></w:p>')).join('');
+  const blob = await global.StoTools.docxFromBody(body);
+  const output = new File([blob], file.name, { type: blob.type, lastModified: file.lastModified });
+  info.set(output, summary(result));
+  return output;
+}
+const note = file => [info.get(file), pdfNote].filter(Boolean).join(' ');
+global.StoInput = { accepts, isPdf, stem, pdfNote, toDocx, openPdf, readUserPdf, label, note, summary };
 })(window);

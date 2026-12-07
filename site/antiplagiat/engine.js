@@ -549,11 +549,16 @@ async function gostCheck(buf) {
 }
 
 /** Текст из файла, который выбрал человек: .docx, .pdf, .txt. */
-async function readFile(file) {
-  const name = file.name.toLowerCase(), buf = await file.arrayBuffer();
+async function readFile(file, options) {
+  const name = file.name.toLowerCase();
+  if (name.endsWith('.pdf')) {
+    const input = global.StoInput;
+    const result = await input.readUserPdf(file, options);
+    return { text: result.pages.map(page => page.join('\n')).join('\n\n'), flags: {}, pdfNote: input.summary(result) };
+  }
+  const buf = await file.arrayBuffer();
   if (/\.(doc|rtf|odt|pages)$/.test(name)) throw new Error('Этот формат не поддерживается. Сохраните документ как .docx или .pdf.');
   if (name.endsWith('.docx')) { const r = await docxToText(buf); try { r.gost = await gostCheck(buf); } catch (e) { r.gost = null; } return r; }
-  if (name.endsWith('.pdf')) return { text: await pdfToText(buf, 400), flags: {} };
   return { text: decodeBytes(buf, ''), flags: {} };
 }
 

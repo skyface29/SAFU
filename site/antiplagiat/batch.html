@@ -41,7 +41,7 @@
 
   <div class="drop" id="drop">
     <b>Перетащи работы сюда</b>
-    <small>DOCX или PDF с текстовым слоем. Можно выбрать сразу несколько.</small>
+    <small>DOCX, PDF или сканы в PDF. Можно выбрать сразу несколько.</small>
     <input type="file" id="file" accept=".docx,.pdf" multiple hidden>
   </div>
 
@@ -67,15 +67,15 @@ const drop = $('#drop'), input = $('#file'), list = $('#list'), sum = $('#sum'),
 let busy = false;
 let downloadUrls = [];
 
-async function one(file){
-  const source = await StoInput.toDocx(file);
+async function one(file, onProgress){
+  const source = await StoInput.toDocx(file, { onProgress });
   const buf = await source.arrayBuffer();
   const r = await Formatter.formatDocx(buf, { profile:'safu', toc:true, typography:true, pageNumbers:true, size:14, unwrap:!StoInput.isPdf(file) });
   const out = await r.blob.arrayBuffer();
   const ins = await StoInspect.inspect(out, { size:14, binding:false });
   const errs = ins.issues.length, warns = (ins.warnings||[]).length;
   const score = ins.score != null ? ins.score : (errs ? 60 : 100);
-  return { file, blob:r.blob, ins, errs, warns, score, grade:ins.grade || '' };
+  return { file, pdfNote: StoInput.isPdf(file) ? StoInput.note(source) : "", blob:r.blob, ins, errs, warns, score, grade:ins.grade || '' };
 }
 
 function row(x, index){
@@ -83,7 +83,7 @@ function row(x, index){
   const url = URL.createObjectURL(x.blob);
   downloadUrls.push(url);
   const name = StoInput.stem(x.file.name);
-  return '<tr><td class="name">' + esc(name) + '<small>' + esc(x.grade || '') + '</small>' + (StoInput.isPdf(x.file) ? '<small>' + esc(StoInput.pdfNote) + '</small>' : '') + '</td>' +
+  return '<tr><td class="name">' + esc(name) + '<small>' + esc(x.grade || '') + '</small>' + (x.pdfNote ? '<small>' + esc(x.pdfNote) + '</small>' : '') + '</td>' +
     '<td><span class="score ' + cls + '">' + x.score + '%</span></td>' +
     '<td>' + (x.errs ? '<span class="tag e">' + x.errs + ' ошиб.</span>' : '<span class="tag">без ошибок</span>') + (x.warns ? '<span class="tag w">' + x.warns + ' рек.</span>' : '') + '</td>' +
     '<td><a class="dl" href="' + url + '" download="' + esc(name) + ' (СТО САФУ).docx">DOCX</a> <button type="button" data-pdf="' + index + '">PDF / печать</button> ' +
@@ -93,14 +93,18 @@ function row(x, index){
 async function handle(files){
   if(busy) return; busy = true; errBox.textContent = '';
   const arr = [...files].filter(StoInput.accepts).slice(0, 20);
-  if(!arr.length){ errBox.textContent = 'Нужны файлы DOCX или PDF с текстовым слоем.'; busy = false; return; }
+  if(!arr.length){ errBox.textContent = 'Нужны файлы DOCX или PDF.'; busy = false; return; }
   downloadUrls.forEach(url => URL.revokeObjectURL(url));
   downloadUrls = [];
-  list.innerHTML = '<p class="muted" id="proc">Проверяю 0 из ' + arr.length + '…</p>';
+  list.innerHTML = '<p class="muted" id="proc" role="status">Проверяю 0 из ' + arr.length + '…</p>';
   const rows = [];
   for(let i = 0; i < arr.length; i++){
     $('#proc').textContent = 'Проверяю ' + (i+1) + ' из ' + arr.length + '…';
-    try{ rows.push(await one(arr[i])); }
+    try{ rows.push(await one(arr[i], state => {
+      const status = $('#proc');
+      const label = 'Файл ' + (i+1) + ' из ' + arr.length + ' · ' + StoInput.label(state);
+      if (status.textContent !== label) status.textContent = label;
+    })); }
     catch(e){ rows.push({ file: arr[i], error: String(e && e.message || e) }); }
   }
   const ok = rows.filter(r => !r.error);
