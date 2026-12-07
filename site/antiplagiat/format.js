@@ -25,6 +25,7 @@ const STRUCT_SAFU = ['лист для замечаний', 'реферат', 'а
   'перечень сокращений и обозначений', 'список сокращений', 'введение', 'заключение', 'выводы', 'заключение/выводы',
   'список использованных источников', 'список использованной литературы', 'список литературы', 'список источников',
   'библиографический список', 'список использованных источников и литературы', 'литература', 'приложения',
+  'задание', 'задание на курсовую работу', 'задание на курсовой проект', 'задание на выпускную квалификационную работу',
   'информация об использовании технологий искусственного интеллекта',
   'информация об использовании технологий искусственного интеллекта (ии)'];
 
@@ -41,9 +42,9 @@ const PROFILES = {
     foot: { size: 10 },
     listing: { size: 10 },
     appendix: { line: 1, after: 12 },
-    hideNumbersOn: ['лист для замечаний', 'реферат', 'аннотация', 'abstract'],
+    hideNumbersOn: ['задание', 'задание на курсовую работу', 'задание на курсовой проект', 'задание на выпускную квалификационную работу', 'лист для замечаний', 'реферат', 'аннотация', 'abstract'],
     bibTitle: 'Список использованных источников', tocTitle: 'Оглавление', listsDash: true,
-    source: 'СТО САФУ 2026 «Методические указания по оформлению и изложению документов образовательной и научной деятельности обучающихся»'
+    source: 'СТО САФУ 2026 «Общие требования к оформлению и изложению документов учебной деятельности обучающихся»'
   },
   gost: {
     id: 'gost', name: 'ГОСТ 7.32-2017 (любой вуз)', short: 'ГОСТ 7.32',
@@ -527,8 +528,8 @@ const isBibName = n => /^(список|библиографическ|литер
 const isTocName = n => n === 'содержание' || n === 'оглавление';
 const APPX = /^приложение\s+([А-ЯA-Z](?:\.\d+)?|\d+)(?=[\s.:]|$)/i;
 const HEAD_NUM = /^(?:(глава|раздел|часть)\s+)?(\d{1,2}(?:\.\d{1,2}){0,3})\.?(\s+|(?=[А-ЯЁA-Z]))(\S.*)$/i;
-const FIG = /^(рис(?:унок|\.)?)\s*([А-ЯA-Z]?\.?\s?\d+(?:[.\-]\d+)?)\s*[.\-–—:]?\s*(.*)$/i;
-const TAB = /^(таблица|табл\.)\s*([А-ЯA-Z]?\.?\s?\d+(?:[.\-]\d+)?)\s*[.\-–—:]?\s*(.*)$/i;
+const FIG = /^(рис(?:унок|\.)?)\s*(?:№\s*)?([А-ЯЁA-Z]?\.?\s?\d+(?:[.\-]\d+)?)\s*[.\-–—:]?\s*(.*)$/i;
+const TAB = /^(таблица|табл\.)\s*(?:№\s*)?([А-ЯЁA-Z]?\.?\s?\d+(?:[.\-]\d+)?)\s*[.\-–—:]?\s*(.*)$/i;
 const MONO = /courier|consolas|mono|menlo|lucida console|source code/i;
 /** Последняя строка титула: «Архангельск 2026», «Северодвинск, 2025 г.» */
 const CITY_YEAR = /^[А-ЯЁ][а-яё-]+,?\s+(?:19|20)\d\d(?:\s*г\.?)?$/;
@@ -560,6 +561,58 @@ const plainPara = p => p.localName === 'p' && !hasDrawing(p) && !hasMath(p) && !
 const pStyleOf = p => attr(kid(kid(p, 'pPr'), 'pStyle'), 'val') || '';
 const jcOf = p => attr(kid(kid(p, 'pPr'), 'jc'), 'val') || '';
 const boldOf = p => { let b = 0, all = 0; for (const r of ownRuns(p)) { const n = kids(r, 't').reduce((s, t) => s + t.textContent.length, 0); all += n; const rp = kid(r, 'rPr'); if (rp && kid(rp, 'b') && !['0', 'false'].includes(attr(kid(rp, 'b'), 'val'))) b += n; } return all ? b / all : 0; };
+// Move only a plainly worded caption whose only adjacent object is unclaimed.
+const PICTURE_LABEL = /^(?:рисунок|рис\.)\s*\S[\s\S]*$/iu;
+const TABLE_LABEL = /^(?:таблица|табл\.)\s*\S[\s\S]*$/iu;
+const CAPTION_DELIMITER = /^(?:рисунок|рис\.|таблица|табл\.)\s*(?:№\s*)?(?:[А-ЯЁA-Z]\s*\.\s*)?\d+(?:[.\-]\d+)*\s*[.:–—-]\s*(?=[^\d\s])\S/iu;
+const annotation = p => p && [...p.childNodes].some(n => n.nodeType===1 &&
+  (n.namespaceURI!==W || !['pPr','r','proofErr'].includes(n.localName)));
+const drawingBlock = p => p?.localName==='p' && hasDrawing(p) && paraText(p).trim().length<4;
+function adjacentVisual(B,index,step) {
+  const block=B[index];
+  for(let n=1;n<=3;n++){
+    const p=B[index+step*n];
+    if(!p || p.parentNode!==block.parentNode) return null;
+    if(p.localName==='tbl'||drawingBlock(p)) return p;
+    if(!plainPara(p)||annotation(p)||paraText(p).trim()) return null;
+  }
+  return null;
+}
+function repairCaptionOrder(body) {
+  const B=blocks(body), claims=new Map(), fixed={figures:0,tables:0};
+  for(let i=0;i<B.length;i++){
+    const p=B[i];
+    if(!plainPara(p)||annotation(p)||ownRuns(p).some(r=>kids(r).some(x=>
+      x.namespaceURI!==W || !['rPr','t','tab','br','noBreakHyphen','lastRenderedPageBreak'].includes(x.localName)))) continue;
+    const text=paraText(p).replace(/\s+/gu,' ').trim();
+    if(text.length>260 || !CAPTION_DELIMITER.test(text)) continue;
+    const shape=PICTURE_LABEL.test(text)&&FIG.test(text)?drawingBlock:TABLE_LABEL.test(text)&&TAB.test(text)?b=>b?.localName==='tbl':null;
+    if(!shape) continue;
+    const left=adjacentVisual(B,i,-1),right=adjacentVisual(B,i,1);
+    // A caption already next to an object on its standard side wins; do not steal it.
+    const picture=shape===drawingBlock, correct=picture?left:right, opposite=picture?right:left;
+    const target=shape(correct)?correct:shape(opposite)?opposite:null;
+    if(!target) continue;
+    const add=(node,move)=>{
+      const candidates=claims.get(node)||[];
+      candidates.push({p,picture,move});
+      claims.set(node,candidates);
+    };
+    add(target,target!==correct);
+    // If both sides have objects of the same kind, block any other moves for either.
+    if(shape(correct)&&shape(opposite)) add(opposite,false);
+  }
+  for(const [target,list] of claims){
+    if(list.length!==1||!list[0].move) continue;
+    const {p,picture}=list[0], parent=target.parentNode;
+    const pr=kid(target,'pPr');
+    if(pr && (kid(pr,'sectPr') || kid(pr,'pageBreakBefore')) ||
+      [...target.getElementsByTagNameNS(W,'br')].some(b=>['page','column'].includes(attr(b,'type')))) continue;
+    parent.insertBefore(p,picture?target.nextSibling:target);
+    fixed[picture?'figures':'tables']++;
+  }
+  return fixed;
+}
 /** Абзац разрезать по позиции в тексте (только абзацы из одного текста, без табуляций и разрывов). */
 function splitParaAt(p, off) {
   const q = p.cloneNode(true);
@@ -663,6 +716,32 @@ async function formatOnce(buf, opts) {
 
   const doc = parse('word/document.xml');
   if (!doc || doc.getElementsByTagName('parsererror').length) throw new Error('Не удалось прочитать документ. Сохраните его в Word как .docx и попробуйте снова.');
+  // Some browser export tools omit the Word style part. Headings still need real outline styles.
+  function ensureWordPartLink(part) {
+    const relPath='word/_rels/document.xml.rels';
+    if(!get(relPath)) putText(relPath,'<Relationships xmlns="'+PKG_REL+'"/>');
+    const rels=parse(relPath), root=rels.documentElement;
+    const existing=[...root.getElementsByTagNameNS(PKG_REL,'Relationship')];
+    const type='http://schemas.openxmlformats.org/officeDocument/2006/relationships/'+part;
+    if(!existing.some(r=>r.getAttribute('Type')===type)){
+      const ids=new Set(existing.map(r=>r.getAttribute('Id')));
+      let seq=1;while(ids.has('rIdStoPart'+seq)) seq++;
+      const rel=rels.createElementNS(PKG_REL,'Relationship');
+      rel.setAttribute('Id','rIdStoPart'+seq);rel.setAttribute('Type',type);rel.setAttribute('Target',part+'.xml');
+      root.appendChild(rel);put(relPath,rels);
+    }
+    const ct=parse('[Content_Types].xml'), full='/word/'+part+'.xml';
+    if(ct && ![...ct.getElementsByTagNameNS(CT_NS,'Override')].some(x=>x.getAttribute('PartName')===full)) {
+      const ov=ct.createElementNS(CT_NS,'Override');
+      ov.setAttribute('PartName',full);
+      ov.setAttribute('ContentType','application/vnd.openxmlformats-officedocument.wordprocessingml.'+part+'+xml');
+      ct.documentElement.appendChild(ov);put('[Content_Types].xml',ct);
+    }
+  }
+  if(!get('word/styles.xml')){
+    putText('word/styles.xml','<w:styles xmlns:w="'+W+'"><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style></w:styles>');
+    ensureWordPartLink('styles');
+  }
   const stylesDoc = parse('word/styles.xml');
   const St = buildStyles(stylesDoc);
   const body = doc.getElementsByTagNameNS(W, 'body')[0];
@@ -673,6 +752,12 @@ async function formatOnce(buf, opts) {
   if (opts.unwrap !== false) stats.unwrap = unwrapPdf(body);
   // титульный лист собран сайтом из шапки «Практическая работа №10 / тема» — сама шапка в тексте больше не нужна
   if (opts.titleXml && opts.dropHeader) { const hp = headerParas(blocks(body)); for (const p of hp) p.parentNode.removeChild(p); stats.headerDropped = hp.length; }
+
+  if(prof.id==='safu') {
+    const repaired=repairCaptionOrder(body);
+    stats.figMoved=repaired.figures;
+    stats.tabMoved=repaired.tables;
+  }
 
   /* ---------- 1. классификация ---------- */
   let B = blocks(body);
@@ -705,7 +790,8 @@ async function formatOnce(buf, opts) {
     return true;
   };
   // рисунок перед подписью: пропускаем пустые абзацы между ними
-  const prevDrawing = i => { for (let k = i - 1; k >= 0 && k >= i - 3; k--) { const b = B[k]; if (b.localName !== 'p') return false; if (hasDrawing(b)) return true; if (paraText(b).trim()) return false; } return false; };
+  const prevDrawing=i=>drawingBlock(adjacentVisual(B,i,-1));
+  const nextTable=i=>adjacentVisual(B,i,1)?.localName==='tbl';
   let chapterNum = null;   // номер текущей главы «3 …»: подраздел «8.5» внутри неё — это пункт, а не заголовок
   B.forEach((b, i) => {
     if (b.localName === 'tbl') { info.set(b, { kind: 'table' }); return; }
@@ -719,8 +805,10 @@ async function formatOnce(buf, opts) {
     else if (hasMath(b) && text.replace(/\(\s*[\dА-ЯA-Z.]+\s*\)/g, '').trim().length < 4) x.kind = 'formula';
     else if (structName(text, raw) && !titleWord(structName(text, raw), i)) { x.kind = 'struct'; x.name = structName(text, raw); }
     else if (APPX.test(text) && text.length < 90 && !/\t|\.{3,}|…/.test(raw)) x.kind = 'appendix';
-    else if (FIG.test(text) && text.length < 300 && !/^рис\S*\s+\d+\s+[а-яё]/.test(text) && /^рис/i.test(text) && (prevDrawing(i) || /^рисунок\s/i.test(text) && text.length < 200)) x.kind = 'figcap';
-    else if (TAB.test(text) && text.length < 300 && (B[i + 1] && B[i + 1].localName === 'tbl' || B[i + 2] && B[i + 2].localName === 'tbl' && !paraText(B[i + 1]).trim())) x.kind = 'tabcap';
+    else if (FIG.test(text) && text.length < 300 && /^рис/i.test(text) &&
+      (CAPTION_DELIMITER.test(text) || !/^рис\S*\s+\d+\s+[а-яё]/.test(text)) &&
+      (prevDrawing(i) || /^рисунок\s/i.test(text) && text.length < 200)) x.kind = 'figcap';
+    else if (TAB.test(text) && text.length < 300 && nextTable(i)) x.kind = 'tabcap';
     else if (monoShare(b) > .8 || codeStyle(b)) x.kind = 'listing';
     else {
       const lvl = styleLevel(b), m = HEAD_NUM.exec(text), bold = boldShare(b);
@@ -731,6 +819,12 @@ async function formatOnce(buf, opts) {
       // «8.1 Каково различие между dpkg и apt?» — вопрос (контрольные вопросы, билеты), а не подраздел: заголовок вопросом не кончается
       else if (m && short && /^[А-ЯЁA-Z]/.test(m[4]) && !BIBLIKE.test(text) && !/\?$/.test(text) && (bold > .6 || lvl || (!/[.!?]$/.test(text) && text.length < 120) )) { x.kind = 'head'; x.level = m[1] ? 1 : m[2].split('.').length; x.num = m; }
       else if (short && !/[.!?]$/.test(text) && text.length < 90 && (bold > .8 && isAllCaps(text))) { x.kind = 'head'; x.level = 1; }
+      else if (prof.id==='safu' && short && !kid(kid(b,'pPr'),'numPr') && !hasDrawing(b) &&
+        /^(?:ход работы|материалы и методы|методика исследования|результаты (?:эксперимента|исследования|работы)|теоретическая часть|практическая часть)$/iu.test(text) &&
+        B.slice(i+1,i+4).find(n=>n.localName==='tbl'||(n.localName==='p'&&(paraText(n).trim()||hasDrawing(n)))) &&
+        (i===0 || B.slice(0,i).some(n=>info.get(n).kind==='struct'||info.get(n).text?.length>=55))) {
+        x.kind='head'; x.level=1; stats.recoveredHeads=(stats.recoveredHeads||0)+1;
+      }
       // «3. Подготовка к работе: / 3.1 Повторить материалы лекции / 3.2 Ознакомиться с литературой» — это пункты, а не подразделы:
       // перед подразделом не бывает строки с двоеточием, а пункты идут подряд с тем же номером раздела
       if (x.kind === 'head' && x.num && x.num[2].includes('.') && !lvl) {
@@ -782,6 +876,19 @@ async function formatOnce(buf, opts) {
       let cut = 0;
       for (let k = 0; k < long; k++) { const b = B[k]; if (b.localName === 'p' && ([...b.getElementsByTagNameNS(W, 'br')].some(e => attr(e, 'type') === 'page') || kid(kid(b, 'pPr'), 'pageBreakBefore') || kid(kid(b, 'pPr'), 'sectPr'))) cut = k + 1; }
       titleEnd = cut;
+    }
+  }
+  // Do not discard an author's introduction, data or figure when a document has no real cover.
+  if(opts.titleXml && titleEnd>0) {
+    const front=B.slice(0,titleEnd), texts=front.map(b=>info.get(b).text||''), joined=texts.join(' ');
+    const institution=/министерств|университет|высшая школа|(?:^|\s)сафу(?=[\s.,]|$)/iu.test(joined);
+    const namedCover=texts.some(t=>/^титульный лист$/iu.test(t));
+    const city=texts.some(t=>CITY_YEAR.test(t));
+    const author=texts.some(t=>/^(?:выполнил|выполнила|проверил|преподаватель|студент|руководитель)(?=[\s:]|$)|(?:группа|шифр)\s+\S/iu.test(t));
+    const confirmed=(institution&&(city||author))||(namedCover&&(city||author));
+    if(!confirmed){
+      titleEnd=0;
+      notes.push('Старый титульный блок не опознан однозначно: вводный текст сохранён после нового титульного листа.');
     }
   }
   let zone = 'title';
@@ -838,7 +945,7 @@ async function formatOnce(buf, opts) {
       const tblPr = ensure(tbl, 'tblPr');
       const hasMathInside = tbl.getElementsByTagNameNS(M_NS, 'oMath').length > 0;
       const brd = kid(tblPr, 'tblBorders'), styled = !!kid(tblPr, 'tblStyle');
-      const visible = styled || (brd && kids(brd).some(e => !['nil', 'none'].includes(attr(e, 'val'))));
+      const visible = prof.id === 'safu' || styled || (brd && kids(brd).some(e => !['nil', 'none'].includes(attr(e, 'val'))));
       if (!hasMathInside) {
         ensure(tblPr, 'jc', { val: 'center' }); drop(tblPr, 'tblInd');
         if (visible) {
@@ -850,12 +957,12 @@ async function formatOnce(buf, opts) {
       }
       const rows = kids(tbl, 'tr');
       rows.forEach((tr, ri) => {
-        if (ri === 0 && rows.length > 2 && !hasMathInside) ensure(ensure(tr, 'trPr'), 'tblHeader');
+        if (ri === 0 && (rows.length > 1 || prof.id === 'safu') && !hasMathInside) ensure(ensure(tr, 'trPr'), 'tblHeader');
         for (const p of tr.getElementsByTagNameNS(W, 'p')) {
           const pPr = pPrOf(p);
           if (hasMath(p)) { runsOf(p, r => setRun(r, prof, null)); continue; }
           setSpacing(pPr, 0, 0, 1); setIndent(pPr, 0, 0); drop(pPr, 'pageBreakBefore');
-          if (ri === 0 && rows.length > 1) setJc(pPr, 'center');
+          if (ri === 0 && (rows.length > 1 || prof.id === 'safu')) setJc(pPr, 'center');
           runsOf(p, r => setRun(r, prof, cellSize, { keepFont: MONO.test(attr(kid(kid(r, 'rPr'), 'rFonts'), 'ascii') || '') }));
           if (opts.typography) fixTypography(p, stats);
         }
@@ -979,7 +1086,7 @@ async function formatOnce(buf, opts) {
         let num = m[2].replace(/\s/g, '').replace(/-/g, '.'), title = (m[3] || '').replace(/\.\s*$/, '').trim();
         if (title) title = title[0].toUpperCase() + title.slice(1);
         setParaText(p, prof.tab.word + ' ' + num + (title ? prof.tab.sep + title : ''));
-        setSpacing(pPr, x.afterTable ? prof.tab.afterTable : prof.tab.before, prof.tab.after, 1); setIndent(pPr, 0, 0); setJc(pPr, 'left');
+        setSpacing(pPr, x.afterTable && prof.id !== 'safu' ? prof.tab.afterTable : prof.tab.before, prof.tab.after, 1); setIndent(pPr, 0, 0); setJc(pPr, 'left');
         ensure(pPr, 'keepNext'); ensure(pPr, 'keepLines');
         runsOf(p, r => setRun(r, prof, size, { bold: false, italic: false, underline: false }));
         return;
@@ -1145,7 +1252,7 @@ async function formatOnce(buf, opts) {
     B = blocks(body);
   }
   const tocHead = B.find(b => { const x = info.get(b); return x && x.kind === 'struct' && isTocName(x.name); });
-  if (tocHead && !tocField && opts.toc) {
+  if (tocHead && !tocField) {
     // оглавление набрано вручную: номера страниц в нём почти всегда неверны — заменяем на автоматическое
     const old = [];
     const normToc = t => t.toLowerCase().replace(/[^а-яёa-z0-9]+/g, '');
@@ -1158,7 +1265,7 @@ async function formatOnce(buf, opts) {
       old.push(B[k]);
     }
     const next = B[B.indexOf(tocHead) + 1 + old.length];
-    if (next) {
+    if (next && tocItems(next).length) {
       for (const p of old) { p.parentNode.removeChild(p); info.delete(p); }
       if (insertToc(next)) { stats.tocRebuilt = true; }
       B = blocks(body);
@@ -1197,10 +1304,45 @@ async function formatOnce(buf, opts) {
     setAttrs(sz, land ? { w: 16838, h: 11906, orient: 'landscape' } : { w: 11906, h: 16838, orient: null, code: null });
     const m = ensure(s, 'pgMar');
     const T = Math.round(margins.top * TW_MM), Bm = Math.round(margins.bottom * TW_MM), L = Math.round(margins.left * TW_MM), Rr = Math.round(margins.right * TW_MM);
-    setAttrs(m, land ? { top: Rr, right: Bm, bottom: L, left: T } : { top: T, right: Rr, bottom: Bm, left: L });
+    setAttrs(m, land && prof.id !== 'safu' ? { top: Rr, right: Bm, bottom: L, left: T } : { top: T, right: Rr, bottom: Bm, left: L });
     setAttrs(m, { header: 709, footer: 567, gutter: 0 });
   };
   for (const s of allSects()) setPage(s);
+
+  if (prof.id === 'safu') {
+    // Limit inline pictures to the text area of their own section.
+    // The picture part and its crop stay intact.
+    let section = lastSect;
+    let wideTables = 0;
+    for (const block of [...blocks(body)].reverse()) {
+      section = kid(kid(block, 'pPr'), 'sectPr') || section;
+      const sz = kid(section, 'pgSz'), mar = kid(section, 'pgMar');
+      const width = +attr(sz, 'w') - +attr(mar, 'left') - +attr(mar, 'right');
+      const height = +attr(sz, 'h') - +attr(mar, 'top') - +attr(mar, 'bottom');
+      if (block.localName === 'tbl') {
+        const gridWidth = kids(kid(block, 'tblGrid'), 'gridCol').reduce((total, col) => total + (+attr(col, 'w') || 0), 0);
+        const tableWidth = kid(kid(block, 'tblPr'), 'tblW');
+        const fixed = attr(tableWidth, 'type') === 'dxa' ? +attr(tableWidth, 'w') : 0;
+        if (Math.max(fixed, gridWidth) > width + 20) wideTables++;
+        continue;
+      }
+      for (const inline of block.getElementsByTagNameNS(WP_NS, 'inline')) {
+        const extent = inline.getElementsByTagNameNS(WP_NS, 'extent')[0];
+        if (!extent || !inline.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/picture', 'pic').length) continue;
+        const cx = +extent.getAttribute('cx'), cy = +extent.getAttribute('cy');
+        if (!(cx > 0 && cy > 0)) continue;
+        const scale = Math.min(width * 635 / cx, (height - 1100) * 635 / cy);
+        if (!(scale > 0 && scale < 1)) continue;
+        const transform = inline.getElementsByTagNameNS('http://schemas.openxmlformats.org/drawingml/2006/main', 'xfrm')[0];
+        for (const dims of [extent, [...(transform?.children || [])].find(el => el.localName === 'ext')]) {
+          if (!dims) continue;
+          for (const axis of ['cx', 'cy']) dims.setAttribute(axis, String(Math.round(+dims.getAttribute(axis) * scale)));
+        }
+        stats.scaledPictures = (stats.scaledPictures || 0) + 1;
+      }
+    }
+    if (wideTables) notes.push(`Таблиц шире текстового поля: ${wideTables}. Перестройте их или разместите на альбомных листах (п. 4.9.7–4.9.10 СТО).`);
+  }
 
   if (opts.pageNumbers) {
     // отдельный колонтитул с номером страницы по центру внизу
@@ -1222,9 +1364,21 @@ async function formatOnce(buf, opts) {
 
     // где начинается нумерация: с содержания (СТО САФУ) или сразу после титула (ГОСТ)
     B = blocks(body);
-    let numStart = B.findIndex((b, i) => { const x = info.get(b); return x && x.kind === 'struct' && !prof.hideNumbersOn.includes(x.name); });
-    if (numStart < 0) numStart = B.findIndex(b => { const x = info.get(b); return x && x.zone !== 'title'; });
-    const hasTitle = B.slice(0, Math.max(0, numStart)).some(b => { const x = info.get(b); return x && x.zone === 'title' && x.kind !== 'empty'; }) || numStart > 0;
+    const structAt = (predicate) => B.findIndex(b => {
+      const x = info.get(b);
+      return x && x.kind === 'struct' && predicate(x.name);
+    });
+    let numStart = prof.id === 'safu' ? structAt(isTocName) : -1;
+    if (numStart < 0) numStart = structAt(name => !prof.hideNumbersOn.includes(name));
+    if (numStart < 0 && structAt(name => prof.hideNumbersOn.includes(name)) < 0) {
+      numStart = B.findIndex(b => {
+        const x = info.get(b);
+        return x && x.zone === 'main' && (x.kind === 'head' || x.kind === 'body');
+      });
+    }
+    const firstNumbered = B[numStart] || null;
+    const hasTitle = numStart > 0;
+    let beforeNumbersEnd = null;
     if (numStart > 0 && hasTitle) {
       const prev = B[numStart - 1];
       const prevSect = prev.localName === 'p' && kid(kid(prev, 'pPr'), 'sectPr');
@@ -1237,36 +1391,37 @@ async function formatOnce(buf, opts) {
         let holder = prev;
         if (prev.localName !== 'p') { holder = mk(doc, 'p'); prev.parentNode.insertBefore(holder, prev.nextSibling); }
         const hp = pPrOf(holder); drop(hp, 'sectPr'); hp.appendChild(s);
+        beforeNumbersEnd = holder;
         drop(pPrOf(B[numStart]), 'pageBreakBefore');
         removePageBreaks(holder);
         if (!paraText(holder).trim() && !hasDrawing(holder)) setSpacing(hp, 0, 0, 1);
       } else {
         drop(pPrOf(B[numStart]), 'pageBreakBefore');
         // разрыв после титула должен начинать новую страницу, даже если в исходнике он был «на текущей странице»
-        const ps = kid(kid(prev, 'pPr'), 'sectPr'), ty = kid(ps, 'type');
-        if (ty && attr(ty, 'val') === 'continuous') ty.parentNode.removeChild(ty);
+        ensure(prevSect, 'type', { val: 'nextPage' });
+        beforeNumbersEnd = prev;
         if (!paraText(prev).trim() && !hasDrawing(prev)) { drop(pPrOf(prev), 'pageBreakBefore'); removePageBreaks(prev); }
       }
     }
     B = blocks(body);
-    const startBlock = numStart >= 0 ? B.findIndex(b => b === (numStart >= 0 ? blocks(body)[numStart] : null)) : 0;
-    // разделы, которые заканчиваются до начала нумерации, — без колонтитула; остальные — с номером
-    const order = B.map(b => b);
-    const sectEnds = allSects().map(s => ({ s, at: s === lastSect ? order.length : order.indexOf(s.parentNode.parentNode) }));
-    const startAt = hasTitle && numStart > 0 ? order.findIndex(b => b.localName === 'p' && kid(kid(b, 'pPr'), 'sectPr')) : -1;
-    sectEnds.forEach(({ s, at }, k) => {
-      drop(s, 'footerReference', 'titlePg');
-      if (k > 0) drop(s, 'pgNumType');
-      const before = startAt >= 0 && at <= startAt && hasTitle;
-      if (!before) { const fr = mk(doc, 'footerReference', { type: 'default' }); fr.setAttributeNS(R_NS, 'r:id', rid); s.insertBefore(fr, s.firstChild); }
-      else {
-        // пустой колонтитул, чтобы раздел не унаследовал чужой
+    const startAt = firstNumbered ? B.indexOf(firstNumbered) : B.length + 1;
+    const endOfFrontMatter = beforeNumbersEnd ? B.indexOf(beforeNumbersEnd) : startAt - 1;
+    // The section ending immediately before the numbering boundary is still front matter.
+    const evenPages = kid(parse('word/settings.xml')?.documentElement, 'evenAndOddHeaders');
+    for (const s of allSects()) {
+      const at = s === lastSect ? B.length : B.indexOf(s.parentNode.parentNode);
+      drop(s, 'footerReference', 'titlePg', 'pgNumType');
+      if (at <= endOfFrontMatter) continue;
+      const fr = mk(doc, 'footerReference', { type: 'default' });
+      fr.setAttributeNS(R_NS, 'r:id', rid);
+      s.insertBefore(fr, s.firstChild);
+      // Existing Word files can enable separate even-page footers.
+      if (evenPages && !['0', 'false', 'off'].includes(attr(evenPages, 'val'))) {
+        const even = fr.cloneNode(true);
+        setAttrs(even, { type: 'even' });
+        s.insertBefore(even, fr.nextSibling);
       }
-    });
-    if (startAt < 0) { // титульника нет или он не отделён: номер на всех страницах, кроме первой (если она титульная)
-      if (hasTitle) ensure(lastSect, 'titlePg');
     }
-    void startBlock;
   }
 
   /* ---------- 7. стили документа ---------- */
@@ -1321,10 +1476,10 @@ async function formatOnce(buf, opts) {
       if (attr(fnEl, 'type') && attr(fnEl, 'type') !== 'normal') continue;
       for (const p of fnEl.getElementsByTagNameNS(W, 'p')) {
         const pPr = pPrOf(p);
-        setSpacing(pPr, 0, 0, 1); setIndent(pPr, 0, 0); setJc(pPr, 'both');
+        setSpacing(pPr, 0, 0, 1); setIndent(pPr, prof.id === 'safu' ? prof.indent : 0, 0); setJc(pPr, 'both');
         runsOf(p, r => setRun(r, prof, prof.foot.size, {}));
         // убираем точку в конце сноски (п. 4.10.11)
-        if (opts.profile === 'safu') replaceLastTrailing(p, /([^.])\.\s*$/, '$1');
+        if (prof.id === 'safu') replaceLastTrailing(p, /([^.])\.\s*$/, '$1');
       }
       stats.foot++;
     }
@@ -1394,12 +1549,24 @@ async function formatOnce(buf, opts) {
   if (tocLinks.length) {
     const pages = estimatePages(blocks(body), Object.assign({ margins, size, line: prof.line, font: prof.font, cellSize }, opts.est || {}));
     if (opts.est && opts.est.debug) stats.debugPages = blocks(body).map(b => [b.localName === 'tbl' ? '[таблица]' : paraText(b).slice(0, 40), pages.get(b) || 0]);
+    const bookmarks = [...doc.getElementsByTagNameNS(W, 'bookmarkStart')];
+    const names = new Set(bookmarks.map(b => attr(b, 'name')));
+    const ids = new Set(bookmarks.map(b => attr(b, 'id')));
+    let key = 0;
     for (const { p, head } of tocLinks) {
       const n = pages.get(head); if (!n) continue;
       const end = [...p.childNodes].reverse().find(c => c.localName === 'r' && c.getElementsByTagNameNS(W, 'fldChar').length && attr(c.getElementsByTagNameNS(W, 'fldChar')[0], 'fldCharType') === 'end');
       const tabR = runEl(doc, prof, size, '', false); tabR.removeChild(kid(tabR, 't')); tabR.appendChild(mk(doc, 'tab'));
       const numR = runEl(doc, prof, size, String(n), false);
-      p.insertBefore(tabR, end || null); p.insertBefore(numR, end || null);
+      do { key++; } while (ids.has(String(key)) || names.has('_StoToc' + key));
+      const name = '_StoToc' + key;
+      head.insertBefore(mk(doc, 'bookmarkStart', { id: key, name }), kid(head, 'pPr')?.nextSibling || null);
+      head.appendChild(mk(doc, 'bookmarkEnd', { id: key }));
+      const link = mk(doc, 'hyperlink', { anchor: name });
+      const label = kids(p, 'r').find(r => kid(r, 't'));
+      p.insertBefore(link, label || end || null);
+      if (label) link.appendChild(label);
+      link.append(tabR, numR);
     }
     // уровень вложенности: подразделы с отступом
     for (const { p, head } of tocLinks) { const t = paraText(head); if (/^\s*\d+\.\d+/.test(t)) setAttrs(ensure(pPrOf(p), 'ind'), { left: Math.round(prof.indent * TW_CM / 2), firstLine: 0 }); }
@@ -1410,15 +1577,7 @@ async function formatOnce(buf, opts) {
   if (!get('word/settings.xml')) {
     // в файле нет настроек (так сохраняют некоторые конвертеры) — добавляем, иначе Word не обновит оглавление сам
     putText('word/settings.xml', `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n<w:settings xmlns:w="${W}"/>`);
-    const rels = parse('word/_rels/document.xml.rels'), rr = rels.documentElement;
-    if (![...rr.getElementsByTagNameNS(PKG_REL, 'Relationship')].some(r => /\/settings$/.test(r.getAttribute('Type')))) {
-      const rel = rels.createElementNS(PKG_REL, 'Relationship');
-      rel.setAttribute('Id', 'rIdFmtSettings'); rel.setAttribute('Type', 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/settings'); rel.setAttribute('Target', 'settings.xml');
-      rr.appendChild(rel); put('word/_rels/document.xml.rels', rels);
-    }
-    const ct = parse('[Content_Types].xml');
-    const ov = ct.createElementNS(CT_NS, 'Override'); ov.setAttribute('PartName', '/word/settings.xml'); ov.setAttribute('ContentType', 'application/vnd.openxmlformats-officedocument.wordprocessingml.settings+xml');
-    ct.documentElement.appendChild(ov); put('[Content_Types].xml', ct);
+    ensureWordPartLink('settings');
   }
   const sdoc = parse('word/settings.xml');
   if (sdoc) {
@@ -1444,11 +1603,15 @@ async function formatOnce(buf, opts) {
   else if (stats.tocRebuilt) list.push('Оглавление, набранное вручную, заменено на автоматическое (номера страниц обновятся при открытии в Word)');
   else if (tocField) list.push('Содержание обновится при открытии в Word');
   if (stats.figs || stats.figCaps) list.push(`Рисунки (${stats.figs}) по центру, подписи (${stats.figCaps}) в виде «${prof.fig.word} 1${prof.fig.sep}Название», кегль ${capSize}`);
+  if (stats.figMoved) list.push('Подписи перенесены под соответствующие рисунки: '+stats.figMoved+'. Номера и ссылки сохранены.');
+  if (stats.tabMoved) list.push('Заголовки перенесены над соответствующими таблицами: '+stats.tabMoved+'. Номера и ссылки сохранены.');
+  if (stats.recoveredHeads) list.push('Распознаны заголовки без стиля Word: '+stats.recoveredHeads+'.');
+  if (stats.scaledPictures) list.push(`Подогнано под поля страницы без обрезки: ${stats.scaledPictures} рис.`);
   if (stats.tabCaps || stats.tables) list.push(`Таблицы (${stats.tables}): по центру, текст ${cellSize} пт с одинарным интервалом; заголовки (${stats.tabCaps}) «${prof.tab.word} 1${prof.tab.sep}Название» над таблицей слева`);
   if (stats.bib) list.push(`Список источников: ${stats.bib} ${pl(stats.bib, 'запись', 'записи', 'записей')} пронумерованы «1 …» с абзацного отступа${prof.bib.plain ? ', без полужирного и курсива' : ''}`);
   if (stats.title) list.push(stats.title === 'replaced' ? 'Титульный лист заменён на сгенерированный по форме СТО САФУ (приложение Б)' : 'Добавлен титульный лист по форме СТО САФУ (приложение Б)');
   if (stats.bibFixed) list.push(`Описания источников приведены к образцам приложения М СТО: ${stats.bibFixed} ${pl(stats.bibFixed, 'запись', 'записи', 'записей')} (заголовок «Фамилия, И. О.», «/ И. О. Фамилия», « – », город полностью, «С. 12–25», дата обращения)`);
-  if (stats.tocRenamed) list.push(`Заголовок «Содержание» заменён на «${prof.tocTitle}» (п. 3.3.1)`);
+  if (stats.tocRenamed) list.push(`Заголовок «Содержание» заменён на «${prof.tocTitle}» (п. 4.2.1)`);
   if (stats.renamed) list.push(`Заголовок списка литературы приведён к названию «${prof.bibTitle}» (п. 4.2.1)`);
   if (stats.lists) list.push('Перечисления: маркеры заменены на дефис «-», нумерация «1.» на «1)» (п. 4.4.3–4.4.4)');
   if (stats.appx) list.push(`Приложения (${stats.appx}): с новой страницы, по центру`);

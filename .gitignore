@@ -2,3 +2,7 @@ _site/
 ruz/node_modules/
 ruz/colleges/fetcher/dist/
 node_modules/
+
+# Generated browser dependencies, staged by scripts/prepare-pdf-assets.mjs
+/site/antiplagiat/vendor/pdfjs-6.5.438/
+/site/antiplagiat/vendor/tesseract-7.0.0/

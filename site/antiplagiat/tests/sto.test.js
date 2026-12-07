@@ -240,6 +240,21 @@ const eq = (got, want, msg) => { if (JSON.stringify(got) !== JSON.stringify(want
   await T('статистика: страница отправила работу с видом и числом исправлений', () => { assert(sent, 'запрос не ушёл'); eq(sent.kind, 'prakt'); assert(sent.fixed > 0, 'fixed=' + sent.fixed); });
   await T('статистика: полоска на странице показывает сегодня, исправлено и всего', async () => { const t = await page.textContent('#stoCount'); assert(/1\s*работа сегодня/.test(t) && /1\s*работа всего/.test(t) && /нарушени/.test(t), t); });
   await T('страница: после оформления есть кнопка скачать', async () => assert(await page.isVisible('#stoDl')));
+  await T('страница: ручная сверка видна и скачивается отдельным отчётом по готовому файлу', async () => {
+    const review=page.locator('#stoReview');
+    await review.waitFor({timeout:15000});
+    assert(/Перед сдачей: что сверить вручную/.test(await review.innerText()));
+    assert(/автоматическая оценка/.test(await page.locator('#stoReady').innerText()));
+    const [download]=await Promise.all([page.waitForEvent('download'),page.locator('#stoFinalReport').click()]);
+    assert(download.suggestedFilename().endsWith('(отчёт проверки).docx'));
+    const bytes=fs.readFileSync(await download.path()).toString('base64');
+    const result=await page.evaluate(async data=>{
+      const buf=Uint8Array.from(atob(data),c=>c.charCodeAt(0)).buffer;
+      const af=await T_paras(buf);
+      return af.map(p=>p.t).join(' ');
+    },bytes);
+    assert(result.includes('Файл: prakt10 (СТО САФУ).docx')&&result.includes('Ручная сверка'),result.slice(0,200));
+  });
   await T('вид по имени файла: «Зарубин_КВ_ЛР3.docx» без шапки → лабораторная №3', async () => {
     const g = await page.evaluate(() => byFileName({ kind: 'referat', by: 'default', conf: .3 }, 'Зарубин_КВ_ЛР3_без_форматирования.docx')); eq([g.kind, g.by, g.header.num], ['laba', 'filename', '3']); });
   await T('вид по имени файла: шапка в тексте главнее имени', async () => eq(await page.evaluate(() => byFileName({ kind: 'prakt', by: 'header', conf: .95 }, 'ЛР3.docx').kind), 'prakt'));

@@ -4,7 +4,7 @@
 const { chromium } = require('playwright');
 const http = require('http'), fs = require('fs'), path = require('path');
 const SITE = path.resolve(__dirname, '..', '..');
-const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', css: 'text/css', png: 'image/png', json: 'application/json' };
+const TYPES = { html: 'text/html; charset=utf-8', js: 'text/javascript; charset=utf-8', mjs: 'text/javascript; charset=utf-8', css: 'text/css', png: 'image/png', json: 'application/json' };
 
 let fail = 0, n = 0;
 const results = [];
@@ -103,9 +103,45 @@ const eq = (got, want, msg) => { if (JSON.stringify(got) !== JSON.stringify(want
         if (!p) throw new Error('абзац не найден');
         const t0 = p.getElementsByTagNameNS(W, 't')[0];
         t0.textContent = kind === 'units' ? 'Нагрузка 10м и 5кг.' : 'Текст и т.д. и т.п. напр.';
-      } else if (kind === 'footer') {
-        const fe = z.find(e => /^word\/footer\d*\.xml$/.test(e.name)); if (!fe) throw new Error('колонтитул не найден');
-        fe.data = new TextEncoder().encode(new TextDecoder().decode(fe.data).replace(/(<w:sz w:val=")\d+(")/g, '$120$2'));
+      } else if (['footer', 'footer-align', 'footer-unlinked'].includes(kind)) {
+        const ref = [...doc.getElementsByTagNameNS(W, 'footerReference')].at(-1);
+        const id = ref?.getAttributeNS('http://schemas.openxmlformats.org/officeDocument/2006/relationships', 'id');
+        const rel = z.find(e => e.name === 'word/_rels/document.xml.rels');
+        const rd = new DOMParser().parseFromString(new TextDecoder().decode(rel.data), 'application/xml');
+        const target = [...rd.getElementsByTagNameNS('*', 'Relationship')].find(e => e.getAttribute('Id') === id)?.getAttribute('Target');
+        const fe = z.find(e => e.name === 'word/' + target);
+        if (!fe) throw new Error('активный колонтитул не найден');
+        if (kind === 'footer-unlinked') {
+          for (const footerRef of [...doc.getElementsByTagNameNS(W, 'footerReference')]) footerRef.remove();
+        } else {
+          const value = new TextDecoder().decode(fe.data);
+          fe.data = new TextEncoder().encode(kind === 'footer'
+            ? value.replace(/(<w:sz w:val=")\d+(")/g, (_, pre, post) => pre + '20' + post)
+            : value.replace('w:val="center"', 'w:val="right"'));
+        }
+      } else if (kind === 'layout') {
+        const last = [...doc.getElementsByTagNameNS(W, 'sectPr')].at(-1);
+        const pg = last.getElementsByTagNameNS(W, 'pgSz')[0];
+        const margins = last.getElementsByTagNameNS(W, 'pgMar')[0];
+        pg.setAttributeNS(W, 'w:orient', 'landscape');
+        pg.setAttributeNS(W, 'w:w', '16838');
+        pg.setAttributeNS(W, 'w:h', '11906');
+        margins.setAttributeNS(W, 'w:left', '1500');
+        margins.setAttributeNS(W, 'w:bottom', '1077');
+      } else if (kind === 'short-body' || kind === 'heading-break') {
+        const from = paras.findIndex(p => text(p).trim() === 'Введение');
+        if (kind === 'short-body') {
+          const p = paras.slice(from + 1).find(p => text(p).trim().length > 120);
+          const ts = [...p.getElementsByTagNameNS(W, 't')];
+          ts[0].textContent = 'Короткий абзац.';
+          ts.slice(1).forEach(t => { t.textContent = ''; });
+          set(p, 'jc', { val: 'left' }); set(p, 'ind', { firstLine: '0' });
+        } else {
+          const p = paras.find(p => text(p).trim() === '1 Первые экспедиции');
+          set(p, 'pageBreakBefore', { val: '0' });
+          set(p, 'jc', { val: 'both' });
+          set(p, 'keepNext', { val: '0' });
+        }
       } else if (kind === 'typo') {
         const p = paras.find(p => { const t = text(p); return t.trim().length > 90 && !/^(рисунок|таблица)/i.test(t.trim()); });
         if (!p) throw new Error('абзац не найден');
@@ -164,6 +200,151 @@ const eq = (got, want, msg) => { if (JSON.stringify(got) !== JSON.stringify(want
   await T('номер страницы: ловится недопустимый кегль', async () => {
     const r = await page.evaluate(async () => await __inspect(await __mutate(await __fmt('REFERAT'), 'footer')));
     assert(r.issues.includes('Номер страницы: кегль 12–14'), r.issues.join('; '));
+  });
+  for (const [kind, expected] of [
+    ['footer-align', ['Номера страниц']], ['footer-unlinked', ['Номера страниц']],
+    ['layout', ['Поля']], ['heading-break', ['Заголовок: с новой страницы', 'Заголовок: по левому краю']],
+    ['short-body', ['Выравнивание по ширине', 'Абзацный отступ 1,25 см']]
+  ]) {
+    await T('инспектор проверяет ' + kind, async () => {
+      const r = await page.evaluate(async k => await __inspect(await __mutate(await __fmt('REFERAT'), k)), kind);
+      for (const rule of expected) assert(r.issues.includes(rule), rule + ': ' + r.issues.join('; '));
+    });
+  }
+  await T('инспектор принимает единый кегль 12 пт исходного документа', async () => {
+    const r = await page.evaluate(async () => {
+      const src = await __src('REFERAT');
+      const result = await Formatter.formatDocx(src, { profile: 'safu', toc: true, typography: true, pageNumbers: true, size: 12 });
+      const ins = await StoInspect.inspect(await result.blob.arrayBuffer());
+      return ins.issues.map(x => x.rule);
+    });
+    assert(!r.includes('Кегль основного текста'), r.join('; '));
+    assert(!r.includes('Заголовок: кегль текста'), r.join('; '));
+  });
+  await T('нумерация начинается с оглавления после задания и реферата', async () => {
+    const r = await page.evaluate(async () => {
+      const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+      const buf = await __fmt('REFERAT');
+      const files = await Formatter.unzip(buf);
+      const entry = files.find(e => e.name === 'word/document.xml');
+      const xml = new DOMParser().parseFromString(new TextDecoder().decode(entry.data), 'application/xml');
+      const body = xml.getElementsByTagNameNS(W, 'body')[0];
+      const text = p => [...p.getElementsByTagNameNS(W, 't')].map(t => t.textContent).join('').trim();
+      const toc = [...body.getElementsByTagNameNS(W, 'p')].find(p => /^(оглавление|содержание)$/i.test(text(p)));
+      if (!toc) throw new Error('оглавление отсутствует');
+      const enc = new TextEncoder();
+      const create = (name, value) => {
+        const node = xml.createElementNS(W, 'w:' + name);
+        if (value) node.textContent = value;
+        return node;
+      };
+      for (const value of ['Задание', 'Описание задания', 'Реферат', 'Текст реферата']) {
+        const p = create('p');
+        p.appendChild(create('r')).appendChild(create('t', value));
+        toc.parentNode.insertBefore(p, toc);
+      }
+      entry.data = enc.encode(new XMLSerializer().serializeToString(xml));
+      const out = await Formatter.formatDocx(await (await Formatter.zipFiles(files)).arrayBuffer(),
+        { profile: 'safu', toc: true, pageNumbers: true, size: 14 });
+      const parts = await Formatter.unzip(await out.blob.arrayBuffer());
+      const formatted = new DOMParser().parseFromString(new TextDecoder().decode(parts.find(e => e.name === entry.name).data), 'application/xml');
+      const all = [...formatted.getElementsByTagNameNS(W, 'p')];
+      const s = all.filter(p => p.getElementsByTagNameNS(W, 'sectPr').length);
+      const before = all.findIndex(p => /^(оглавление|содержание)$/i.test(text(p)));
+      return { starts: s.map(p => ({ text: text(p), at: all.indexOf(p), footer: !!p.getElementsByTagNameNS(W, 'footerReference').length })), before };
+    });
+    const front = r.starts.filter(section => section.at < r.before);
+    assert(front.length >= 2 && front.some(section => section.text === 'Текст реферата'), JSON.stringify(r));
+    assert(front.every(section => !section.footer), JSON.stringify(r));
+  });
+  await T('после автоматического оглавления проверяется текст без структурного заголовка', async () => {
+    const r = await page.evaluate(async () => {
+      const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+      const buf = await __fmt('REFERAT');
+      const files = await Formatter.unzip(buf);
+      const entry = files.find(item => item.name === 'word/document.xml');
+      const doc = new DOMParser().parseFromString(new TextDecoder().decode(entry.data), 'application/xml');
+      const body = doc.getElementsByTagNameNS(W, 'body')[0];
+      const tocField = [...body.getElementsByTagNameNS(W, 'instrText')].find(x => /\bTOC\b/.test(x.textContent));
+      if (!tocField) throw new Error('поле оглавления отсутствует');
+      let anchor = tocField;
+      while (anchor.parentNode !== body) anchor = anchor.parentNode;
+      const p = doc.createElementNS(W, 'w:p');
+      const setting = p.appendChild(doc.createElementNS(W, 'w:pPr')).appendChild(doc.createElementNS(W, 'w:jc'));
+      setting.setAttributeNS(W, 'w:val', 'left');
+      p.appendChild(doc.createElementNS(W, 'w:r')).appendChild(doc.createElementNS(W, 'w:t')).textContent = 'Проверяемый абзац после оглавления.';
+      anchor.after(p);
+      entry.data = new TextEncoder().encode(new XMLSerializer().serializeToString(doc));
+      const ins = await StoInspect.inspect(await (await Formatter.zipFiles(files)).arrayBuffer(), { size: 14 });
+      return ins.issues.some(x => x.rule === 'Выравнивание по ширине' && x.text.includes('Проверяемый абзац'));
+    });
+    assert(r, 'абзац после оглавления пропущен');
+  });
+  await T('СТО исправляет порядок однозначных подписей и не меняет номера ссылок', async () => {
+    const r=await page.evaluate(async ()=>{
+      const P=t=>'<w:p><w:r><w:t>'+t+'</w:t></w:r></w:p>';
+      const draw='<w:p><w:r><w:drawing/></w:r></w:p>';
+      const table='<w:tbl><w:tblPr/><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>'+P('Образцы')+'</w:tc></w:tr></w:tbl>';
+      const text='Согласно рисунку 7 и таблице 4 измерения повторяются.';
+      const doc=await StoTools.docxFromBody(P('Введение')+P(text)+P('Рис. № 7: данные опыта.')+'<w:p/>'+draw+
+        P('Текст между объектами.')+table+P('Табл. №4 — контрольная серия.')+P('Заключение')+P('Сравнены исходные измерения.'));
+      const opts={profile:'safu',size:14,toc:false};
+      const first=await Formatter.formatDocx(await doc.arrayBuffer(),opts);
+      const next=await Formatter.formatDocx(await first.blob.arrayBuffer(),opts);
+      const xml=new TextDecoder().decode((await Formatter.unzip(await next.blob.arrayBuffer())).find(x=>x.name==='word/document.xml').data);
+      const inspect=await StoInspect.inspect(await first.blob.arrayBuffer());
+      return {first:first.stats,next:next.stats,xml,text,issues:inspect.issues.map(x=>x.rule)};
+    });
+    assert(r.first.figMoved===1&&r.first.tabMoved===1,JSON.stringify(r.first));
+    assert(!r.next.figMoved&&!r.next.tabMoved,JSON.stringify(r.next));
+    assert(r.xml.indexOf('<w:drawing')<r.xml.indexOf('Рисунок 7. Данные опыта'),r.xml);
+    assert(r.xml.includes('Таблица 4. Контрольная серия')&&r.xml.indexOf('Таблица 4. Контрольная серия')<r.xml.indexOf('<w:tbl>'),r.xml);
+    assert(r.xml.includes(r.text),'Ссылки на старые номера изменились');
+    assert(!r.issues.includes('Подпись рисунка: под рисунком')&&!r.issues.includes('Название таблицы: над таблицей'),r.issues.join('; '));
+  });
+  await T('СТО не перемещает подписи через границу страницы и указывает повтор номера', async () => {
+    const r=await page.evaluate(async()=>{
+      const P=t=>'<w:p><w:r><w:t>'+t+'</w:t></w:r></w:p>';
+      const draw='<w:p><w:r><w:drawing/></w:r></w:p>';
+      const doc=await StoTools.docxFromBody(P('Введение')+P('Рисунок 2. Схема')+'<w:p><w:r><w:br w:type="page"/></w:r></w:p>'+draw+
+        P('Сверка исходных данных выполнена.')+draw+P('Рисунок 2. Повторный запуск')+P('Заключение')+P('Данные записаны.'));
+      const out=await Formatter.formatDocx(await doc.arrayBuffer(),{toc:false,profile:'safu'});
+      const check=await StoInspect.inspect(await out.blob.arrayBuffer());
+      return {moves:out.stats.figMoved,warn:check.warnings.some(x=>x.rule==='Повтор номера рисунка или таблицы')};
+    });
+    assert(r.moves===0&&r.warn,JSON.stringify(r));
+  });
+  await T('новый титул не удаляет первые абзацы документа без исходного титула', async () => {
+    const r=await page.evaluate(async()=>{
+      const P=t=>'<w:p><w:r><w:t>'+t+'</w:t></w:r></w:p>';
+      const before='Исходные измерения получены на пяти образцах.';
+      const doc=await StoTools.docxFromBody(P(before)+P('Диапазон измерения 15–25 мм.')+P('Введение')+P('Ниже приведена процедура проверки.')+
+        P('Материалы и методы')+P('Датчик калибровали перед каждым измерением.')+P('Заключение')+P('Исходные значения сохранены.'));
+      const titleXml=StoTools.titleXml({type:'laba',student:'Иванов Иван Иванович',topic:'Контрольный образец'});
+      const out=await Formatter.formatDocx(await doc.arrayBuffer(),{titleXml,profile:'safu'});
+      const xml=new TextDecoder().decode((await Formatter.unzip(await out.blob.arrayBuffer())).find(x=>x.name==='word/document.xml').data);
+      return {stats:out.stats,before,xml,notes:out.notes};
+    });
+    assert(r.stats.title==='added',JSON.stringify(r.stats));
+    assert(r.xml.replace(/\s/g,' ').includes(r.before)&&r.xml.includes('Диапазон измерения'),'авторский текст не найден в выходном документе');
+    assert(r.stats.recoveredHeads===1,JSON.stringify(r.stats));
+    assert(r.notes.some(n=>n.includes('вводный текст сохранён')));
+  });
+  await T('СТО создаёт настоящие стили Word, если экспортёр их не сохранил', async () => {
+    const r=await page.evaluate(async()=>{
+      const doc=await StoTools.docxFromBody(['Введение','В этом разделе приведены контрольные измерения.','Материалы и методы',
+        'Сравнили три серии данных.','Заключение','Подтверждена повторяемость.'].map(t=>'<w:p><w:r><w:t>'+t+'</w:t></w:r></w:p>').join(''));
+      const original=(await Formatter.unzip(await doc.arrayBuffer())).filter(f=>f.name!=='word/styles.xml'&&f.name!=='word/settings.xml');
+      const buf=await (await Formatter.zipFiles(original)).arrayBuffer();
+      const out=await Formatter.formatDocx(buf,{profile:'safu'});
+      const files=await Formatter.unzip(await out.blob.arrayBuffer());
+      const text=name=>new TextDecoder().decode(files.find(x=>x.name===name).data);
+      return {style:text('word/styles.xml'),main:text('word/document.xml'),types:text('[Content_Types].xml'),
+        settings:text('word/settings.xml'),refs:text('word/_rels/document.xml.rels')};
+    });
+    assert(r.style.includes('w:styleId="Heading1"')&&r.main.includes('<w:pStyle w:val="Heading1"'),JSON.stringify(r));
+    assert(r.settings.includes('updateFields'),'Word должен обновить оглавление');
+    assert(r.types.split('PartName="/word/styles.xml"').length===2&&r.refs.split('Target="styles.xml"').length===2,'дублируется стиль');
   });
   await T('типографика: ловится пробел после скобки', async () => {
     const r = await page.evaluate(async () => await __inspect(await __mutate(await __fmt('REFERAT'), 'typo')));
@@ -224,8 +405,55 @@ const eq = (got, want, msg) => { if (JSON.stringify(got) !== JSON.stringify(want
   });
   await T('на странице нет ошибок JavaScript', async () => assert(!errors.length, errors.join(' | ')));
 
+  await T('PDF: титул без номера, главы на отдельных листах, оглавление ссылается на страницы', async () => {
+    const bytes = await page.evaluate(async () => Array.from(new Uint8Array(await __fmt('REFERAT'))));
+    const printPage = await browser.newPage();
+    try {
+      await printPage.goto(base + '/antiplagiat/sto-print.html');
+      const result = await printPage.evaluate(async bytes => {
+        await StoPrint.render(new Blob([new Uint8Array(bytes)]), 'Реферат.docx');
+        const sheets = [...document.querySelectorAll('.pagedjs_page')];
+        const shown = sheet => getComputedStyle(sheet.querySelector('.pagedjs_margin-bottom-center')).visibility !== 'hidden';
+        const toc = [...sheets[1].querySelectorAll('a.sto-print-toc')];
+        const intro = toc.find(a => a.textContent.trim() === 'Введение');
+        const destination = intro && document.getElementById(intro.hash.slice(1));
+        return {
+          count: sheets.length,
+          titleUnnumbered: !shown(sheets[0]),
+          contentsNumbered: shown(sheets[1]),
+          toLaterSheet: !!destination && sheets.indexOf(destination.closest('.pagedjs_page')) > 1,
+          pageSize: Math.round(sheets[0].querySelector('.pagedjs_sheet').getBoundingClientRect().width),
+          printReady: !document.getElementById('print').disabled,
+        };
+      }, bytes);
+      assert(result.count > 3 && result.printReady, 'PDF не разбит на страницы');
+      assert(result.titleUnnumbered && result.contentsNumbered, 'неверная область нумерации');
+      assert(result.toLaterSheet, 'ссылка на введение должна вести на отдельную страницу');
+      assert(Math.abs(result.pageSize - 794) <= 1, 'страница не A4');
+      const pdf = await printPage.pdf({ preferCSSPageSize: true });
+      assert(pdf.subarray(0, 5).toString() === '%PDF-', 'браузер не создал PDF');
+    } finally { await printPage.close(); }
+  });
+
+  await T('PDF с текстом можно оформить или передать в проверку', async () => {
+    const source = await browser.newPage();
+    try {
+      await source.setContent('<h1>Введение</h1><p>Проверяем импорт студенческой работы в Айсберг.</p>');
+      const pdf = await source.pdf({ format: 'A4' });
+      const result = await page.evaluate(async bytes => {
+        const input = new File([new Uint8Array(bytes)], 'Реферат.pdf', { type: 'application/pdf' });
+        const plain = await Iceberg.readFile(input);
+        const docx = await StoInput.toDocx(input);
+        const output = await Formatter.formatDocx(await docx.arrayBuffer(), { unwrap: false });
+        const formatted = await Iceberg.docxToText(await output.blob.arrayBuffer());
+        return [plain.text, formatted.text];
+      }, Array.from(pdf));
+      assert(result.every(t => t.includes('Проверяем импорт студенческой работы')), 'текст PDF потерян');
+    } finally { await source.close(); }
+  });
+
   console.log(results.join('\n'));
-  console.log(n + ' из ' + n + ' проверок пройдено' + (fail ? ', провалено ' + fail : ''));
+  console.log((n - fail) + ' из ' + n + ' проверок пройдено' + (fail ? ', провалено ' + fail : ''));
   await browser.close(); server.close();
   process.exit(fail ? 1 : 0);
 })().catch(e => { console.error(e); process.exit(1); });

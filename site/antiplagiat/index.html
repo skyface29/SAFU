@@ -958,12 +958,12 @@ body.dragging .flood{opacity:1}body.dragging .flood b{transform:none}
     <div class="sto-stat" id="stoCount" aria-live="polite"><div><b data-k="today">—</b><small>работ сегодня</small></div><div><b data-k="fixed">—</b><small>нарушений исправлено</small></div><div><b data-k="n">—</b><small>работ всего</small></div></div>
   </div>
   <div class="panel sto-one" id="stoFmt">
-    <div class="sto-drop" id="stoDrop" tabindex="0" role="button" aria-label="Выбрать файл .docx">
+    <div class="sto-drop" id="stoDrop" tabindex="0" role="button" aria-label="Выбрать DOCX или PDF">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/></svg>
-      <div><b id="stoName">Выбрать работу .docx</b><small id="stoHint">или перетащи её сюда</small></div>
+      <div><b id="stoName">Выбрать DOCX или PDF</b><small id="stoHint">или перетащи её сюда</small></div>
       <span class="sto-swap">Другой файл</span>
     </div>
-    <input type="file" id="stoFile" accept=".docx" class="hide">
+    <input type="file" id="stoFile" accept=".docx,.pdf" class="hide">
     <div class="sto-kind hide" id="stoKind">
       <div class="sto-card kfound" id="kFoundBox">
         <span class="sto-ic" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"/><path d="M14 3v6h6"/></svg></span>
@@ -1000,7 +1000,10 @@ body.dragging .flood{opacity:1}body.dragging .flood b{transform:none}
     <div class="err-sum hide" id="errSum"></div>
     <div class="err-view hide" id="errView"></div>
     <button class="primary block" id="stoGo" disabled>Оформить по СТО<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
+    <div class="muted hide" id="stoProgress" role="status" aria-live="polite"></div>
     <div class="err" id="stoErr"></div>
+    <button class="btn hide" id="stoCancelPdf" type="button">Отменить импорт PDF</button>
+    <button class="btn hide" id="stoSourcePdf" type="button">Скачать исходный PDF для сверки</button>
     <div class="sto-res" id="stoRes"></div>
     <details class="sto-more"><summary><span>Настройки</span><small>переплёт, кегль, содержание, база САФУ</small></summary>
       <div class="sws">
@@ -1075,11 +1078,15 @@ body.dragging .flood{opacity:1}body.dragging .flood b{transform:none}
 
 <section class="sec" id="zashita">
   <div class="panel sto-one">
-    <div class="sto-drop" id="zDrop" tabindex="0" role="button" aria-label="Выбрать файл .docx">
+    <div class="sto-drop" id="zDrop" tabindex="0" role="button" aria-label="Выбрать DOCX или PDF">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5M9 13h7M9 17h5"/></svg>
-      <div><b id="zName">Выбрать работу .docx</b><small id="zHint">или перетащи её сюда</small></div>
+      <div><b id="zName">Выбрать DOCX или PDF</b><small id="zHint">или перетащи её сюда</small></div>
       <span class="sto-swap">Другой файл</span>
     </div>
+    <div class="muted hide" id="zImport" role="status" aria-live="polite"></div>
+    <div class="err" id="zImportErr" role="alert"></div>
+    <button class="btn hide" id="zCancelPdf" type="button">Отменить импорт PDF</button>
+    <button class="btn hide" id="zSourcePdf" type="button">Скачать исходный PDF для сверки</button>
     <p class="zget">Слайды, доклад по слайдам и вопросы для репетиции. Всё из твоей работы, без отправки файла на сервер.</p>
     <div class="z-setup">
       <label class="z-field">Время на выступление<select id="zMinutes"><option value="3">3 минуты</option><option value="5">5 минут</option><option value="7" selected>7 минут</option><option value="10">10 минут</option></select></label>
@@ -1211,12 +1218,15 @@ body.dragging .flood{opacity:1}body.dragging .flood b{transform:none}
 <script src="engine.js"></script>
 <script src="format.js"></script>
 <script src="sto-tools.js"></script>
+<script src="sto-pdf-layout.js"></script>
+<script src="sto-input.js"></script>
+<script src="sto-export.js"></script>
 <script src="work-kinds.js"></script>
 <script src="sto-inspect.js"></script>
 <script src="sto-report.js"></script>
-<script src="zashita-plan.js?v=2"></script>
-<script src="zashita.js?v=2"></script>
-<script src="zashita-ui.js?v=2"></script>
+<script src="zashita-plan.js"></script>
+<script src="zashita.js"></script>
+<script src="zashita-ui.js"></script>
 <script>
 /* Адрес помощника, который скачивает страницы сайтов и выдачу поисковиков (antiplagiat-api/ в репозитории).
    Пусто — работает только Википедия и своя коллекция. Для проверки у себя: python3 antiplagiat/site_dev.py */
@@ -1313,14 +1323,22 @@ function updateCounter(){
   $('counter').textContent = n.toLocaleString('ru-RU') + ' ' + plural(n, 'слово', 'слова', 'слов') + ' · ' + t.length.toLocaleString('ru-RU') + ' ' + plural(t.length, 'знак', 'знака', 'знаков');
 }
 $('text').addEventListener('input', () => { updateCounter(); S.flags = {}; if(S.gost){ S.gost = null; renderGost(); } S.name = ''; $('fileNote').textContent = '.docx · .pdf · .txt'; updateFab(); });
+let checkImport;
 async function takeFile(file){
+  checkImport?.abort();
+  const controller = checkImport = new AbortController();
   $('inputError').textContent = ''; $('fileNote').textContent = 'Читаю файл…';
   try{
-    const r = await Iceberg.readFile(file);
-    if(!r.text || r.text.trim().length < 20) throw new Error('В файле не нашлось текста — возможно, это скан без распознавания.');
+    const r = await Iceberg.readFile(file, { signal: controller.signal, onProgress: state => {
+      if (controller.signal.aborted) return;
+      const label = StoInput.label(state);
+      if ($('fileNote').textContent !== label) $('fileNote').textContent = label;
+    } });
+    if (controller.signal.aborted) return;
+    if(!r.text || r.text.trim().length < 20) throw new Error('В файле недостаточно текста для проверки.');
     $('text').value = r.text.trim(); updateCounter(); S.flags = r.flags || {}; S.name = file.name; S.gost = r.gost || null; S.docx = /\.docx$/i.test(file.name) ? file : null; renderGost();
-    $('fileNote').textContent = file.name; updateFab();
-  }catch(e){ $('fileNote').textContent = '.docx · .pdf · .txt'; $('inputError').textContent = e.message; }
+    $('fileNote').textContent = [file.name, r.pdfNote].filter(Boolean).join(' · '); updateFab();
+  }catch(e){ if (controller.signal.aborted) return; $('fileNote').textContent = '.docx · .pdf · .txt'; $('inputError').textContent = e.message; }
 }
 $('btnFile').onclick = () => $('file').click();
 $('file').onchange = e => { if(e.target.files[0]) takeFile(e.target.files[0]); e.target.value = ''; };
@@ -1730,19 +1748,56 @@ function setKind(k, auto, info){
 }
 $('kChips').addEventListener('click', e => { const b = e.target.closest('[data-kind]'); if(b){ setKind(b.dataset.kind); try{ localStorage.setItem('sto.kind', b.dataset.kind); }catch(x){} } });
 $('kMore').onclick = () => { const c = $('kChips'); c.classList.toggle('few'); $('kMore').textContent = c.classList.contains('few') ? 'Все виды работ ›' : 'Свернуть'; };
-function stoPick(file){
-  $('stoErr').textContent = ''; $('stoRes').innerHTML = ''; $('stoZOut').innerHTML = ''; if(defenseTheme) defenseTheme.onChoice = null;
-  if($('stoZTop')) $('stoZTop').disabled = true;
-  if(!file) return;
-  if(!/\.docx$/i.test(file.name)){ $('stoErr').textContent = /\.doc$/i.test(file.name) ? 'Это старый формат .doc. Откройте файл в Word и сохраните как .docx.' : 'Нужен файл Word в формате .docx.'; return; }
-  STO.file = file; STO.last = null; $('stoName').textContent = file.name; $('stoHint').textContent = 'проверь вид работы и титульник ниже';
+let stoSelection=0, stoRunning=false, stoLoading=false, stoImport;
+for(const id of ['zCancelPdf','stoCancelPdf']) $(id).onclick=()=>stoImport?.abort();
+async function stoPick(source){
+  if(!source || stoRunning) return false;
+  const errors=[$('stoErr'),$('zImportErr')], progress=[$('stoProgress'),$('zImport')];
+  const tellError=text=>errors.forEach(el=>{el.textContent=text;});
+  const tellProgress=(text='')=>{
+    stoLoading=!!text;
+    progress.forEach(el=>{
+      if(el.textContent!==text) el.textContent=text;
+      el.classList.toggle('hide',!text);
+    });
+    for(const id of ['zCancelPdf','stoCancelPdf']) $(id).classList.toggle('hide',!text);
+  };
+  tellError('');
+  if(!StoInput.accepts(source)){ tellError('Загрузите DOCX или PDF. Старый .doc можно сохранить в Word как DOCX.'); return false; }
+  const selection=++stoSelection;
+  stoImport?.abort();
+  stoImport=new AbortController();
+  tellProgress();
+  $('stoGo').disabled=true;
+  $('stoZTop').disabled=true;
+  let file=source;
+  if(StoInput.isPdf(source)){
+    tellProgress('Открываю PDF…');
+    try{ file=await StoInput.toDocx(source,{signal:stoImport.signal,onProgress:state=>{
+      if(selection===stoSelection) tellProgress(StoInput.label(state));
+    }}); }
+    catch(e){
+      if(selection===stoSelection){
+        tellProgress();
+        tellError(e.name==='AbortError' ? 'Импорт PDF отменён.' : e.message);
+        $('stoGo').disabled=!STO.file;
+        $('stoZTop').disabled=!STO.file||zBuilding;
+      }
+      return false;
+    }
+  }
+  if(selection !== stoSelection) return false;
+  tellProgress();
+  $('stoRes').innerHTML = ''; $('stoZOut').innerHTML = ''; if(defenseTheme) defenseTheme.onChoice = null;
+  if(STO.url){ URL.revokeObjectURL(STO.url); STO.url = null; }
+  STO.source = source; STO.file = file; STO.last = null; $('stoName').textContent = file.name; $('stoHint').textContent = 'проверь вид работы и титульник ниже';
   $('stoDrop').classList.add('has'); $('stoGo').disabled = false;
   if($('stoZTop') && window.Zashita) $('stoZTop').disabled = zBuilding;
   STO.fileTitle = false;
   // данные со старого титульника работы: собираем титул по форме СТО без ручного ввода
   $('stoKind').classList.remove('hide');
   STO.before = null; $('errSum').classList.add('hide'); $('errView').classList.add('hide'); $('errView').innerHTML = ''; delete $('errView').dataset.file;
-  file.arrayBuffer().then(b => StoInspect.inspect(b, { all: true, size: $('stoSmall').checked ? 12 : 14, binding: $('stoBind').checked })).then(r => { if(STO.file === file){ STO.before = r; errSummary(); } }).catch(() => {});
+  if (!StoInput.isPdf(source)) file.arrayBuffer().then(b => StoInspect.inspect(b, { all: true })).then(r => { if(STO.file === file){ STO.before = r; errSummary(); } }).catch(() => {});
   // поля конкретной работы — только из этого файла: тема и дисциплина прошлой работы сюда не переезжают
   ['tDiscipline','tTopic','tNum'].forEach(id => $(id).value = ''); STO.header = null; STO.fileTitleType = null;
   STO.titleP = file.arrayBuffer().then(b => Formatter.readTitle(b).catch(() => null).then(d => WorkKinds.guessDetailed(b, d && d.found ? d.type || d.workKind : null).catch(() => ({ kind: 'referat', by: 'default', conf: .2, why: '' })).then(g => {
@@ -1763,39 +1818,71 @@ function stoPick(file){
     titleSync();
     if(!STO.useTitle) $('stoTitle').open = true;   // не хватает ФИО или темы — сразу показываем поля
   }).catch(() => titleSync());
+  const pdf=StoInput.isPdf(source);
+  if(pdf) $('stoHint').textContent=StoInput.note(file);
+  for(const id of ['zSourcePdf','stoSourcePdf']) $(id).classList.toggle('hide',!pdf);
+  return true;
 }
-function stoOut(name){ return name.replace(/\.docx$/i, '') + ' (СТО САФУ).docx'; }
+function stoOut(name){ return StoInput.stem(name) + ' (СТО САФУ).docx'; }
 /* «Готовность к сдаче»: оформление после правки + правила вида работы */
 async function stoKindReport(){
-  const L = STO.last, box = $('stoReady'); if(!L || !box) return;
+  const L = STO.last, box = $('stoReady'), kind=STO.kind || 'referat'; if(!L || !box) return;
   let kc = null;
-  try{ kc = await WorkKinds.check(await L.blob.arrayBuffer(), STO.kind || 'referat', true); }catch(e){ box.innerHTML = ''; return; }
+  try{ kc = await WorkKinds.check(await L.blob.arrayBuffer(), kind, true); }catch(e){ if(STO.last===L) box.innerHTML = ''; return; }
   const gl = L.gost ? L.gost.items.filter(x => !x.ok && x.name !== 'Структура работы') : [];
   // строгий инспектор: каждый абзац итогового файла по правилам СТО (независимо от оформителя)
   if(!L.ins){ try{ L.ins = await StoInspect.inspect(await L.blob.arrayBuffer(), { size: $('stoSmall').checked ? 12 : 14, binding: $('stoBind').checked }); }catch(e){ L.ins = null; } }
+  if(STO.last!==L || kind!==(STO.kind || 'referat')) return;
   const ins = L.ins, insRules = ins ? Object.keys(ins.byRule) : [];
   const errs = kc.items.filter(x => x.level === 'err'), warns = kc.items.filter(x => x.level === 'warn');
   let score = 100 - gl.length * 8 - errs.length * 14 - warns.length * 4 - Math.min(20, insRules.length * 4);
   score = Math.max(5, Math.min(100, score));
-  const col = score >= 90 ? 'var(--ok)' : score >= 70 ? 'var(--para)' : 'var(--exact)';
+  const hasIssues = errs.length || gl.length || insRules.length;
+  const review = [...new Set(L.notes || [])], inspectorWarnings = ins?.warnings || [];
+  const needsReview = !!(warns.length || inspectorWarnings.length || review.length);
+  const head = hasIssues ? 'Есть нарушения' : !ins ? 'Проверка оформления не завершена' :
+    needsReview ? 'Нужна ручная сверка' : 'Автопроверки пройдены';
+  const sub = hasIssues || needsReview ? 'Открой замечания ниже и проверь отмеченные места.' : 'Перед сдачей посмотри страницы в Word: переносы, оглавление и колонтитулы зависят от вёрстки.';
+  if ((hasIssues || !ins) && score === 100) score = 99;
+  const col = hasIssues ? 'var(--exact)' : score >= 90 && !needsReview && ins ? 'var(--ok)' : 'var(--para)';
   const C = 2 * Math.PI * 40, off = C * (1 - score / 100);
-  const head = score >= 95 ? 'Можно сдавать' : score >= 80 ? 'Почти готово' : score >= 60 ? 'Осталось доделать' : 'Нужно доработать';
-  const sub = (errs.length + warns.length + gl.length) ? 'Оформление исправлено автоматически. Ниже — что можно поправить только вручную: этого программа за тебя не напишет.' : 'Оформление по СТО и всё обязательное для вида «' + kc.name + '» на месте.';
   const row = (lvl, t, tag, how) => '<li class="' + lvl + '"><i>' + (lvl === 'err' ? '!' : lvl === 'warn' ? '?' : '✓') + '</i><div>' + esc(t) + (tag ? '<span class="kpill' + (tag === 'исправлю' ? ' auto' : '') + '">' + tag + '</span>' : '') + (how ? '<small class="how">Как исправить: ' + esc(how) + '</small>' : '') + '</div></li>';
   const list = errs.map(x => row('err', x.text, 'вручную', x.how)).concat(gl.map(x => row('err', x.name + ': ' + x.found + ' (нужно: ' + x.need + ')', 'вручную')), warns.map(x => row('warn', x.text, 'проверь', x.how)));
+  const checklist = [...review.map(t=>row('warn',t,'сверь','')),
+    ...inspectorWarnings.slice(0,20).map(x=>row('warn',[x.where,x.rule,x.found].filter(Boolean).join(' · '),'сверь',x.hint || x.need))];
+  const checklistCount=review.length+inspectorWarnings.length;
   box.innerHTML = '<div class="ready"><svg viewBox="0 0 100 100" aria-hidden="true"><circle cx="50" cy="50" r="40" fill="none" stroke="var(--line2)" stroke-width="9"/>' +
     '<circle cx="50" cy="50" r="40" fill="none" stroke="' + col + '" stroke-width="9" stroke-linecap="round" stroke-dasharray="' + C.toFixed(1) + '" stroke-dashoffset="' + off.toFixed(1) + '" transform="rotate(-90 50 50)"/>' +
     '<text x="50" y="57" text-anchor="middle" font-family="Unbounded,sans-serif" font-weight="700" font-size="22" fill="currentColor">' + score + '</text></svg>' +
     '<div><h4>' + head + ' · ' + esc(kc.name) + '</h4><p>' + esc(sub) + '</p><div class="facts"><span>основная часть ≈ <b>' + kc.pages + ' ' + plural(kc.pages, 'стр.', 'стр.', 'стр.') + '</b></span><span><b>' + kc.words.toLocaleString('ru-RU') + '</b> ' + plural(kc.words, 'слово', 'слова', 'слов') + '</span>' +
-    (kc.found.bib != null ? '<span>источников: <b>' + kc.sources + '</b></span>' : '') + '<span>готовность: <b>' + score + '/100</b></span></div>' +
+    (kc.found.bib != null ? '<span>источников: <b>' + kc.sources + '</b></span>' : '') + '<span>автоматическая оценка: <b>' + score + '/100</b></span></div>' +
     (ins ? '<div class="insp' + (ins.issues.length ? ' bad' : '') + '"><i>' + (ins.issues.length ? '!' : '✓') + '</i><span>Строгая проверка СТО: <b>' + ins.checked.toLocaleString('ru-RU') + '</b> ' + plural(ins.checked, 'абзац', 'абзаца', 'абзацев') + ', <b>' + ins.checks.toLocaleString('ru-RU') + '</b> ' + plural(ins.checks, 'проверка', 'проверки', 'проверок') + ' по ' + ins.rules.length + ' ' + plural(ins.rules.length, 'правилу', 'правилам', 'правилам') + ' — ' +
       (ins.issues.length ? '<b>' + ins.issues.length + '</b> ' + plural(ins.issues.length, 'место', 'места', 'мест') + ' проверь' : '<b>нарушений нет</b>') + (STO.before && STO.before.issues.length ? ' (в исходном файле было ' + STO.before.issues.length + ')' : '') + '</span></div>' : '') +
     '<div class="row-acts"><button class="btn" id="stoPrevBtn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/></svg>Посмотреть страницы</button></div></div></div>' +
     '<div id="stoPrev" class="sto-prev hide"></div>' +
     (ins && ins.issues.length ? '<div class="gost closed"><h4 data-gost><span>Строгая проверка: что посмотреть</span><span class="tag">' + ins.issues.length + '</span></h4><ul>' +
       insRules.map(r => '<li class="warn"><i>?</i><div>' + esc(r) + ' — ' + ins.byRule[r].length + ' ' + plural(ins.byRule[r].length, 'место', 'места', 'мест') + '<small class="how">' + ins.byRule[r].slice(0, 3).map(x => esc(x.where) + ': ' + esc(String(x.found)) + ' (нужно ' + esc(String(x.need)) + ')').join('<br>') + '</small></div></li>').join('') + '</ul></div>' : '') +
+    (checklist.length ? '<div class="gost" id="stoReview"><h4 data-gost><span>Перед сдачей: что сверить вручную</span><span class="tag">' +
+      checklistCount + '</span></h4><ul>' + checklist.join('') +
+      (checklist.length<checklistCount ? '<li class="warn"><i>…</i><div>Остальные рекомендации в отчёте проверки.</div></li>' : '') + '</ul></div>' : '') +
+    (ins ? '<div class="row-acts"><button class="btn" id="stoFinalReport" type="button">Скачать отчёт по готовому файлу</button><span class="muted" id="stoReportStatus" role="status"></span></div>' : '') +
     (list.length ? '<div class="gost" id="kindGist"><h4 data-gost><span>Проверка по виду «' + esc(kc.name) + '»</span><span class="tag' + (errs.length + gl.length ? ' bad' : '') + '">' + list.length + ' ' + plural(list.length, 'пункт', 'пункта', 'пунктов') + '</span></h4><ul>' + list.join('') + '</ul></div>' : '');
 }
+document.addEventListener('click',async e=>{
+  const button=e.target.closest('#stoFinalReport');
+  const current=STO.last;
+  if(!button || !current?.ins || button.disabled) return;
+  button.disabled=true;
+  const name=stoOut(STO.file.name);
+  try{
+    const ins=current.ins;
+    const manual=[...new Set(current.notes || [])].map(text=>({rule:'Ручная сверка',found:text,need:'Сверить перед сдачей'}));
+    const blob=await StoReport.docx({...ins,warnings:[...ins.warnings,...manual]},{name});
+    if(STO.last===current && button.isConnected) saveBlob(blob,StoInput.stem(name)+' (отчёт проверки).docx');
+  }catch{
+    if(button.isConnected) $('stoReportStatus').textContent='Не удалось скачать отчёт. Попробуй ещё раз.';
+  }finally{button.disabled=false;}
+});
 /* предпросмотр страниц: docx-preview (Apache-2.0) + JSZip (MIT) — грузятся только по кнопке */
 function loadScript(src){ return new Promise((ok, no) => { if(document.querySelector('script[src="' + src + '"]')) return ok(); const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('Не загрузилось: ' + src)); document.head.appendChild(s); }); }
 /* постраничная вёрстка .docx в box: docx-preview; возвращает host со страницами */
@@ -1817,10 +1904,10 @@ async function renderPages(box, buf, guides){
 const RULE_MANUAL = new Set(['Название таблицы: над таблицей']);
 function errSummary(){
   const ins = STO.before, el = $('errSum'); if(!ins){ el.classList.add('hide'); return; }
-  const paras = new Set(ins.issues.map(x => x.gi)).size;
+  const paras = new Set(ins.issues.filter(x => x.gi >= 0).map(x => x.gi)).size;
   el.classList.remove('hide');
   el.innerHTML = ins.issues.length
-    ? '<div><b>' + ins.issues.length + '</b> ' + plural(ins.issues.length, 'нарушение', 'нарушения', 'нарушений') + ' СТО в <b>' + paras + '</b> ' + plural(paras, 'абзаце', 'абзацах', 'абзацах') + '<small>' + (ins.grade ? esc(ins.grade) + ' · ' + ins.score + '% · ' : '') + (ins.warnings && ins.warnings.length ? ins.warnings.length + ' ' + plural(ins.warnings.length, 'рекомендация', 'рекомендации', 'рекомендаций') + ' · ' : '') + Object.keys(ins.byRule).slice(0, 3).map(r => esc(r) + ' — ' + ins.byRule[r].length).join(' · ') + '</small></div><button class="btn" id="errBtn" type="button">Посмотреть все — с картинками</button><button class="btn" id="repBtn" type="button">Скачать отчёт проверки</button>'
+    ? '<div><b>' + ins.issues.length + '</b> ' + plural(ins.issues.length, 'нарушение', 'нарушения', 'нарушений') + ' СТО' + (paras ? ' · отмечено абзацев: <b>' + paras + '</b>' : '') + '<small>' + (ins.grade ? esc(ins.grade) + ' · ' + ins.score + '% · ' : '') + (ins.warnings && ins.warnings.length ? ins.warnings.length + ' ' + plural(ins.warnings.length, 'рекомендация', 'рекомендации', 'рекомендаций') + ' · ' : '') + Object.keys(ins.byRule).slice(0, 3).map(r => esc(r) + ' — ' + ins.byRule[r].length).join(' · ') + '</small></div><button class="btn" id="errBtn" type="button">Посмотреть все — с картинками</button><button class="btn" id="repBtn" type="button">Скачать отчёт проверки</button>'
     : '<div><b>Нарушений не нашёл</b><small>' + (ins.grade ? esc(ins.grade) + ' · ' + ins.score + '% · ' : '') + ins.checked + ' ' + plural(ins.checked, 'абзац', 'абзаца', 'абзацев') + ' проверено — оформление всё равно приведу к единому виду</small></div><button class="btn" id="repBtn" type="button">Скачать отчёт проверки</button>';
 }
 async function openErrView(){
@@ -2035,7 +2122,8 @@ async function stoShare(){
 }
 document.addEventListener('click', e => { if (e.target.closest('#stoShare')) stoShare(); });
 async function stoRun(){
-  if(!STO.file) return;
+  if(!STO.file || stoRunning) return;
+  stoRunning = true;
   const btn = $('stoGo'); btn.disabled = true; $('stoErr').textContent = '';
   // сцена оформления: этапы идут, пока работает оформитель; цифры в подписях — из этой работы
   const scene = calm ? null : stoScene($('stoRes'), STO.before);
@@ -2046,7 +2134,7 @@ async function stoRun(){
     try{ await STO.titleP; }catch(e){}
     const buf = await STO.file.arrayBuffer();
     const r = await Formatter.formatDocx(buf, { profile: 'safu', binding: $('stoBind').checked, toc: $('stoToc').checked,
-      typography: $('stoTypo').checked, size: $('stoSmall').checked ? 12 : 14, titleXml: STO.useTitle ? StoTools.titleXml(titleData()) : null,
+      typography: $('stoTypo').checked, unwrap: !StoInput.isPdf(STO.source || STO.file), size: $('stoSmall').checked ? 12 : 14, titleXml: STO.useTitle ? StoTools.titleXml(titleData()) : null,
       dropHeader: !!(STO.useTitle && STO.header && !STO.fileTitle) });
     // строгая проверка готового файла — заранее: её итог показывает и сцена, и «Готовность к сдаче»
     let insAfter = null;
@@ -2064,7 +2152,10 @@ async function stoRun(){
       await scene.go(6, insAfter ? insAfter.checks.toLocaleString('ru-RU') + ' ' + plural(insAfter.checks, 'проверка', 'проверки', 'проверок') : '', 520);
       const total = STO.before ? STO.before.issues.length : 0, left = insAfter ? insAfter.issues.length : 0;
       await scene.finish(total ? Math.round((total - Math.min(left, total)) / total * 100) : 100, left,
-        left ? 'исправлено автоматически, ' + left + ' ' + plural(left, 'место', 'места', 'мест') + ' проверь вручную' : (total ? 'всё исправлено' : 'оформление приведено к СТО') + (payLocked('format', STO.file) ? ' — файл готов' : ' — файл скачивается'));
+        !insAfter ? 'файл оформлен, автопроверка недоступна' :
+        left ? 'исправлено автоматически, ' + left + ' ' + plural(left, 'место', 'места', 'мест') + ' проверь вручную' :
+        insAfter.warnings.length || r.notes.length ? 'оформление проверено, есть пункты для ручной сверки' :
+        'автопроверки пройдены');
       await scene.out();
     }
     let delta = '';
@@ -2079,10 +2170,12 @@ async function stoRun(){
     const name = stoOut(STO.file.name);
     const items = r.report.map((t, i) => '<li class="ok" style="--i:' + i + '"><i>✓</i><div>' + esc(t) + '</div></li>').join('') +
       r.notes.map((t, i) => '<li class="tip" style="--i:' + (r.report.length + i) + '"><i>!</i><div>' + esc(t) + '</div></li>').join('');
-    const locked = payLocked('format', STO.file);
+    const locked = payLocked('format', STO.source || STO.file);
     $('stoRes').innerHTML = '<div class="sto-dl"><a class="primary" id="stoDl" href="' + STO.url + '" download="' + esc(name) + '">' + (locked ? 'Скачать .docx · ' + payFrom('fmt') : 'Скачать .docx') + '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 4v12m0 0l-4-4m4 4l4-4M5 20h14"/></svg></a>' +
+      '<button class="btn" id="stoPdf" type="button">PDF / печать</button>' +
       '<button class="btn sto-share" id="stoShare" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 12v7a1 1 0 001 1h14a1 1 0 001-1v-7M16 6l-4-4-4 4M12 2v13"/></svg>Похвастаться в чате</button>' +
       '<span class="muted">Откройте в Word: он предложит обновить поля — нажмите «Да», чтобы проставились номера страниц в содержании.</span></div>' + delta.replace('margin:0 0 12px', '') + '<div class="gost closed" id="stoGist"><h4 data-gost><span>Что исправлено и что проверить</span><span class="tag">' + r.report.length + ' ✓' + (r.notes.length ? ' · ' + r.notes.length + ' !' : '') + '</span></h4><ul>' + items + '</ul></div>' ;
+    if(StoInput.isPdf(STO.source || STO.file)) $('stoRes').querySelector('.sto-dl').insertAdjacentHTML('beforeend', '<span class="muted">' + esc(StoInput.note(STO.file)) + '</span>');
     STO.last = { blob: r.blob, report: r.report, notes: r.notes, before: null, after: null, ins: insAfter };
     { const td = titleData(), K = (window.WorkKinds && WorkKinds.KINDS[STO.kind]) || null, tt = StoTools.TITLE_TYPES[td.type] || {};
       STO.share = { before: STO.before ? STO.before.issues.length : 0, after: insAfter ? insAfter.issues.length : 0,
@@ -2098,9 +2191,10 @@ async function stoRun(){
     if(window.zSync) zSync();
     const ringNote = await ringFromSto(r.blob);
     if(ringNote) $('stoReady').insertAdjacentHTML('beforebegin', '<div class="muted" style="margin-top:10px">' + esc(ringNote) + '</div>');
-    if(!payLocked('format', STO.file)){ try{ $('stoDl').click(); }catch(e){} }
+    if(!payLocked('format', STO.source || STO.file)){ try{ $('stoDl').click(); }catch(e){} }
     else $('stoReady').insertAdjacentHTML('beforebegin', '<div class="paynote">Файл оформлен — посмотри, что исправлено, ниже. Скачать готовый .docx можно по коду: «Оформление» входит в пакеты ' + payFrom('fmt') + '.</div>');
   }catch(e){ $('stoRes').innerHTML = ''; $('stoErr').textContent = e.message || 'Не получилось оформить файл.'; }
+  stoRunning = false;
   btn.disabled = false;
 }
 $('stoDrop').onclick = () => $('stoFile').click();
@@ -2110,7 +2204,7 @@ $('stoFile').onchange = e => { stoPick(e.target.files[0]); e.target.value = ''; 
 ['dragleave','drop'].forEach(ev => $('stoDrop').addEventListener(ev, e => { e.preventDefault(); $('stoDrop').classList.remove('over'); }));
 $('stoDrop').addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if(f) stoPick(f); });
 $('stoGo').onclick = stoRun;
-document.addEventListener('click', e => { if(e.target.id === 'btnStoFix' && S.docx){ setMode('sto'); stoPick(S.docx); $('sto').scrollIntoView({behavior: calm ? 'auto' : 'smooth'}); stoRun(); } });
+document.addEventListener('click', async e => { if(e.target.id === 'btnStoFix' && S.docx){ setMode('sto'); await stoPick(S.docx); $('sto').scrollIntoView({behavior: calm ? 'auto' : 'smooth'}); stoRun(); } });
 $('kChange').onclick = () => { const k = $('kPick'); k.classList.toggle('hide'); $('kChange').textContent = k.classList.contains('hide') ? 'Изменить' : 'Готово'; };
 /* ---------- режим страницы: оформление по СТО или проверка ---------- */
 const TOOL = {sto: 'sto', check: 'checkHead', zashita: 'zashita'};
@@ -2197,8 +2291,8 @@ async function goStep(m){
   DOCK.file = null; $('modes').classList.remove('has-file');
   $('dockHint').textContent = 'Передал «' + (m === 'check' ? 'Проверке' : m === 'sto' ? 'Оформлению' : 'Защите') + '». Можно бросить следующий файл';
   if(m === 'check'){ await takeFile(f); if($('text').value.trim()) $('btnCheck').click(); return; }
-  if(!/\.docx$/i.test(f.name)){ (m === 'sto' ? $('stoErr') : $('stoZOut')).textContent = 'Для этого шага нужен файл .docx — PDF и TXT подходят только для проверки.'; return; }
-  stoPick(f);
+  if(!StoInput.accepts(f)){ (m === 'sto' ? $('stoErr') : $('stoZOut')).textContent = 'Для этого шага нужен DOCX или PDF.'; return; }
+  if(!await stoPick(f)) return;
   if(m === 'sto'){ await new Promise(r => setTimeout(r, 60)); try{ await STO.titleP; }catch(e){} $('stoGo').click(); }
   else { $('stoZTop').focus({ preventScroll:true }); }
 }
@@ -2238,13 +2332,21 @@ addEventListener('hashchange', () => { if(MODES.includes(location.hash)) setMode
 setMode(MODES.includes(location.hash) ? location.hash.slice(1) : (() => { try{ return localStorage.getItem('mode') || 'sto'; }catch(e){ return 'sto'; } })(), MODES.includes(location.hash));
 /* шаг 3 «Защита»: тот же файл, что и в оформлении (STO.file) — выбранный там виден здесь, и наоборот */
 window.zSync = zSync;
-function zSync(){ $('zName').textContent = STO.file ? STO.file.name : 'Выбрать работу .docx'; $('zHint').textContent = STO.file ? (STO.last ? 'берётся оформленная версия' : 'файл из шага 2 — можно взять другой') : 'или перетащи её сюда'; $('zDrop').classList.toggle('has', !!STO.file); }
+function zSync(){
+  $('zName').textContent=STO.source?.name || 'Выбрать DOCX или PDF';
+  $('zHint').textContent=STO.source && StoInput.isPdf(STO.source) ? StoInput.note(STO.file) :
+    STO.file ? (STO.last ? 'берётся оформленная версия' : 'файл из шага 2. Можно взять другой.') : 'или перетащи её сюда';
+  $('zDrop').classList.toggle('has',!!STO.file);
+}
+for(const id of ['zSourcePdf','stoSourcePdf']) $(id).onclick=()=>{
+  if(STO.source && StoInput.isPdf(STO.source)) saveBlob(STO.source,STO.source.name);
+};
 $('zDrop').onclick = () => $('stoFile').click();
 $('zDrop').onkeydown = e => { if(e.key === 'Enter' || e.key === ' '){ e.preventDefault(); $('stoFile').click(); } };
 ['dragenter','dragover'].forEach(ev => $('zDrop').addEventListener(ev, e => { e.preventDefault(); $('zDrop').classList.add('over'); }));
 ['dragleave','drop'].forEach(ev => $('zDrop').addEventListener(ev, e => { e.preventDefault(); $('zDrop').classList.remove('over'); }));
 $('zDrop').addEventListener('drop', e => { const f = e.dataTransfer.files[0]; if(f) stoPick(f); });
-{ const plain = stoPick; stoPick = f => { const r = plain(f); zSync(); return r; }; } zSync();
+{ const plain = stoPick; stoPick = async f => { const ok = await plain(f); zSync(); return ok; }; } zSync();
 
 const lsGet = (k, d) => { try{ const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; }catch(e){ return d; } };
 const lsSet = (k, v) => { try{ localStorage.setItem(k, JSON.stringify(v)); }catch(e){} };
@@ -2279,23 +2381,26 @@ const defenseTheme = window.ZashitaUI?.themePicker($('zTheme'));
 async function stoZashita(){
   const file=STO.file, src=STO.last?.blob || file;
   const out=$('stoZOut');
-  if (zBuilding || !src || !file || !window.ZashitaUI) return;
+  if (zBuilding || stoLoading || !src || !file || !window.ZashitaUI) return;
   const buttons=[$('stoZTop'),$('stoZBtn')].filter(Boolean);
   const minutes=Number($('zMinutes').value);
   zBuilding=true;
   buttons.forEach(b=>b.disabled=true);
   try {
-    if (!(await payUnlock('defense',file)) || file!==STO.file) return;
+    if (!(await payUnlock('defense',file)) || file!==STO.file || stoLoading) return;
+    await STO.titleP;
+    if(file!==STO.file || stoLoading) return;
     out.innerHTML='<div class="muted" role="status">Собираю слайды, реплики и вопросы…</div>';
     const r=await Zashita.build(await src.arrayBuffer(),{minutes,theme:defenseTheme.value,title:titleData(),previewOnly:true});
     if (file!==STO.file) return;
-    const filename=file.name.replace(/\.docx$/i,'');
+    if(STO.source && StoInput.isPdf(STO.source)) r.warnings.unshift(StoInput.note(file));
+    const filename=(STO.source || file).name.replace(/\.(?:docx|pdf)$/i,'');
     ZashitaUI.studio(out,r,{filename, save:saveBlob, picker:defenseTheme});
   } catch(e) {
     if (file===STO.file) out.innerHTML='<div class="err" role="alert">Не получилось собрать защиту: '+esc(e.message || e)+'</div>';
   } finally {
     zBuilding=false;
-    buttons.forEach(b=>b.disabled=!STO.file);
+    buttons.forEach(b=>b.disabled=!STO.file||stoLoading);
   }
 }
 
@@ -2459,7 +2564,7 @@ function planCard(p, button){
 const PAY_WHY = {
   check: 'К обычной проверке добавляется поиск Яндекса по точным фразам из вашего текста и все найденные источники. Одна проверка списывается при запуске.',
   format: 'Работа уже оформлена — посмотрите, что исправлено. Чтобы скачать готовый .docx, нужен код с оформлением.',
-  defense: 'Речь на 7 минут, презентация .pptx и вероятные вопросы комиссии собираются по вашей работе. Нужен код с защитой.',
+  defense: 'Доклад с выбранным таймингом, презентация .pptx и вопросы собираются по вашей работе. Нужен код с защитой.',
 };
 function openPay(kind){
   kind = PAY_WHY[kind] ? kind : 'check';
@@ -2490,9 +2595,21 @@ $('payApply').onclick = async () => {
 };
 /* Скачивание оформленной работы: без кода — окно тарифов; с кодом — списывается одно оформление и файл скачивается. */
 document.addEventListener('click', async e => {
-  const a = e.target.closest('#stoDl'); if(!a || !payLocked('format', STO.file)) return;
+  const action = e.target.closest('#stoDl,#stoPdf'), result = STO.last, file = STO.source || STO.file;
+  if(!action || !result) return;
+  const pdf = action.id === 'stoPdf', locked = payLocked('format', file);
+  if(!pdf && !locked) return;
   e.preventDefault();
-  if(await payUnlock('format', STO.file)){ a.firstChild.textContent = 'Скачать .docx'; document.querySelectorAll('.paynote').forEach(n => n.remove()); a.click(); }
+  if(action.dataset.unlocking || document.querySelector('.sto-dl [data-unlocking]')) return;
+  if(locked){
+    action.dataset.unlocking = '1';
+    try{ if(!await payUnlock('format', file) || result !== STO.last) return; }
+    finally{ delete action.dataset.unlocking; }
+    $('stoDl').firstChild.textContent = 'Скачать .docx';
+    document.querySelectorAll('.paynote').forEach(n => n.remove());
+  }
+  if(pdf) StoExport.show(result.blob, stoOut(file.name));
+  else $('stoDl').click();
 });
 async function payRefresh(){
   const code = store.get('pay.code');

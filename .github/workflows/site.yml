@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
   push:
     branches: [ main ]
-    paths: [ 'SAFU.zip', 'windows/src/pages/Profile.tsx', 'site/**', '.github/workflows/site.yml' ]
+    paths: [ 'SAFU.zip', 'windows/src/pages/Profile.tsx', 'site/**', 'scripts/prepare-pdf-assets.mjs', '.github/workflows/site.yml' ]
   # релиз опубликовали, исправили или сняли — вручную в Releases
   release:
     types: [ published, edited, unpublished, deleted ]
@@ -50,6 +50,11 @@ jobs:
         with:
           ref: main
           fetch-depth: 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Подготовить модули PDF и OCR
+        run: node scripts/prepare-pdf-assets.mjs
       - name: Список версий
         env:
           GH_TOKEN: ${{ github.token }}
