@@ -66,31 +66,88 @@ const PROFILES = {
 /* ---------------------------- zip ---------------------------- */
 const CRC = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
 function crc32(b) { let c = 0xFFFFFFFF; for (let i = 0; i < b.length; i++) c = CRC[(c ^ b[i]) & 255] ^ (c >>> 8); return (c ^ 0xFFFFFFFF) >>> 0; }
-async function inflate(data) { return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw'))).arrayBuffer()); }
+const ZIP_MIB = 1024 * 1024;
+const ZIP_INPUT_BYTES = 48 * ZIP_MIB, ZIP_TOTAL_BYTES = 128 * ZIP_MIB;
+const ZIP_PART_BYTES = 48 * ZIP_MIB, ZIP_XML_BYTES = 16 * ZIP_MIB, ZIP_ENTRIES = 4096;
+const invalidZip = () => new Error('Файл повреждён или это не .docx.');
+function zipLimit(kind) {
+  const hints = { input: 'DOCX больше 48 МБ. Уменьшите изображения или разделите документ.',
+    contents: 'Содержимое DOCX слишком большое для обработки в браузере. Уменьшите изображения или разделите документ.',
+    entries: 'В DOCX слишком много вложенных файлов. Сохраните упрощённую копию в Word.' };
+  return Object.assign(new Error(hints[kind]), { code: 'STO_ZIP_LIMIT' });
+}
+
+async function inflate(data, size) {
+  // Read into the bounded target buffer rather than letting an entire stream accumulate.
+  const reader = new Blob([data]).stream().pipeThrough(new DecompressionStream('deflate-raw')).getReader();
+  const out = new Uint8Array(size);
+  let length = 0;
+  try {
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      if (length + value.byteLength > size) throw invalidZip();
+      out.set(value, length);
+      length += value.byteLength;
+    }
+  } catch {
+    await reader.cancel().catch(() => {});
+    throw invalidZip();
+  } finally { reader.releaseLock(); }
+  if (length !== size) throw invalidZip();
+  return out;
+}
 async function deflate(data) { return new Uint8Array(await new Response(new Blob([data]).stream().pipeThrough(new CompressionStream('deflate-raw'))).arrayBuffer()); }
 
 async function unzip(buf, only) {
+  if (buf.byteLength > ZIP_INPUT_BYTES) throw zipLimit('input');
   const bytes = new Uint8Array(buf), v = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const u16 = i => v.getUint16(i, true), u32 = i => v.getUint32(i, true);
   let eocd = -1;
-  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) if (v.getUint32(i, true) === 0x06054b50) { eocd = i; break; }
-  if (eocd < 0) throw new Error('Файл повреждён или это не .docx.');
-  const count = v.getUint16(eocd + 10, true), dec = new TextDecoder();
-  let p = v.getUint32(eocd + 16, true);
-  const out = [];
-  for (let n = 0; n < count; n++) {
-    if (v.getUint32(p, true) !== 0x02014b50) break;
-    const method = v.getUint16(p + 10, true), csize = v.getUint32(p + 20, true);
-    const nl = v.getUint16(p + 28, true), xl = v.getUint16(p + 30, true), cl = v.getUint16(p + 32, true), local = v.getUint32(p + 42, true);
-    const name = dec.decode(bytes.subarray(p + 46, p + 46 + nl));
-    if (!name.endsWith('/') && (!only || name === only)) {
-      const start = local + 30 + v.getUint16(local + 26, true) + v.getUint16(local + 28, true);
-      const raw = bytes.subarray(start, start + csize);
-      out.push({ name, data: method === 0 ? raw.slice() : method === 8 ? await inflate(raw) : null });
-      if (only) break;
-    }
-    p += 46 + nl + xl + cl;
+  for (let i = bytes.length - 22; i >= Math.max(0, bytes.length - 65557); i--) {
+    if (u32(i) === 0x06054b50 && i + 22 + u16(i + 20) === bytes.length) { eocd = i; break; }
   }
-  if (out.some(e => !e.data)) throw new Error('Неизвестное сжатие в .docx.');
+  if (eocd < 0 || u16(eocd + 4) || u16(eocd + 6) || u16(eocd + 8) !== u16(eocd + 10)) throw invalidZip();
+  const count = u16(eocd + 10), dec = new TextDecoder(), start = u32(eocd + 16);
+  if (count > ZIP_ENTRIES) throw zipLimit('entries');
+  if (start + u32(eocd + 12) !== eocd) throw invalidZip();
+  const entries = [], names = new Set();
+  let p = start, sum = 0;
+  for (let n = 0; n < count; n++) {
+    if (p + 46 > eocd || u32(p) !== 0x02014b50) throw invalidZip();
+    const flags = u16(p + 8), method = u16(p + 10), crc = u32(p + 16), compressed = u32(p + 20), size = u32(p + 24);
+    const nl = u16(p + 28), xl = u16(p + 30), cl = u16(p + 32), local = u32(p + 42), next = p + 46 + nl + xl + cl;
+    if (!nl || next > eocd || u16(p + 34) || flags & (1 | 64 | 8192) || (method !== 0 && method !== 8)) throw invalidZip();
+    const name = dec.decode(bytes.subarray(p + 46, p + 46 + nl));
+    const segments = name.replace(/\/$/, '').split('/');
+    if (names.has(name) || /[\\\u0000-\u001f]/.test(name) || segments.some(s => !s || s === '.' || s === '..')) throw invalidZip();
+    names.add(name);
+    sum += size;
+    const maxPart = /\.(?:xml|rels)$/i.test(name) ? ZIP_XML_BYTES : ZIP_PART_BYTES;
+    if (size > maxPart || sum > ZIP_TOTAL_BYTES) throw zipLimit('contents');
+    if (local + 30 > start || u32(local) !== 0x04034b50 || u16(local + 6) !== flags || u16(local + 8) !== method) throw invalidZip();
+    const localName = u16(local + 26), dataStart = local + 30 + localName + u16(local + 28), dataEnd = dataStart + compressed;
+    if (dataEnd > start || localName !== nl || (method === 0 && compressed !== size) ||
+        bytes.subarray(local + 30, local + 30 + nl).some((b, i) => b !== bytes[p + 46 + i])) throw invalidZip();
+    entries.push({name, dataStart, dataEnd, method, size, crc, local});
+    p = next;
+  }
+  if (p !== eocd) throw invalidZip();
+  // Local members may include a ZIP data descriptor after their data, but must never overlap.
+  let previousEnd = 0;
+  for (const e of [...entries].sort((a, b) => a.local - b.local)) {
+    if (e.local < previousEnd) throw invalidZip();
+    previousEnd = e.dataEnd;
+  }
+  const out = [];
+  for (const {name, dataStart, dataEnd, method, size, crc} of entries) {
+    if (name.endsWith('/') || (only && name !== only)) continue;
+    const raw = bytes.subarray(dataStart, dataEnd);
+    const data = method === 0 ? raw.slice() : await inflate(raw, size);
+    if (crc32(data) !== crc) throw invalidZip();
+    out.push({name, data});
+    if (only) break;
+  }
   return out;
 }
 
@@ -894,6 +951,14 @@ async function formatOnce(buf, opts) {
       notes.push('Старый титульный блок не опознан однозначно: вводный текст сохранён после нового титульного листа.');
     }
   }
+  // Keep the cover boundary separately from the numbering boundary: a malformed
+  // manual contents page may not be recognized as the start of numbering.
+  let coverAnchor = null;
+  if (titleEnd > 0) {
+    const front=B.slice(0,titleEnd);
+    if(front.some(b=>/министерств|университет|высшая школа|(?:^|\s)сафу(?=[\s.,]|$)/iu.test(info.get(b)?.text||'')))
+      coverAnchor=front.find(b=>b.localName==='p' && CITY_YEAR.test(info.get(b)?.text||'')) || null;
+  }
   let zone = 'title';
   B.forEach((b, i) => {
     const x = info.get(b);
@@ -1199,15 +1264,17 @@ async function formatOnce(buf, opts) {
     const frag = new DOMParser().parseFromString(`<w:body xmlns:w="${W}" xmlns:r="${R_NS}">${opts.titleXml}</w:body>`, 'application/xml');
     if (frag.getElementsByTagName('parsererror').length) throw new Error('Не получилось собрать титульный лист.');
     const first = body.firstChild;
+    coverAnchor = null;
     for (const n of [...frag.documentElement.childNodes]) {
       const el = doc.importNode(n, true);
       body.insertBefore(el, first);
-      if (el.nodeType === 1) info.set(el, { kind: el.localName === 'tbl' ? 'table' : 'title', zone: 'title', text: '' });
+      if (el.nodeType === 1) {
+        info.set(el, { kind: el.localName === 'tbl' ? 'table' : 'title', zone: 'title', text: '' });
+        coverAnchor=el;
+      }
     }
     stats.title = removed ? 'replaced' : 'added';
     B = blocks(body);
-    const firstMain = B.find(b => { const x = info.get(b); return x && x.zone !== 'title'; });
-    if (firstMain && firstMain.localName === 'p') ensure(pPrOf(firstMain), 'pageBreakBefore');
   }
 
   /* ---------- 5. содержание ---------- */
@@ -1548,6 +1615,42 @@ async function formatOnce(buf, opts) {
       notes.push('Если при работе вы пользовались нейросетями, перед заключением нужен раздел «Информация об использовании технологий искусственного интеллекта (ИИ)» (п. 3.9 СТО).');
   }
 
+  if (coverAnchor && coverAnchor.parentNode) {
+    const after=blocks(body);
+    const anchorAt=after.indexOf(coverAnchor);
+    if(anchorAt>=0) {
+      // Skip empty placeholders, but not a real section break or an equation.
+      let firstAt=anchorAt+1;
+      while(firstAt<after.length && after[firstAt].localName==='p' && !paraText(after[firstAt]).trim() &&
+        !hasMath(after[firstAt]) && !hasDrawing(after[firstAt]) && !after[firstAt].getElementsByTagNameNS(W,'fldChar').length &&
+        !kid(kid(after[firstAt],'pPr'),'sectPr')) firstAt++;
+      const first=after[firstAt];
+      const isNextPage=b=>{
+        const sect=b.localName==='p' && kid(kid(b,'pPr'),'sectPr');
+        return sect && !['continuous','nextColumn'].includes(attr(kid(sect,'type'),'val'));
+      };
+      const separated=after.slice(anchorAt,firstAt+1).some(b=>{
+        if(b.localName!=='p') return false;
+        if(isNextPage(b) && (b!==first || (!paraText(b).trim()&&!hasDrawing(b)&&!hasMath(b)))) return true;
+        if(b===first || b===coverAnchor) return false;
+        return [...b.getElementsByTagNameNS(W,'br')].some(e=>attr(e,'type')==='page') ||
+          (first?.localName==='tbl' && kid(kid(b,'pPr'),'pageBreakBefore'));
+      });
+      if(first && !separated) {
+        if(first.localName==='p') setAttrs(ensure(pPrOf(first),'pageBreakBefore'),{val:1});
+        else {
+          // A table has no paragraph properties. Use a single break immediately before it.
+          const prev=after[firstAt-1];
+          const marker=firstAt>anchorAt+1 && prev.localName==='p' && prev.parentNode===first.parentNode ? prev : mk(doc,'p');
+          if(!marker.parentNode) first.parentNode.insertBefore(marker,first);
+          const pr=pPrOf(marker);
+          setAttrs(ensure(pr,'pageBreakBefore'),{val:1});
+          setSpacing(pr,0,0,1);
+        }
+      }
+    }
+  }
+
   /* ---------- 8в. номера страниц в оглавлении: оцениваем сразу, Word уточнит при открытии ---------- */
   if (tocLinks.length) {
     const pages = estimatePages(blocks(body), Object.assign({ margins, size, line: prof.line, font: prof.font, cellSize }, opts.est || {}));
@@ -1861,6 +1964,6 @@ async function formatDocx(buf, opts) {
     return Object.assign({}, r1, { blob: r2.blob, passes: 2 });
   } catch (e) { return r1; }   // второй проход — улучшение; если он сломался, отдаём первый
 }
-global.Formatter = { formatDocx, readTitle, PROFILES, zipFiles: zip, unzip, normBib, _countLines: countLines, _textW: textW, _nbsp: nbsp,
+global.Formatter = { formatDocx, readTitle, PROFILES, zipFiles: zip, unzip, zipInputBytes: ZIP_INPUT_BYTES, normBib, _countLines: countLines, _textW: textW, _nbsp: nbsp,
   continuesLine, unwrapText, docHeader, kindOfLine, KIND_LINES };
 })(typeof window !== 'undefined' ? window : globalThis);

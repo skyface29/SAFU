@@ -69,6 +69,7 @@ let busy = false;
 let downloadUrls = [];
 
 async function one(file, onProgress){
+  if (!StoInput.isPdf(file)) StoInput.checkDocxSize(file);
   const source = await StoInput.toDocx(file, { onProgress });
   const buf = await source.arrayBuffer();
   const r = await Formatter.formatDocx(buf, { profile:'safu', toc:true, typography:true, pageNumbers:true, size:14, unwrap:!StoInput.isPdf(file) });

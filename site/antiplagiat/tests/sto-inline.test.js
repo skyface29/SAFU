@@ -1,0 +1,92 @@
+'use strict';
+// Browser regression for inline STO pages. Only synthetic Word content and local assets.
+const assert=require('node:assert/strict');
+const fs=require('node:fs/promises');
+const http=require('node:http');
+const path=require('node:path');
+const {chromium}=require('playwright');
+const root=path.resolve(__dirname,'../..');
+const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html','.css':'text/css'};
+(async()=>{
+  const server=http.createServer(async(req,res)=>{
+    try{
+      const u=new URL(req.url,'http://127.0.0.1');
+      let f=path.resolve(root,'.'+decodeURIComponent(u.pathname));
+      if(req.method!=='GET'||!f.startsWith(root+path.sep))throw new Error('Rejected');
+      if((await fs.stat(f)).isDirectory())f=path.join(f,'index.html');
+      res.setHeader('content-type',types[path.extname(f)]||'application/octet-stream');
+      res.end(await fs.readFile(f));
+    } catch {res.statusCode=404;res.end();}
+  });
+  await new Promise(r=>server.listen(0,'127.0.0.1',r));
+  let browser;
+  try{
+    browser=await chromium.launch(process.env.CHROME?{executablePath:process.env.CHROME}:{});
+    const origin='http://127.0.0.1:'+server.address().port;
+    for(const viewport of [{width:360,height:800},{width:1240,height:900}]){
+      const ctx=await browser.newContext({viewport,reducedMotion:'reduce'});
+      await ctx.route('**/*',r=>new URL(r.request().url()).origin===origin?r.continue():r.abort());
+      const p=await ctx.newPage(), errors=[];
+      p.on('pageerror',e=>errors.push(e.stack));
+      if (process.env.STO_INLINE_DEBUG) { p.on('console',m=>console.log('CONSOLE',m.type(),m.text())); p.on('requestfailed',r=>console.log('FAILED',r.url(),r.failure())); }
+      await p.goto(origin+'/antiplagiat/#sto');
+      const sample=await p.evaluate(async()=>{
+        const para=(text,heading=false)=>'<w:p>'+(heading?'<w:pPr><w:pStyle w:val="Heading1"/></w:pPr>':'')+'<w:r><w:t>'+text+'</w:t></w:r></w:p>';
+        const content=Array.from({length:38},(_,i)=>para('Абзац '+(i+1)+' с текстом учебной работы. Исходные параметры, условия эксперимента и наблюдения учитывались в одинаковом порядке.')).join('');
+        const f=await StoTools.docxFromBody(para('РЕФЕРАТ')+para('Введение',true)+content+para('Заключение',true)+para('Итоговые сведения для проверки.'));
+        return Array.from(new Uint8Array(await f.arrayBuffer()));
+      });
+      const upload=(name)=>p.locator('#stoFile').setInputFiles({name,mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:Buffer.from(sample)});
+      await upload('Первый реферат.docx');
+      await p.locator('#stoKind').waitFor();
+      if(await p.locator('#kConfirm').isVisible())await p.locator('#kConfirm').click();
+      await p.locator('#stoGo').click();
+      const host=p.locator('#stoInline iframe');
+      await host.waitFor();
+      assert.equal(await host.getAttribute('sandbox'),'allow-scripts');
+      assert.equal(await host.evaluate(f=>f.contentDocument===null),true);
+      assert.equal(p.url(),origin+'/antiplagiat/#sto');
+      assert.equal(await p.locator('dialog[open]').count(),0);
+      assert.equal(ctx.pages().length,1);
+      const frame=p.frameLocator('#stoInline iframe');
+      const pager=frame.locator('#pager'), print=frame.locator('#print');
+      try{await pager.waitFor({timeout:30000});}
+      catch(e){throw Error(errors.join('\n')+'; '+(await frame.locator('#status').textContent())+'; '+e.message);}
+      assert.equal(await print.isHidden(),true);
+      const current=frame.locator('#current');
+      const label=await current.innerText();
+      assert.match(label,/^1 \/ [2-9][0-9]*$/);
+      assert.equal(await frame.locator('.pagedjs_page:visible').count(),1);
+      await frame.locator('#next').click();
+      assert.match(await current.innerText(),/^2 \/ /);
+      await frame.locator('#prev').click();
+      assert.equal(await current.innerText(),label);
+      await frame.locator('#zoom').click();
+      assert.equal(await frame.locator('#zoom').getAttribute('aria-pressed'),'true');
+      await frame.locator('#zoom').click();
+      assert.equal(await frame.locator('#zoom').getAttribute('aria-pressed'),'false');
+      assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
+
+      // Enable just the local export mode while exercising the ordinary PDF button.
+      await p.evaluate(()=>{PAY.on=false;});
+      await p.locator('#stoPdf').click();
+      const modal=p.locator('dialog[open]');
+      await modal.waitFor();
+      assert.equal(await modal.locator('iframe').getAttribute('sandbox'),'allow-scripts allow-modals');
+      const printing=p.frameLocator('dialog[open] iframe').locator('#print');
+      await printing.waitFor();
+      await p.waitForFunction(()=>!!document.querySelector('dialog[open]'));
+      const printFrame=p.frameLocator('dialog[open] iframe');
+      await printFrame.locator('#print:enabled').waitFor({timeout:30000});
+      assert.equal(await printing.isEnabled(),true);
+      await modal.getByRole('button',{name:'Закрыть PDF'}).click();
+      await modal.waitFor({state:'detached'});
+      assert.equal(await pager.isVisible(),true);
+      await upload('Второй реферат.docx');
+      await host.waitFor({state:'detached'});
+      assert.deepEqual(errors,[]);
+      console.log('✓ '+viewport.width+' px: inline navigation and zoom, separate print, no stale preview after replacement');
+      await ctx.close();
+    }
+  } finally {await browser?.close();await new Promise(r=>server.close(r));}
+})().catch(err=>{console.error(err);process.exitCode=1;});

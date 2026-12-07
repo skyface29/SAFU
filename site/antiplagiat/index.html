@@ -149,6 +149,12 @@ h1 em{font-style:normal;background:var(--aurora);background-size:200% 100%;-webk
 .sto-res .gost{margin:12px 0 0}
 .sto-res li.tip i{color:var(--accent)}
 .sto-dl{display:flex;gap:10px;flex-wrap:wrap;align-items:center}
+.sto-inline-preview{min-width:0;scroll-margin-top:94px;margin:16px 0;padding:12px;border:1px solid var(--line2);border-radius:16px;background:var(--panel)}
+.sto-inline-preview h3{margin:0 0 4px;font-size:17px}
+.sto-inline-preview p{margin:0 0 10px;font-size:13px}
+.sto-inline-frame{display:block;width:100%;height:clamp(360px,68vh,750px);border:1px solid var(--line2);border-radius:10px;background:#e7edf5}
+@media(max-width:520px){.sto-inline-preview{padding:8px}.sto-inline-frame{height:clamp(310px,64vh,560px)}}
+
 .sto-delta{display:flex;align-items:center;gap:10px;margin:0 0 12px;font-size:14.5px}
 .sto-delta b{font:600 20px var(--display)}
 .sto-more{border-top:1px solid var(--line);padding-top:12px}
@@ -1910,8 +1916,7 @@ async function stoKindReport(){
     (kc.found.bib != null ? '<span>источников: <b>' + kc.sources + '</b></span>' : '') + '<span>автоматическая оценка: <b>' + score + '/100</b></span></div>' +
     (ins ? '<div class="insp' + (ins.issues.length ? ' bad' : '') + '"><i>' + (ins.issues.length ? '!' : '✓') + '</i><span>Строгая проверка СТО: <b>' + ins.checked.toLocaleString('ru-RU') + '</b> ' + plural(ins.checked, 'абзац', 'абзаца', 'абзацев') + ', <b>' + ins.checks.toLocaleString('ru-RU') + '</b> ' + plural(ins.checks, 'проверка', 'проверки', 'проверок') + ' по ' + ins.rules.length + ' ' + plural(ins.rules.length, 'правилу', 'правилам', 'правилам') + ' — ' +
       (ins.issues.length ? '<b>' + ins.issues.length + '</b> ' + plural(ins.issues.length, 'место', 'места', 'мест') + ' проверь' : '<b>нарушений нет</b>') + (STO.before && STO.before.issues.length ? ' (в исходном файле было ' + STO.before.issues.length + ')' : '') + '</span></div>' : '') +
-    '<div class="row-acts"><button class="btn" id="stoPrevBtn" type="button"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 3h9l4 4v14H6z"/><path d="M14 3v5h5"/></svg>Посмотреть страницы</button></div></div></div>' +
-    '<div id="stoPrev" class="sto-prev hide"></div>' +
+    '</div></div>' +
     (ins && ins.issues.length ? '<div class="gost closed"><h4 data-gost><span>Строгая проверка: что посмотреть</span><span class="tag">' + ins.issues.length + '</span></h4><ul>' +
       insRules.map(r => '<li class="warn"><i>?</i><div>' + esc(r) + ' — ' + ins.byRule[r].length + ' ' + plural(ins.byRule[r].length, 'место', 'места', 'мест') + '<small class="how">' + ins.byRule[r].slice(0, 3).map(x => esc(x.where) + ': ' + esc(String(x.found)) + ' (нужно ' + esc(String(x.need)) + ')').join('<br>') + '</small></div></li>').join('') + '</ul></div>' : '') +
     (checklist.length ? '<div class="gost" id="stoReview"><h4 data-gost><span>Перед сдачей: что сверить вручную</span><span class="tag">' +
@@ -1941,7 +1946,10 @@ function loadScript(src){ return new Promise((ok, no) => { if(document.querySele
 async function renderPages(box, buf, guides){
   await loadScript('vendor/jszip.min.js'); await loadScript('vendor/docx-preview.min.js');
   const host = document.createElement('div'); host.className = 'pv-pages';
-  await window.docx.renderAsync(buf, host, null, { className: 'pv', inWrapper: false, breakPages: true, ignoreLastRenderedPageBreak: true, renderHeaders: true, renderFooters: true, renderFootnotes: true, experimental: true, useBase64URL: true });
+  await window.docx.renderAsync(buf, host, null, { className: 'pv', inWrapper: false, breakPages: true, ignoreLastRenderedPageBreak: true, renderHeaders: true, renderFooters: true, renderFootnotes: true, renderAltChunks: false, experimental: true, useBase64URL: true });
+  for(const a of host.querySelectorAll('a[href]')){
+    if(!a.getAttribute('href').startsWith('#')) a.removeAttribute('href');
+  }
   box.appendChild(host);
   const pages = host.querySelectorAll('section.pv');
   pages.forEach((sec, i) => { const cs = getComputedStyle(sec);
@@ -2007,19 +2015,6 @@ async function stoReportDl(){
   }catch(e){ alert('Не получилось собрать отчёт: ' + (e.message || e)); }
 }
 document.addEventListener('click', e => { if(e.target.closest('#repBtn')) stoReportDl(); });
-async function stoPreview(){
-  const box = $('stoPrev'), btn = $('stoPrevBtn'); if(!STO.last || !box) return;
-  if(!box.classList.contains('hide') && box.dataset.done){ box.classList.add('hide'); btn.lastChild.textContent = 'Посмотреть страницы'; return; }
-  box.classList.remove('hide'); btn.lastChild.textContent = 'Скрыть страницы';
-  if(box.dataset.done) return;
-  box.innerHTML = '<div class="muted" style="padding:16px">Вёрстаю страницы…</div>';
-  try{
-    box.innerHTML = '<div class="pv-bar"><span>Страницы как в Word — пунктир показывает поля по СТО (25 · 15 · 20 · 20 мм). Точный перенос строк и номера страниц Word пересчитает сам.</span></div>';
-    await renderPages(box, await STO.last.blob.arrayBuffer(), true);
-    box.dataset.done = '1';
-  }catch(e){ box.innerHTML = '<div class="err" style="padding:12px">Предпросмотр не получился: ' + esc(e.message || String(e)) + '. Скачайте файл и откройте в Word.</div>'; }
-}
-document.addEventListener('click', e => { if(e.target.closest('#stoPrevBtn')) stoPreview(); });
 /* общая статистика оформления (функция arktika-pulse): работ сегодня, исправлено нарушений, всего */
 const STO_COUNT_URL = /^(localhost|127\.0\.0\.1)$/.test(location.hostname) ? '/pulse' : 'https://functions.yandexcloud.net/d4e43red8p3b1m9jftnf';
 function stoStatShow(d){
@@ -2233,7 +2228,13 @@ async function stoRun(){
       STO.share = { before: STO.before ? STO.before.issues.length : 0, after: insAfter ? insAfter.issues.length : 0,
         kind: (tt.name || (K && K.name) || 'Работа') + (tt.numbered && td.num ? ' №' + td.num : '') }; }
     try{ STO.last.before = (await Iceberg.gostCheck(buf)).problems; STO.last.gost = await Iceberg.gostCheck(await r.blob.arrayBuffer()); }catch(e){}
-    $('stoRes').querySelector('.sto-dl').insertAdjacentHTML('afterend', '<div id="stoReady" style="margin-top:14px"></div>');
+    $('stoRes').querySelector('.sto-dl').insertAdjacentHTML('afterend',
+      '<section class="sto-inline-preview" aria-labelledby="stoInlineTitle">' +
+      '<h3 id="stoInlineTitle">Предпросмотр готового документа</h3>' +
+      '<p class="muted">Проверь титул, оглавление и переносы. Эти страницы открыты прямо здесь; Word может пересчитать вёрстку.</p>' +
+      '<div id="stoInline"></div></section><div id="stoReady" style="margin-top:14px"></div>');
+    StoExport.inline($('stoInline'), r.blob, name);
+    if(document.body.dataset.mode==='sto') $('stoInlineTitle').parentElement.scrollIntoView({block:'start',behavior:calm?'auto':'smooth'});
     stoStep(4);
     await stoKindReport();
     stoStats(r);
