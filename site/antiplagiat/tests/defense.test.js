@@ -105,7 +105,17 @@ const types = {'.js':'text/javascript','.mjs':'text/javascript','.html':'text/ht
 
     await page.locator('#stoFile').setInputFiles({name:'Сборка.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:data});
     await page.selectOption('#zMinutes','5');
-    await page.selectOption('#zTheme','graphite');
+    const themes=page.locator('#zTheme input');
+    assert.equal(await themes.count(),6);
+    assert.deepEqual(await page.locator('#zTheme [data-theme]').evaluateAll(els=>els.map(x=>x.dataset.theme)),['polar','paper','graphite','cobalt','forest','bordeaux']);
+    if(process.env.DEFENSE_OUT) {
+      await fs.mkdir(process.env.DEFENSE_OUT,{recursive:true});
+      await page.locator('.z-theme-field').screenshot({path:path.join(process.env.DEFENSE_OUT,'Айсберг (галерея тем).png')});
+    }
+    await page.locator('#zTheme input[value="polar"]').focus();
+    await page.keyboard.press('ArrowRight');
+    assert.equal(await page.locator('#zTheme input:checked').inputValue(),'paper');
+    await page.locator('#zTheme input[value="graphite"]').check();
     assert.equal(await page.locator('.z-studio').count(),0,'Selecting a file must not start a paid action');
     await page.evaluate(()=>{ PAY.on=true; });
     await page.locator('#stoZTop').click();
@@ -122,13 +132,40 @@ const types = {'.js':'text/javascript','.mjs':'text/javascript','.html':'text/ht
     await page.keyboard.press('ArrowLeft');
     assert.match(await page.locator('.z-position').innerText(),/Слайд 1 из/);
     assert.equal(await page.locator('[data-z-prev]').isDisabled(),true);
+    assert.equal(await page.locator('.z-preview').getAttribute('data-theme'),'graphite');
+    await page.locator('[data-z-next]').click();
+    const cueBefore=await page.locator('.z-say').textContent();
+    await page.selectOption('[data-z-theme]','forest');
+    assert.equal(await page.locator('#zTheme input:checked').inputValue(),'forest');
+    assert.match(await page.locator('.z-position').innerText(),/Слайд 2 из/);
+    assert.equal(await page.locator('.z-say').textContent(),cueBefore);
+    assert.equal(await page.locator('.z-preview').getAttribute('data-theme'),'forest');
+    await page.locator('#zTheme input[value="cobalt"]').check();
+    assert.equal(await page.locator('[data-z-theme]').inputValue(),'cobalt');
+    assert.equal(await page.locator('.z-preview').getAttribute('data-theme'),'cobalt');
     for(const [selector,ext] of [['[data-z-deck]','.pptx'],['[data-z-doc]','.docx']]) {
       const [download]=await Promise.all([page.waitForEvent('download'),page.locator(selector).click()]);
       assert.ok(download.suggestedFilename().endsWith(ext));
       assert.equal(await download.failure(),null);
+      if(ext==='.pptx') {
+        const bytes=Array.from(await fs.readFile(await download.path()));
+        const contents=await page.evaluate(async data=>{
+          const zip=await Formatter.unzip(new Uint8Array(data).buffer);
+          const title=new TextDecoder().decode(zip.find(x=>x.name==='ppt/slides/slide1.xml').data);
+          const preview=Zashita.scene({kind:'title',title:'Пример',body:[]},1,4,document.querySelector('.z-preview').dataset.theme);
+          return {title,background:preview[0].fill};
+        },bytes);
+        assert.equal(contents.background,'172D82');
+        assert.ok(contents.title.includes(contents.background) && contents.title.includes('prst="ellipse"'),'Export uses the previewed theme geometry and color');
+        if(process.env.DEFENSE_OUT) await fs.writeFile(path.join(process.env.DEFENSE_OUT,'Айсберг (Кобальт).pptx'),Buffer.from(bytes));
+      }
     }
     const fits=await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1);
     assert.ok(fits,'Studio needs to fit a 390 px viewport');
+    await page.reload();
+    assert.equal(await page.locator('#zTheme input:checked').inputValue(),'cobalt');
+    await page.setViewportSize({width:320,height:680});
+    assert.ok(await page.evaluate(()=>document.querySelector('#zTheme').getBoundingClientRect().right<=innerWidth));
     assert.deepEqual(errors,[]);
     console.log('✓ Mobile-width Defense flow: select template, rehearse with buttons or keyboard, download PPTX and DOCX');
     if(process.env.DEFENSE_OUT) {

@@ -1084,8 +1084,11 @@ body.dragging .flood{opacity:1}body.dragging .flood b{transform:none}
     <p class="zget">Слайды, доклад по слайдам и вопросы для репетиции. Всё из твоей работы, без отправки файла на сервер.</p>
     <div class="z-setup">
       <label class="z-field">Время на выступление<select id="zMinutes"><option value="3">3 минуты</option><option value="5">5 минут</option><option value="7" selected>7 минут</option><option value="10">10 минут</option></select></label>
-      <label class="z-field">Оформление слайдов<select id="zTheme"><option value="polar">Полярная</option><option value="paper">Светлая</option><option value="graphite">Графитовая</option></select></label>
     </div>
+    <fieldset class="z-theme-field"><legend>Тема презентации</legend>
+      <p>Выбери оформление. Его можно поменять и после сборки.</p>
+      <div id="zTheme" class="z-theme-grid"></div>
+    </fieldset>
     <button class="primary block" id="stoZTop" disabled type="button">Собрать защиту<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12h14M13 6l6 6-6 6"/></svg></button>
     <div id="stoZOut"></div>
   </div>
@@ -1770,7 +1773,7 @@ async function stoPick(source){
   }
   if(selection !== stoSelection) return false;
   progress.classList.add('hide');
-  $('stoErr').textContent = ''; $('stoRes').innerHTML = ''; $('stoZOut').innerHTML = '';
+  $('stoErr').textContent = ''; $('stoRes').innerHTML = ''; $('stoZOut').innerHTML = ''; if(defenseTheme) defenseTheme.onChoice = null;
   if(STO.url){ URL.revokeObjectURL(STO.url); STO.url = null; }
   STO.source = source; STO.file = file; STO.last = null; $('stoName').textContent = file.name; $('stoHint').textContent = 'проверь вид работы и титульник ниже';
   $('stoDrop').classList.add('has'); $('stoGo').disabled = false;
@@ -2320,21 +2323,22 @@ function saveBlob(blob, name){ const a = document.createElement('a'); a.href = U
 /* «Защита под ключ»: речь, слайды .pptx и вопросы комиссии.
    Работает и от оформленного файла (STO.last), и от только что загруженного (STO.file). */
 let zBuilding = false;
+const defenseTheme = window.ZashitaUI?.themePicker($('zTheme'));
 async function stoZashita(){
   const file=STO.file, src=STO.last?.blob || file;
   const out=$('stoZOut');
   if (zBuilding || !src || !file || !window.ZashitaUI) return;
   const buttons=[$('stoZTop'),$('stoZBtn')].filter(Boolean);
-  const minutes=Number($('zMinutes').value), theme=$('zTheme').value;
+  const minutes=Number($('zMinutes').value);
   zBuilding=true;
   buttons.forEach(b=>b.disabled=true);
   try {
     if (!(await payUnlock('defense',file)) || file!==STO.file) return;
     out.innerHTML='<div class="muted" role="status">Собираю слайды, реплики и вопросы…</div>';
-    const r=await Zashita.build(await src.arrayBuffer(),{minutes,theme,title:titleData()});
+    const r=await Zashita.build(await src.arrayBuffer(),{minutes,theme:defenseTheme.value,title:titleData(),previewOnly:true});
     if (file!==STO.file) return;
     const filename=(STO.source || file).name.replace(/\.(?:docx|pdf)$/i,'');
-    ZashitaUI.studio(out,r,{filename, save:saveBlob});
+    ZashitaUI.studio(out,r,{filename, save:saveBlob, picker:defenseTheme});
   } catch(e) {
     if (file===STO.file) out.innerHTML='<div class="err" role="alert">Не получилось собрать защиту: '+esc(e.message || e)+'</div>';
   } finally {

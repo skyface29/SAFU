@@ -4,11 +4,12 @@
    презентации (.pptx) и лист вероятных вопросов комиссии с заготовками
    ответов. Всё в браузере: ни байта на сервер.
 
-   Zashita.build(buf, { minutes, title }) → { speech, slides, questions, pptx }
+   Zashita.build(buf, { minutes, title, theme, previewOnly }) → { speech, slides, questions, pptx }
      buf      — ArrayBuffer файла .docx
      minutes  — длительность доклада (по умолчанию 7)
      title    — данные титула (как StoTools.titleData): topic, student,
                 discipline, teacher, year… Если не передать — берём из файла.
+   previewOnly — пропускает упаковку PPTX; для скачивания вызывай exportDeck(slides, theme).
    ===================================================================== */
 (function (global) {
 'use strict';
@@ -17,10 +18,15 @@ const esc = s => String(s == null ? '' : s).replace(/[\u0000-\u0008\u000b\u000c\
 const EMU = 914400;
 const SLIDE_W = 12192000, SLIDE_H = 6858000;
 const THEMES = {
-  polar: { name:'Полярная', night:'071C2B', nightSoft:'0F3447', accent:'69E3C0', ink:'102B3B', muted:'466171', paper:'F2F9F8', card:'FFFFFF', line:'D2E5E3', coverText:'F6FFFC', coverMuted:'A7C9C6', label:'154B42' },
-  paper: { name:'Светлая', night:'F4EDD9', nightSoft:'E7DCC3', accent:'B1601E', ink:'242A30', muted:'515956', paper:'FCFAF3', card:'FFFFFF', line:'E6DCC8', coverText:'242A30', coverMuted:'49534F', label:'693B17' },
-  graphite: { name:'Графитовая', night:'151729', nightSoft:'292D49', accent:'C1C3FF', ink:'222947', muted:'4E5671', paper:'F3F4FC', card:'FFFFFF', line:'DADDF3', coverText:'FCFCFF', coverMuted:'C1C6E4', label:'443987' }
+  polar: { name:'Полярная', detail:'Холодные тона, геометрия', motif:'peaks', night:'071C2B', nightSoft:'0F3447', accent:'69E3C0', ink:'102B3B', muted:'466171', paper:'F2F9F8', card:'FFFFFF', line:'D2E5E3', coverText:'F6FFFC', coverMuted:'A7C9C6', label:'154B42' },
+  paper: { name:'Светлая', detail:'Тёплая бумага, строгая сетка', motif:'folio', night:'F4EDD9', nightSoft:'E7DCC3', accent:'A4561B', ink:'242A30', muted:'515956', paper:'FCFAF3', card:'FFFFFF', line:'E6DCC8', coverText:'242A30', coverMuted:'49534F', label:'693B17' },
+  graphite: { name:'Графит', detail:'Тёмный фон, лиловый свет', motif:'grid', night:'17172A', nightSoft:'2A2B48', accent:'B7AAFF', ink:'F0EFFF', muted:'C6C3DD', paper:'19192B', card:'25263D', line:'424364', coverText:'FCFCFF', coverMuted:'D1CCEE', label:'C9BFFF' },
+  cobalt: { name:'Кобальт', detail:'Синий титул, яркие круги', motif:'orbit', night:'172D82', nightSoft:'253F9D', accent:'D8F45E', ink:'142755', muted:'4B5D86', paper:'F1F4FE', card:'FFFFFF', line:'D9E1F7', coverText:'F8FAFF', coverMuted:'E2E9FF', label:'254892' },
+  forest: { name:'Хвоя', detail:'Тёмно-зелёный с золотом', motif:'arch', night:'123528', nightSoft:'254839', accent:'F1CB77', ink:'17382B', muted:'466357', paper:'F2F7EE', card:'FFFFFF', line:'DBE5D6', coverText:'FAFAEF', coverMuted:'D9E8D8', label:'315644' },
+  bordeaux: { name:'Бордо', detail:'Винный титул, розовый акцент', motif:'ribbon', night:'501F36', nightSoft:'73374E', accent:'F4B3AD', ink:'421F35', muted:'755366', paper:'FCF2F1', card:'FFFDFC', line:'EED6DD', coverText:'FFF8F5', coverMuted:'F2D7E0', label:'84334E' }
 };
+const themeKey = id => Object.hasOwn(THEMES,id) ? id : 'polar';
+const W = 13.333333, H = 7.5;
 const NS = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
 const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
 const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships/';
@@ -46,51 +52,95 @@ function pic(s,x,y,w,h) {
   return `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="Изображение" descr="${esc(s.caption)}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdImage"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${transform(x,y,w,h)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
 }
 
-function slideDoc(s, no, total, c) {
-  SID=1;
+// Editable PowerPoint shapes and the browser preview use the same positions and palette.
+function scene(s, no, total, c) {
   const shapes=[];
-  const shape=(...a)=>shapes.push(box(...a));
-  const txt=(x,y,w,h,value,size,fg,options={})=>shape(x,y,w,h,null,run(value,size,fg,options.b,options.algn),'rect',options.anchor);
-  const W=13.333333, H=7.5, L=.72, R=12.62;
+  const shape=(x,y,w,h,fill,geom='rect',stroke)=>
+    shapes.push({x,y,w,h,fill,geom,stroke});
+  const txt=(x,y,w,h,value,size,fg,options={})=>
+    shapes.push({x,y,w,h,value,size,fg,anchor:options.anchor || 'ctr',align:options.algn || 'l',bold:!!options.b});
+  const L=.72, R=12.62;
   const cover=s.kind==='title'||s.kind==='end';
   shape(0,0,W,H,cover?c.night:c.paper);
   if(cover) {
-    shape(9.25,0,4.08,7.44,c.nightSoft);
-    shape(9.20,1.98,3.98,5.44,c.night,'','rtTriangle');
-    shape(10.03,3.96,2.95,3.48,c.accent,'','triangle');
-    shape(10.08,4.92,2.64,2.51,c.nightSoft,'','rtTriangle');
+    shape(9.25,0,W-9.25,7.44,c.nightSoft);
+    switch(c.motif) {
+      case 'folio':
+        for(let i=0;i<5;i++) shape(9.80,1.0+i*1.1,2.95,.022,c.accent);
+        shape(9.80,1,.022,4.43,c.accent);
+        shape(10.27,3.83,1.78,1.58,c.night,'rect',c.accent);
+        break;
+      case 'grid':
+        for(let x=0;x<5;x++) for(let y=0;y<7;y++)
+          shape(9.66+x*.68,1.33+y*.69,.42,.42,x+y>=6?c.accent:c.night,'ellipse');
+        break;
+      case 'orbit':
+        shape(9.59,1.57,3.38,3.38,c.night,'ellipse',c.accent);
+        shape(10.17,2.15,2.22,2.22,c.nightSoft,'ellipse',c.accent);
+        shape(10.80,2.78,.96,.96,c.accent,'ellipse');
+        shape(12.49,2.05,.34,.34,c.accent,'ellipse');
+        break;
+      case 'arch':
+        shape(9.94,1.34,2.66,2.66,c.accent,'ellipse');
+        shape(9.94,2.65,2.66,3.47,c.accent);
+        shape(10.40,2.19,1.74,1.74,c.night,'ellipse');
+        shape(10.40,3.0,1.74,3.13,c.night);
+        break;
+      case 'ribbon':
+        shape(9.25,.25,4.08,4.08,c.night,'rtTriangle');
+        shape(9.89,2.10,3.44,3.44,c.accent,'rtTriangle');
+        shape(10.65,3.82,2.68,2.68,c.night,'rtTriangle');
+        break;
+      default:
+        shape(9.25,1.98,3.98,5.44,c.night,'rtTriangle');
+        shape(10.03,3.96,2.95,3.48,c.accent,'triangle');
+        shape(10.08,4.92,2.64,2.51,c.nightSoft,'rtTriangle');
+    }
     shape(L,1.28,1.05,.08,c.accent);
     txt(L,.65,7.9,.45,tag[s.kind],13,c.coverMuted,{b:true});
-    txt(L,1.66,8.35,3.12,s.title,s.title.length>115?37:48,c.coverText,{b:true,anchor:'t'});
-    s.body.slice(0,3).forEach((value,i)=>txt(L,5.20+i*.50,8.50,.43,value,i===0?19:14,i===0?c.coverText:c.coverMuted,{b:i===0}));
+    txt(L,1.66,8.35,3.12,s.title,s.title.length>135?32:s.title.length>85?41:49,c.coverText,{b:true,anchor:'t'});
+    s.body.slice(0,3).forEach((value,i)=>txt(L,5.13+i*.55,8.30,.50,value,i===0?18:14,i===0?c.coverText:c.coverMuted,{b:i===0}));
     txt(L,7.03,7.5,.20,'А Й С Б Е Р Г   /   З А Щ И Т А',9,c.coverMuted,{b:true});
   } else {
     shape(L,.47,.30,.055,c.accent);
     txt(L+.42,.32,9.2,.35,tag[s.kind],12,c.label,{b:true});
-    txt(L,.82,11.86,.94,s.title,s.title.length>58?29:39,c.ink,{b:true});
+    txt(L,.82,11.86,.94,s.title,s.title.length>68?27:s.title.length>49?32:40,c.ink,{b:true});
     shape(L,1.87,R-L,.015,c.line);
     if(s.kind==='figure'&&s.figure) {
-      shape(L,2.10,R-L,4.43,c.card,'','roundRect','ctr',c.line);
+      shape(L,2.10,R-L,4.43,c.card,'roundRect',c.line);
       const f=s.figure, w=Math.min(11.25,4.08*f.ratio),h=w/f.ratio;
-      shapes.push(pic(f,(W-w)/2,2.28+(4.08-h)/2,w,h));
-      txt(L,6.58,R-L,.37,s.body[0],13,c.muted,{algn:'ctr'});
+      shapes.push({figure:f,x:(W-w)/2,y:2.28+(4.08-h)/2,w,h});
+      txt(L,6.58,R-L,.37,f.caption,13,c.muted,{algn:'ctr'});
     } else if(s.kind==='process') {
-      const blocks=s.steps||s.body, gap=.19, width=(R-L-gap*(blocks.length-1))/blocks.length;
+      const blocks=s.steps||s.body, gap=.20, width=(R-L-gap*(blocks.length-1))/blocks.length;
+      shape(L+.30,3.16,R-L-.60,.035,c.accent);
       blocks.forEach((value,i)=>{
         const x=L+(width+gap)*i;
-        shape(x,2.66,width,2.6,c.card,'','roundRect','ctr',c.line);
-        shape(x+.21,2.96,.68,.59,c.nightSoft,run(String(i+1).padStart(2,'0'),20,c.coverText,true,'ctr'),'roundRect');
-        txt(x+.22,3.78,width-.44,1.05,value,20,c.ink,{b:true,anchor:'t'});
+        shape(x,3.64,width,1.94,c.card,'roundRect',c.line);
+        shape(x+.16,2.88,.59,.59,c.accent,'ellipse');
+        txt(x+.16,2.88,.59,.59,String(i+1),17,c.motif==='folio'?'FFFFFF':c.night,{b:true,algn:'ctr'});
+        txt(x+.19,3.93,width-.38,1.31,value,value.length>55?17:20,c.ink,{b:true,anchor:'t'});
       });
-      shape(L+.08,5.58,R-L-.16,.052,c.accent);
     } else if(s.kind==='result') {
-      const rows=s.body, width=rows.length===1 ? R-L : (R-L-.22)/2;
-      rows.forEach((value,i)=>{
-        const x=L+(i%2)*(width+.22),y=rows.length<=2?2.70:2.21+Math.floor(i/2)*1.9;
-        const h=rows.length<=2?2.45:1.64;
-        shape(x,y,width,h,i===0?c.nightSoft:c.card,'','roundRect','ctr',c.line);
-        txt(x+.27,y+.23,width-.54,.32,i===0?'ГЛАВНЫЙ РЕЗУЛЬТАТ':'НАБЛЮДЕНИЕ '+(i+1),11,i===0?c.coverMuted:c.label,{b:true});
-        txt(x+.27,y+.62,width-.54,h-.82,value,rows.length===1?30:rows.length===2?23:18,i===0?c.coverText:c.ink,{b:i===0});
+      const [headline,...others]=s.body, hasMore=others.length>0;
+      const w=hasMore?6.75:R-L;
+      shape(L,2.22,w,3.98,c.nightSoft,'roundRect');
+      shape(L+.29,2.63,.67,.05,c.accent);
+      txt(L+.29,2.78,w-.58,.52,'ГЛАВНЫЙ РЕЗУЛЬТАТ',12,c.coverMuted,{b:true});
+      txt(L+.29,3.43,w-.58,2.30,headline,headline.length>100?23:hasMore?29:34,c.coverText,{b:true,anchor:'t'});
+      others.forEach((value,i)=>{
+        const x=L+w+.22, h=Math.min(1.84,(3.98-(others.length-1)*.15)/others.length), y=2.22+i*(h+.15);
+        shape(x,y,R-x,h,c.card,'roundRect',c.line);
+        txt(x+.22,y+.07,R-x-.44,h-.14,value,value.length>98?15:19,c.ink);
+      });
+    } else if(s.kind==='section' && s.body.length===3) {
+      const w=(R-L-.46)/3;
+      s.body.forEach((value,i)=>{
+        const x=L+i*(w+.23);
+        shape(x,2.30,w,3.84,c.card,'roundRect',c.line);
+        shape(x+.24,3.20,.52,.045,c.label);
+        txt(x+.24,2.62,w-.48,.41,String(i+1).padStart(2,'0'),20,c.label,{b:true});
+        txt(x+.24,3.49,w-.48,2.33,value,value.length>105?18:21,c.ink,{anchor:'t'});
       });
     } else {
       const rows=s.body, n=rows.length;
@@ -98,8 +148,9 @@ function slideDoc(s, no, total, c) {
         const first=s.kind==='goal'&&i===0;
         const h=n===1?1.93:n===2?1.48:n>3?.91:1.13;
         const y=(n===1?2.85:n===2?2.52:2.20)+i*(h+.19);
-        shape(L,y,R-L,h,first?c.nightSoft:c.card,'','roundRect','ctr',c.line);
-        shape(L+.22,y+(h-.48)/2,.47,.48,first?c.accent:c.paper,run(String(i+1),16,first?c.night:c.label,true,'ctr'),'roundRect');
+        shape(L,y,R-L,h,first?c.nightSoft:c.card,'roundRect',c.line);
+        shape(L+.22,y+(h-.48)/2,.47,.48,first?c.accent:c.paper,'roundRect');
+        txt(L+.22,y+(h-.48)/2,.47,.48,String(i+1),16,first?(c.motif==='folio'?'FFFFFF':c.night):c.label,{b:true,algn:'ctr'});
         txt(L+.92,y+.10,R-L-1.15,h-.20,value,n<=2?25:first?23:21,first?c.coverText:c.ink,{b:first});
       });
     }
@@ -108,6 +159,16 @@ function slideDoc(s, no, total, c) {
   txt(11.32,7.07,1.25,.25,String(no).padStart(2,'0')+' / '+String(total).padStart(2,'0'),10,cover?c.coverMuted:c.muted,{algn:'r',b:true});
   shape(0,7.44,W,.06,cover?c.nightSoft:c.line);
   shape(0,7.44,W*no/total,.06,c.accent);
+  return shapes;
+}
+
+function slideDoc(s, no, total, c) {
+  SID=1;
+  const shapes=scene(s,no,total,c).map(v=>{
+    if(v.figure) return pic(v.figure,v.x,v.y,v.w,v.h);
+    const body=v.value===undefined?'':run(v.value,v.size,v.fg,v.bold,v.align);
+    return box(v.x,v.y,v.w,v.h,v.fill,body,v.geom,v.anchor,v.stroke);
+  });
   return XML+`<p:sld ${NS}><p:cSld><p:spTree>`+group+shapes.join('')+'</p:spTree></p:cSld>'+clrMap+'</p:sld>';
 }
 
@@ -165,13 +226,10 @@ const THEME = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><a:theme x
 const MASTER = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldMaster xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"><p:cSld><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMap bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/><p:sldLayoutIdLst><p:sldLayoutId id="2147483649" r:id="rId1"/></p:sldLayoutIdLst><p:txStyles><p:titleStyle><a:lvl1pPr><a:defRPr sz="2800" b="1"><a:solidFill><a:schemeClr val="dk2"/></a:solidFill><a:latin typeface="Arial"/></a:defRPr></a:lvl1pPr></p:titleStyle><p:bodyStyle><a:lvl1pPr><a:defRPr sz="2000"><a:solidFill><a:schemeClr val="tx1"/></a:solidFill><a:latin typeface="Arial"/></a:defRPr></a:lvl1pPr></p:bodyStyle><p:otherStyle/></p:txStyles></p:sldMaster>`;
 const LAYOUT = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sldLayout xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" type="blank" preserve="1"><p:cSld name="Пустой"><p:spTree><p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr></p:spTree></p:cSld><p:clrMapOvr><a:overrideClrMapping bg1="lt1" tx1="dk1" bg2="lt2" tx2="dk2" accent1="accent1" accent2="accent2" accent3="accent3" accent4="accent4" accent5="accent5" accent6="accent6" hlink="hlink" folHlink="folHlink"/></p:clrMapOvr></p:sldLayout>`;
 
-/* ----------------------- мелкие помощники ----------------------- */
-const wc = s => (s.trim().match(/\S+/g) || []).length;
-const cap = s => s ? s.charAt(0).toUpperCase() + s.slice(1) : s;
 async function build(buf, opts = {}) {
   const plan=global.ZashitaPlan;
   const minutes=[3,5,7,10].includes(Number(opts.minutes))?Number(opts.minutes):7;
-  const theme=Object.hasOwn(THEMES,opts.theme)?opts.theme:'polar';
+  const theme=themeKey(opts.theme);
   const supplied=opts.title || {};
   let found={};
   if (!supplied.topic || !supplied.student) {
@@ -182,8 +240,10 @@ async function build(buf, opts = {}) {
   const entries=await global.Formatter.unzip(buf);
   const outline=plan.documentPlan(entries);
   const prepared=plan.assemble(meta,outline,minutes);
-  const pptx=await packPptx(prepared.slides,THEMES[theme]);
+  const pptx=opts.previewOnly?null:await exportDeck(prepared.slides,theme);
   return {...prepared,pptx,meta,theme,outline};
 }
-global.Zashita={build,themes:THEMES};
+function exportDeck(slides, theme) { return packPptx(slides,THEMES[themeKey(theme)]); }
+global.Zashita={build,exportDeck,themeKey,themes:THEMES,slideSize:{w:W,h:H},
+  scene:(slide,no,total,theme)=>scene(slide,no,total,THEMES[themeKey(theme)])};
 })(window);
