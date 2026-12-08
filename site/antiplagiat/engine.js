@@ -350,15 +350,45 @@ function runHidden(run) {
   if (size && parseFloat(size.getAttributeNS(W_NS, 'val')) <= 4) return 'микрошрифт';  // в полупунктах: 2 pt и меньше
   return null;
 }
+function checkImportSignal(signal) {
+  if (signal?.aborted) throw new DOMException('Импорт отменён.', 'AbortError');
+}
+
+/* Give touch, scrolling, and a new file selection a turn during long documents. */
+function importCheckpoint(signal) {
+  let steps = 0, last = performance.now();
+  return () => {
+    if ((++steps & 127) !== 0 || performance.now() - last < 12) return;
+    return new Promise(resolve => setTimeout(resolve, 0)).then(() => {
+      checkImportSignal(signal);
+      last = performance.now();
+    });
+  };
+}
+
+async function parseDocx(buf, signal) {
+  checkImportSignal(signal);
+  const bytes = await unzipEntry(buf, 'word/document.xml');
+  checkImportSignal(signal);
+  return new DOMParser().parseFromString(new TextDecoder().decode(bytes), 'application/xml');
+}
+
 /** Читает .docx: текст без скрытых вставок и сведения о них. */
 async function docxToText(buf) {
-  const xml = new TextDecoder().decode(await unzipEntry(buf, 'word/document.xml'));
-  const doc = new DOMParser().parseFromString(xml, 'application/xml');
+  return docxDocumentToText(await parseDocx(buf));
+}
+
+async function docxDocumentToText(doc, signal) {
   const paragraphs = [], kinds = {}, samples = [];
+  const checkpoint = importCheckpoint(signal);
   let hiddenChars = 0;
   for (const par of doc.getElementsByTagNameNS(W_NS, 'p')) {
+    const turn = checkpoint();
+    if (turn) await turn;
     let line = '';
     for (const run of par.getElementsByTagNameNS(W_NS, 'r')) {
+      const turn = checkpoint();
+      if (turn) await turn;
       let piece = '';
       for (const node of run.childNodes) {
         if (node.namespaceURI !== W_NS) continue;
@@ -391,10 +421,12 @@ async function tryEntry(buf, name) { try { return new TextDecoder().decode(await
 const wAttr = (el, name) => el ? el.getAttributeNS(W_NS, name) : null;
 const wKid = (el, name) => { if (!el) return null; for (const c of el.childNodes) if (c.namespaceURI === W_NS && c.localName === name) return c; return null; };
 
-async function gostCheck(buf) {
+async function gostCheck(buf, doc, signal) {
   const parse = s => new DOMParser().parseFromString(s, 'application/xml');
-  const doc = parse(await tryEntry(buf, 'word/document.xml'));
+  doc ||= parse(await tryEntry(buf, 'word/document.xml'));
   const stylesXml = await tryEntry(buf, 'word/styles.xml'), themeXml = await tryEntry(buf, 'word/theme/theme1.xml');
+  checkImportSignal(signal);
+  const checkpoint = importCheckpoint(signal);
   const styles = stylesXml ? parse(stylesXml) : null;
   const theme = {};
   if (themeXml) {
@@ -430,6 +462,8 @@ async function gostCheck(buf) {
   const headings = [];
   let bodyChars = 0;
   for (const p of body ? body.getElementsByTagNameNS(W_NS, 'p') : []) {
+    const turn = checkpoint();
+    if (turn) await turn;
     let inTable = false;
     for (let a = p.parentNode; a && a !== body; a = a.parentNode) if (a.localName === 'tbl') { inTable = true; break; }
     if (inTable) continue;
@@ -540,8 +574,18 @@ async function readFile(file, options) {
   if (/\.(doc|rtf|odt|pages)$/.test(name)) throw new Error('Этот формат не поддерживается. Сохраните документ как .docx или .pdf.');
   if (name.endsWith('.docx')) global.StoInput.checkDocxSize(file);
   else if (file.size > 4 * 1024 * 1024) throw new Error('Текстовый файл больше 4 МБ. Разделите его или сохраните как DOCX.');
+  const signal = options?.signal;
+  checkImportSignal(signal);
   const buf = await file.arrayBuffer();
-  if (name.endsWith('.docx')) { const r = await docxToText(buf); try { r.gost = await gostCheck(buf); } catch (e) { r.gost = null; } return r; }
+  checkImportSignal(signal);
+  if (name.endsWith('.docx')) {
+    const doc = await parseDocx(buf, signal);
+    const r = await docxDocumentToText(doc, signal);
+    try { r.gost = await gostCheck(buf, doc, signal); }
+    catch (e) { checkImportSignal(signal); r.gost = null; }
+    checkImportSignal(signal);
+    return r;
+  }
   return { text: decodeBytes(buf, ''), flags: {} };
 }
 
