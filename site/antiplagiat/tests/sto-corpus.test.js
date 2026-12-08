@@ -99,6 +99,66 @@ const layouts=['no-styles','wrong-font','table-caption','math','split-runs','man
           }
         }catch(e){ bad.push([kind,layout,e.message]); }
       }
+      // Corrupt-looking, valid documents: do not confuse a section title with a task,
+      // and do not move text out of a hyperlink or delete reference-only paragraphs.
+      const dirty=para('Введение')+para('Здесь описан порядок обработки документов.')+
+        para('1. ход работы')+para('Испытания прошли в одинаковых условиях.')+
+        para('2. результаты')+para('Замеренное значение составило 11 секунд.')+
+        para('Пункты для обсуждения:')+para('3. обсуждение')+
+        para('4. сверить параметры')+
+        '<w:p><w:r><w:footnoteReference w:id="3"/></w:r></w:p>'+
+        '<w:p><w:commentRangeStart w:id="4"/><w:commentRangeEnd w:id="4"/><w:r><w:commentReference w:id="4"/></w:r></w:p>'+
+        '<w:p><w:pPr><w:pStyle w:val="Heading1"/></w:pPr><w:r><w:t>5. Документация </w:t></w:r>'+
+        '<w:hyperlink w:anchor="LinkTarget"><w:r><w:t>проекта</w:t></w:r></w:hyperlink></w:p>'+
+        '<w:p><w:bookmarkStart w:id="7" w:name="LinkTarget"/><w:r><w:t>Описание проекта.</w:t></w:r><w:bookmarkEnd w:id="7"/></w:p>'+
+        '<w:p><w:r><w:br w:type="page"/></w:r></w:p>'.repeat(2)+
+        para('Этот текст начинается после одного намеренного переноса.');
+      const dirtyPackage=await Formatter.unzip(await build(dirty));
+      const setPart=(name,xml)=>{
+        let existing=dirtyPackage.find(x=>x.name===name);
+        const data=new TextEncoder().encode(xml);
+        if(existing) existing.data=data;
+        else dirtyPackage.push({name,data});
+      };
+      for(const [name,id,xml] of [
+        ['footnotes',3,`<w:footnotes xmlns:w="${W}"><w:footnote w:id="3">${para('Текст сноски.')}</w:footnote></w:footnotes>`],
+        ['comments',4,`<w:comments xmlns:w="${W}"><w:comment w:id="4" w:author="Тест">${para('Текст комментария.')}</w:comment></w:comments>`],
+      ]){
+        const p='word/'+name+'.xml';
+        setPart(p,xml);
+        const ct='[Content_Types].xml', rel='word/_rels/document.xml.rels';
+        setPart(ct,dec.decode(dirtyPackage.find(x=>x.name===ct).data).replace('</Types>',
+          `<Override PartName="/${p}" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.${name}+xml"/></Types>`));
+        setPart(rel,dec.decode(dirtyPackage.find(x=>x.name===rel).data).replace('</Relationships>',
+          `<Relationship Id="Test${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/${name}" Target="${name}.xml"/></Relationships>`));
+      }
+      const dirtyResult=await Formatter.formatDocx(await (await Formatter.zipFiles(dirtyPackage)).arrayBuffer(),{profile:'safu',toc:false});
+      const dirtyFiles=await Formatter.unzip(await dirtyResult.blob.arrayBuffer());
+      const dirtyDoc=parser.parseFromString(dec.decode(dirtyFiles.find(x=>x.name==='word/document.xml').data),'application/xml');
+      const dirtyParas=[...dirtyDoc.getElementsByTagNameNS(W,'p')];
+      const lookup=t=>dirtyParas.find(x=>x.textContent===t), style=p=>p?.getElementsByTagNameNS(W,'pStyle')[0]?.getAttributeNS(W,'val')||'';
+      if(!['1 Ход работы','2 Результаты'].every(t=>/^Heading/i.test(style(lookup(t)))))bad.push(['lowercase headings','not recovered']);
+      if(!['3. обсуждение','4. сверить параметры'].every(t=>lookup(t)&&!/^Heading/i.test(style(lookup(t)))))bad.push(['numbered prose','reclassified or changed']);
+      if(dirtyDoc.getElementsByTagNameNS(W,'hyperlink')[0]?.textContent!=='проекта')bad.push(['heading hyperlink','anchor span lost']);
+      if(dirtyDoc.getElementsByTagNameNS(W,'footnoteReference').length!==1 ||
+         dirtyDoc.getElementsByTagNameNS(W,'commentReference').length!==1 ||
+         !dirtyFiles.some(x=>x.name==='word/comments.xml' && dec.decode(x.data).includes('Текст комментария.')))
+         bad.push(['footnotes/comments','reference or text lost']);
+      if([...dirtyDoc.getElementsByTagNameNS(W,'br')].filter(x=>x.getAttributeNS(W,'type')==='page').length!==1)
+         bad.push(['duplicate page breaks','one manual break should survive']);
+      const titled=await Formatter.formatDocx(await build(para('Курсовая работа')+
+        para('Тема: Измерение длины условной волны')+para('Введение')+
+        para('Первое содержательное предложение остаётся в документе.')),{
+        profile:'safu',toc:true,titleXml:StoTools.titleXml({
+          type:'kursovaya',topic:'Измерение длины условной волны',student:'Иванов Иван Иванович',year:'2026',
+        }),
+      });
+      const titledFiles=await Formatter.unzip(await titled.blob.arrayBuffer());
+      const titledDoc=parser.parseFromString(dec.decode(titledFiles.find(x=>x.name==='word/document.xml').data),'application/xml');
+      const titledP=[...titledDoc.getElementsByTagNameNS(W,'p')].map(p=>p.textContent);
+      if(titledP.some(s=>/^Тема: Измерение|^Курсовая работа$/u.test(s)) ||
+         !titledP.some(s=>s.includes('Первое содержательное предложение')))
+         bad.push(['labelled topic and generated cover','duplicate header or lost content']);
       const ambiguous=[];
       for(const [name,body] of [
         ['работа.docx',para('Инженерный анализ данных без признаков вида.')],
