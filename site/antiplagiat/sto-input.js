@@ -125,9 +125,14 @@ async function readUserPdf(file, { onProgress, signal, layout = false } = {}) {
   const guard = () => { if (signal?.aborted) throw new DOMException('Импорт отменён.', 'AbortError'); };
   guard();
   let ocr;
-  const { lib, task } = await openPdf(await file.arrayBuffer());
+  const buf = await file.arrayBuffer();
+  guard();
+  const { lib, task } = await openPdf(buf);
+  // Abort and normal cleanup can overlap. PDF.js must be destroyed only once.
+  let pdfClosing;
+  const closePdf = () => pdfClosing ||= task.destroy().catch(() => {});
   const stop = () => {
-    void task.destroy().catch(() => {});
+    void closePdf();
     if (ocr) void ocr.destroy();
   };
   signal?.addEventListener('abort', stop, { once: true });
@@ -165,7 +170,7 @@ async function readUserPdf(file, { onProgress, signal, layout = false } = {}) {
               emit('load', i);
               const module = await loadOcr();
               guard();
-              ocr = await module.create();
+              ocr = await module.create({ signal });
             }
             guard();
             emit('ocr', i, 0);
@@ -206,7 +211,7 @@ async function readUserPdf(file, { onProgress, signal, layout = false } = {}) {
   } finally {
     signal?.removeEventListener('abort', stop);
     if (ocr) await ocr.destroy();
-    await task.destroy().catch(() => {});
+    await closePdf();
   }
 }
 

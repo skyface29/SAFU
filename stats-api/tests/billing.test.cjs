@@ -120,3 +120,27 @@ test('folder-scoped export excludes unrelated charges and converts billed millio
   assert.equal(r.cost,0.11);
   assert.equal(r.free.find(x=>x.key==='calls').used,90000);
 });
+
+test('concurrent admin refreshes share one list/download batch and can retry a failure', async t => {
+  env(t, 'billing-fixture-concurrent');
+  let gotList = 0, gotGet = 0, fail = true;
+  t.mock.method(globalThis, 'fetch', async raw => {
+    if (new URL(raw).search) {
+      gotList++;
+      return new Response(list('<Key>export/2026-12-01.csv</Key>'));
+    }
+    gotGet++;
+    if (fail) return new Response('temporary failure', { status: 503 });
+    return new Response(header + '2026-12-01,RUB,Cloud Functions,Function invocation,100,calls,1.25,0\r\n');
+  });
+  const db = memoryDb();
+  const refresh = () => handle('GET', {}, auth, db, now, context);
+  const a = await Promise.all(Array.from({ length: 5 }, refresh));
+  assert.deepEqual(a.map(([, r]) => r.usageStatus), Array(5).fill('unavailable'));
+  assert.deepEqual([gotList, gotGet], [1, 1]);
+  fail = false;
+  const b = await Promise.all(Array.from({ length: 5 }, refresh));
+  assert.deepEqual(b.map(([, r]) => [r.usageStatus, r.usage.cost]), Array.from({ length: 5 }, () => ['ready', 1.25]));
+  await refresh();
+  assert.deepEqual([gotList, gotGet], [2, 2]);
+});
