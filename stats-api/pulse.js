@@ -157,6 +157,7 @@ async function billingText(url, headers, signal, maxBytes) {
 }
 
 let usageCache = null;
+let usageInFlight = null;
 async function billingUsage(context, now) {
   const bucket = (process.env.BILLING_BUCKET || '').trim();
   const prefix = (process.env.BILLING_PREFIX || '').trim().replace(/^[/]+/, '');
@@ -176,6 +177,28 @@ async function billingUsage(context, now) {
   const left = context?.getRemainingTimeInMillis?.();
   const timeout = Number.isFinite(left) ? Math.min(6500, Math.floor(left - 1000)) : 6500;
   if (timeout <= 0) throw billingError('unavailable', 'Не хватило времени прочитать выгрузку.');
+  const deadline = Date.now() + timeout;
+  if (usageInFlight?.scope === scope) {
+    const pending = usageInFlight;
+    if (pending.deadline <= deadline) return pending.promise;
+    // A caller with less time can stop waiting without aborting the shared read.
+    let timer;
+    try {
+      return await Promise.race([
+        pending.promise,
+        new Promise((_, reject) => {
+          timer = setTimeout(() => reject(billingError('unavailable', 'Не хватило времени прочитать выгрузку.')), timeout);
+        })
+      ]);
+    } finally { clearTimeout(timer); }
+  }
+  const pending = { scope, deadline, promise: loadBillingUsage(bucket, prefix, folder, month, scope, now, tok, timeout) };
+  usageInFlight = pending;
+  try { return await pending.promise; }
+  finally { if (usageInFlight === pending) usageInFlight = null; }
+}
+
+async function loadBillingUsage(bucket, prefix, folder, month, scope, now, tok, timeout) {
   const signal = AbortSignal.timeout(timeout);
   const headers = { Authorization: 'Bearer ' + tok };
   const base = 'https://storage.yandexcloud.net/' + bucket;

@@ -8,15 +8,10 @@ const MAX_PIXELS = 3900000;
 const TIMEOUT_MS = 75000;
 let engine;
 
-function deadline(promise, message, late) {
+function deadline(promise, message) {
   let timer;
-  let expired = false;
-  const result = Promise.resolve(promise).then(value => {
-    if (expired && late) late(value);
-    return value;
-  });
-  return Promise.race([result, new Promise((_, reject) => {
-    timer = setTimeout(() => { expired = true; reject(new Error(message)); }, TIMEOUT_MS);
+  return Promise.race([promise, new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), TIMEOUT_MS);
   })]).finally(() => clearTimeout(timer));
 }
 
@@ -62,8 +57,10 @@ function enhanceContrast(context, width, height) {
   context.putImageData(image, 0, 0);
 }
 
-async function create() {
+async function create({ signal } = {}) {
   const tess = await loadEngine();
+  const aborted = () => new DOMException('Импорт отменён.', 'AbortError');
+  if (signal?.aborted) throw aborted();
   let activeProgress;
   let worker;
   let closing;
@@ -85,14 +82,16 @@ async function create() {
       pendingReject(failed);
     }
   });
+  const cancelStartup = () => pendingReject(aborted());
+  signal?.addEventListener('abort', cancelStartup, { once: true });
   try {
-    worker = await Promise.race([
-      deadline(startup, 'OCR не успел запуститься. Повторите попытку.', w => { void w.terminate().catch(() => {}); }),
-      workerFailed
-    ]);
+    if (signal?.aborted) cancelStartup();
+    worker = await deadline(Promise.race([startup, workerFailed]), 'OCR не успел запуститься. Повторите попытку.');
   } catch (error) {
     startup.then(w => w.terminate()).catch(() => {});
     throw error;
+  } finally {
+    signal?.removeEventListener('abort', cancelStartup);
   }
 
   async function render(page, rotation, contrast) {
@@ -120,11 +119,11 @@ async function create() {
     activeProgress = progress;
     try {
       const image = await render(page, (page.rotate + angle + 360) % 360, contrast);
-      const { data } = await Promise.race([
-        deadline(worker.recognize(image, { rotateAuto: true, tessedit_pageseg_mode: contrast ? '11' : '3', user_defined_dpi: '200' }),
-          'Страница обрабатывается слишком долго. Попробуйте загрузить скан меньшего размера.'),
+      if (failed) throw failed;
+      const { data } = await deadline(Promise.race([
+        worker.recognize(image, { rotateAuto: true, tessedit_pageseg_mode: contrast ? '11' : '3', user_defined_dpi: '200' }),
         workerFailed
-      ]);
+      ]), 'Страница обрабатывается слишком долго. Попробуйте загрузить скан меньшего размера.');
       return { text: (data.text || '').trim(), confidence: Number.isFinite(data.confidence) ? data.confidence : 0 };
     } finally { activeProgress = null; }
   }
@@ -150,7 +149,15 @@ async function create() {
       }
       return best;
     },
-    destroy() { return closing ||= worker.terminate().catch(() => {}); }
+    destroy() {
+      if (!closing) {
+        // terminate() doesn't settle Tesseract's in-flight recognize promise.
+        failed ||= aborted();
+        pendingReject(failed);
+        closing = worker.terminate().catch(() => {});
+      }
+      return closing;
+    }
   };
 }
 

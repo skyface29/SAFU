@@ -22,7 +22,10 @@ jobs:
           node site/antiplagiat/tests/typo.test.js
           node site/antiplagiat/tests/bib.test.js
           node site/antiplagiat/tests/lines.test.js
+          node site/antiplagiat/tests/match-corpus.test.js
+          node --test site/antiplagiat/tests/mobile-import.test.js
           node stats-api/tests/sto.test.js
+          node --test stats-api/tests/billing.test.cjs
       - name: Подготовить модули PDF и OCR
         run: node scripts/prepare-pdf-assets.mjs
       - name: Playwright

@@ -78,6 +78,36 @@ function pdf(pages) {
     assert.deepEqual(await read(native), { text:nativeText, note:'' });
     assert.equal(ocrRequests.length, 0, 'Text PDF must not load OCR');
     console.log('✓ Text-layer PDF keeps its text and does not download OCR');
+    const mobileCdp = await context.newCDPSession(page);
+    await mobileCdp.send('Emulation.setCPUThrottlingRate', { rate:4 });
+    try {
+      const pages = Array.from({ length:180 }, (_, i) => ({
+        text:'Measured output, page ' + (i + 1) + '.'
+      }));
+      await page.locator('#file').setInputFiles({
+        name:'large-coursework.pdf', mimeType:'application/pdf', buffer:pdf(pages)
+      });
+      await page.waitForFunction(() => document.querySelector('#fileNote').textContent.includes('large-coursework.pdf'));
+      assert.equal((await page.locator('#text').inputValue()).match(/Measured output/g)?.length, 180);
+      assert.match(await page.locator('#text').inputValue(), /page 180\.$/);
+      assert.equal(ocrRequests.length, 0, 'Long text-layer PDF must not load OCR');
+      await page.addScriptTag({ url:local+'/antiplagiat/tests/fixtures.js' });
+      const bytes = await page.evaluate(async () => Array.from(new Uint8Array(await StoFixtures.docx(
+        Array.from({ length:3600 }, (_, i) => ({
+          t:'Абзац ' + (i + 1) + '. В учебной работе приведены результаты наблюдений.', words:true
+        }))
+      ))));
+      await page.locator('#file').setInputFiles({
+        name:'large-coursework.docx', mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document', buffer:Buffer.from(bytes)
+      });
+      await page.waitForFunction(() => document.querySelector('#fileNote').textContent.includes('large-coursework.docx'));
+      const coursework = await page.locator('#text').inputValue();
+      assert.equal(coursework.split('\n').length, 3600);
+      assert.match(coursework, /Абзац 3600\./);
+      assert.equal(await page.locator('#inputError').textContent(), '');
+      console.log('✓ 4× CPU throttling: mobile upload reads all 180 text PDF pages and 3600 DOCX paragraphs');
+    } finally { await mobileCdp.send('Emulation.setCPUThrottlingRate', { rate:1 }); }
+
 
     const makeScan = async (angle, faded = false) => {
       const { jpeg, width, height } = await page.evaluate(({ angle, faded }) => {
