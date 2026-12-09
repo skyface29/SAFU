@@ -242,7 +242,8 @@ fun ScheduleScreen() {
         if (slots.isEmpty()) lines.add("Пар нет")
         for (s in slots) {
             val place = listOf(if (s.lesson.room.isEmpty()) "" else "ауд. ${s.lesson.room}", AddressFormat.full(s.address)).filter { it.isNotEmpty() }.joinToString(", ")
-            lines.add("${s.lesson.pair}. ${hm(s.start)}–${hm(s.end)} ${s.lesson.subject} (${KindStyle.of(s.lesson.kind).label.lowercase(RU)})" + if (place.isEmpty()) "" else " — $place")
+            val prefix = s.pairCaption?.let { "$it · " }.orEmpty()
+            lines.add("$prefix${hm(s.start)}–${hm(s.end)} ${s.lesson.subject} (${KindStyle.of(s.lesson.kind).label.lowercase(RU)})" + if (place.isEmpty()) "" else " — $place")
         }
         return lines.joinToString("\n")
     }
@@ -594,7 +595,7 @@ fun SlotRow(slot: LessonSlot, onMap: () -> Unit) {
             Column(Modifier.width(50.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(hm(slot.start), style = ft(Ts.subheadline, FontWeight.Bold, mono = true), color = Ios.label)
                 Text(hm(slot.end), style = ft(Ts.caption, mono = true), color = Ios.secondaryLabel)
-                if (!compact) Text("${slot.lesson.pair} пара", style = ft(Ts.caption2), color = Ios.secondaryLabel)
+                slot.pairCaption?.let { Text(it, style = ft(Ts.caption2), color = Ios.secondaryLabel) }
             }
             Box(Modifier.width(4.dp).height(if (compact) 56.dp else 70.dp).clip(CircleShape)
                 .background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(color, color.copy(alpha = 0.75f))))
@@ -664,7 +665,7 @@ private fun LessonDetail(slot: LessonSlot, isManual: Boolean, onEdit: () -> Unit
                 verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 KindBadge(slot.lesson.kind, 12f)
                 Text(slot.lesson.subject, style = ft(Ts.title2, FontWeight.Bold, Design.ROUNDED), color = Ios.label)
-                Text("${Fmt.format(slot.start, "EEEE, d MMMM")} · ${hm(slot.start)}–${hm(slot.end)} · ${slot.lesson.pair} пара",
+                Text(listOfNotNull(Fmt.format(slot.start, "EEEE, d MMMM"), "${hm(slot.start)}–${hm(slot.end)}", slot.pairCaption).joinToString(" · "),
                     style = ft(Ts.subheadline), color = Ios.secondaryLabel)
             }
             Glass(22.dp, Modifier.fillMaxWidth()) {

@@ -178,7 +178,10 @@ data class LessonSlot(
     val end: Instant,
     val address: String,
     val note: String = "",
+    // Только подтверждённый номер для интерфейса; lesson.pair остаётся для совместимой логики.
+    val displayPair: Int? = null,
 ) {
+    val pairCaption: String? get() = displayPair?.let { "$it-я пара" }
     val key: String get() = "${start.epochSecond}-${lesson.subject}-${lesson.room}"
 
     /** Дистанционная пара: РУЗ пишет это то в адресе, то вместо аудитории */
@@ -216,6 +219,13 @@ object Bells {
             if (diff < bestDiff) { bestDiff = diff; best = i + 1 }
         }
         return best
+    }
+
+    /** Подтверждённый номер только по точному совпадению начала со звонками САФУ. */
+    fun confirmedPair(date: Instant): Int? {
+        val local = date.atZone(Cal.moscow)
+        return times.indexOfFirst { it[0] == local.hour && it[1] == local.minute }
+            .takeIf { it >= 0 }?.plus(1)
     }
 
     fun label(pair: Int): String {
@@ -260,7 +270,8 @@ object ScheduleEngine {
                     LessonSlot(
                         lesson = Lesson(subject = e.subject, kind = e.kind, weekday = weekday(e.start), pair = Bells.pair(e.start),
                             room = loc.first, building = loc.second, teacher = teacher),
-                        start = e.start, end = e.end, address = loc.second, note = e.note
+                        start = e.start, end = e.end, address = loc.second, note = e.note,
+                        displayPair = if (ScheduleMirror.mirrorOnly(data.ruzInstitution)) null else Bells.confirmedPair(e.start),
                     )
                 }
                 .filterMySubgroup(data)
@@ -278,7 +289,7 @@ object ScheduleEngine {
         }
         return matching.mapNotNull { l ->
             val iv = Bells.interval(l.pair, day) ?: return@mapNotNull null
-            LessonSlot(l, iv.first, iv.second, address(l, data))
+            LessonSlot(l, iv.first, iv.second, address(l, data), displayPair = l.pair)
         }.sortedBy { it.start }
     }
 
