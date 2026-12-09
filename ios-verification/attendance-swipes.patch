@@ -1,0 +1,555 @@
+diff --git a/Sources/AttendancePlus.swift b/Sources/AttendancePlus.swift
+index ba27404..407537b 100644
+--- a/Sources/AttendancePlus.swift
++++ b/Sources/AttendancePlus.swift
+@@ -8,11 +8,130 @@ import UniformTypeIdentifiers
+ 
+ // MARK: - Перекличка свайпами
+ 
++struct RollCallPerson: Identifiable {
++    let id: String
++    let name: String
++}
++
++enum RollCallStatus: Equatable {
++    case mark(Mark), credit
++    var title: String {
++        switch self { case .mark(let m): return m.title; case .credit: return "Перезачёт" }
++    }
++    var color: Color {
++        switch self { case .mark(let m): return m.color; case .credit: return SiteMark.r.color }
++    }
++    var icon: String {
++        switch self { case .mark(let m): return m.icon; case .credit: return "arrow.clockwise" }
++    }
++}
++
++extension SiteMark {
++    var rollCallStatus: RollCallStatus {
++        switch self {
++        case .p: return .mark(.present)
++        case .l: return .mark(.late)
++        case .e: return .mark(.excused)
++        case .a: return .mark(.absent)
++        case .r: return .credit
++        }
++    }
++
++    init(rollCallStatus: RollCallStatus) {
++        switch rollCallStatus {
++        case .mark(.present): self = .p
++        case .mark(.late): self = .l
++        case .mark(.excused): self = .e
++        case .mark(.absent): self = .a
++        case .credit: self = .r
++        }
++    }
++}
++
+ struct RollCallView: View {
+     let slot: LessonSlot
+     @EnvironmentObject private var attendance: AttendanceStore
++    @State private var share: ShareItem?
++
++    var body: some View {
++        let people = attendance.sortedStudents
++        let byID = Dictionary(people.map { ($0.id.uuidString, $0) }, uniquingKeysWith: { first, _ in first })
++        let key = AttendanceStore.key(for: slot)
++        RollCallDeck(title: slot.lesson.subject,
++                     subtitle: KindStyle.of(slot.lesson.kind).label + " · " + Fmt.formatter("H:mm").string(from: slot.start),
++                     people: people.map { RollCallPerson(id: $0.id.uuidString, name: $0.name) },
++                     status: { id in byID[id].flatMap { attendance.mark(of: $0, in: key) }.map(RollCallStatus.mark) },
++                     explicit: { id in byID[id].flatMap { attendance.explicitMark(of: $0, in: key) }.map(RollCallStatus.mark) },
++                     previous: { id in
++                         guard let s = byID[id], let prev = attendance.previousLesson(before: slot) else { return nil }
++                         return attendance.mark(of: s, in: prev.key).map(RollCallStatus.mark)
++                     }, note: { id in
++                         guard let s = byID[id], let e = attendance.excuse(for: s, at: slot.start) else { return nil }
++                         return e.reason.isEmpty ? "справка" : "справка · " + e.reason
++                     }, canCredit: false,
++                     apply: { id, status in
++                         guard let s = byID[id] else { return }
++                         if case .mark(let m)? = status { attendance.set(m, for: s, slot: slot) }
++                         else if status == nil { attendance.set(nil, for: s, slot: slot) }
++                     }) {
++            AttendanceShareCard(r: AttendanceReport(slot: slot, store: attendance), framed: false)
++                .environment(\.colorScheme, .light)
++            Button {
++                Haptics.tap()
++                if let img = AttendanceShareCard.render(slot: slot, store: attendance) { share = ShareItem(items: [img]) }
++                else { share = ShareItem(items: [attendance.report(for: slot)]) }
++            } label: {
++                Label("Отправить картинкой", systemImage: "paperplane.fill")
++                    .font(.headline).foregroundStyle(.white).frame(maxWidth: .infinity)
++                    .padding(.vertical, 14)
++                    .background(brandGradient, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
++            }
++            .buttonStyle(.plain)
++            ShareLink(item: attendance.report(for: slot)) {
++                Label("Текстом", systemImage: "text.alignleft")
++                    .frame(maxWidth: .infinity).padding(.vertical, 8)
++                    .foregroundStyle(.white)
++            }
++        }
++        .sheet(item: $share) { ShareSheet(items: $0.items) }
++    }
++}
++
++// BEGIN ROLLCALL SWIPE POLICY
++private enum RollCallSwipe {
++    static func direction(_ t: CGSize) -> Mark? {
++        let x = abs(t.width), y = abs(t.height)
++        guard max(x, y) >= 24 else { return nil }
++        if x >= y * 1.16 { return t.width > 0 ? .present : .absent }
++        if y >= x * 1.16 { return t.height < 0 ? .excused : .late }
++        return nil
++    }
++
++    static func reach(_ t: CGSize) -> Double { Double(max(abs(t.width), abs(t.height))) }
++    static func progress(_ t: CGSize) -> Double { min(1, reach(t) / 105) }
++
++    static func decision(_ t: CGSize, predicted: CGSize) -> Mark? {
++        guard let d = direction(t) else { return nil }
++        if progress(t) == 1 { return d }
++        return reach(t) >= 38 && direction(predicted) == d && reach(predicted) >= 205 ? d : nil
++    }
++}
++// END ROLLCALL SWIPE POLICY
++
++struct RollCallDeck<Summary: View>: View {
++    let title: String
++    let subtitle: String
++    let people: [RollCallPerson]
++    let status: (String) -> RollCallStatus?
++    let explicit: (String) -> RollCallStatus?
++    let previous: (String) -> RollCallStatus?
++    let note: (String) -> String?
++    let canCredit: Bool
++    let apply: (String, RollCallStatus?) -> Void
++    let summary: () -> Summary
+     @Environment(\.dismiss) private var dismiss
+-    @State private var queue: [Student] = []
++    @Environment(\.accessibilityReduceMotion) private var reduceMotion
++    @State private var queue: [RollCallPerson] = []
+     @State private var index = 0
+     @State private var history: [Step] = []
+     @State private var drag: CGSize = .zero
+@@ -28,13 +147,28 @@ struct RollCallView: View {
+     /// Карточка возвращается после отмены — без печати и подсветки той отметки, что сняли
+     @State private var returning = false
+     @State private var started = false
+-    @State private var prevKey: String?
+-    @State private var share: ShareItem?
+     @State private var cheer = false
+ 
++    init(title: String, subtitle: String, people: [RollCallPerson],
++         status: @escaping (String) -> RollCallStatus?, explicit: @escaping (String) -> RollCallStatus?,
++         previous: @escaping (String) -> RollCallStatus?, note: @escaping (String) -> String?,
++         canCredit: Bool, apply: @escaping (String, RollCallStatus?) -> Void,
++         @ViewBuilder summary: @escaping () -> Summary) {
++        self.title = title
++        self.subtitle = subtitle
++        self.people = people
++        self.status = status
++        self.explicit = explicit
++        self.previous = previous
++        self.note = note
++        self.canCredit = canCredit
++        self.apply = apply
++        self.summary = summary
++    }
++
+     private struct Step {
+-        let student: Student
+-        let old: Mark?
++        let student: RollCallPerson
++        let old: RollCallStatus?
+         let new: Mark
+     }
+ 
+@@ -43,7 +177,6 @@ struct RollCallView: View {
+     /// Откуда выезжает карточка при свайпе от края: сразу за левым краем экрана
+     private static let edgeStart: CGFloat = -460
+ 
+-    private var key: String { AttendanceStore.key(for: slot) }
+     private var done: Bool { started && index >= queue.count }
+     /// Итог — когда последняя карточка уже улетела
+     private var finished: Bool { done && flyers.isEmpty }
+@@ -80,16 +213,13 @@ struct RollCallView: View {
+         .overlay(alignment: .leading) { edge }
+         .preferredColorScheme(.dark)
+         .onAppear(perform: setup)
+-        .sheet(item: $share) { ShareSheet(items: $0.items) }
+     }
+ 
+     private func setup() {
+         guard !started else { return }
+-        let all = attendance.sortedStudents
+-        let open = all.filter { attendance.mark(of: $0, in: key) == nil }
+-        // все уже отмечены — проходим заново, чтобы проверить
+-        queue = open.isEmpty ? all : open
+-        prevKey = attendance.previousLesson(before: slot)?.key
++        let open = people.filter { status($0.id) == nil }
++        // Не перетираем уже отмеченных или тех, у кого есть перезачёт.
++        queue = open.isEmpty && !canCredit ? people : open
+         started = true
+     }
+ 
+@@ -103,11 +233,12 @@ struct RollCallView: View {
+                     .frame(width: 36, height: 36)
+                     .background(.white.opacity(0.12), in: Circle())
+             }
++            .accessibilityLabel("Закрыть перекличку")
+             VStack(alignment: .leading, spacing: 1) {
+-                Text(slot.lesson.subject)
++                Text(title)
+                     .font(.subheadline.weight(.bold))
+                     .lineLimit(1)
+-                Text(KindStyle.of(slot.lesson.kind).label + " · " + Fmt.formatter("H:mm").string(from: slot.start))
++                Text(subtitle)
+                     .font(.caption)
+                     .foregroundStyle(.white.opacity(0.6))
+             }
+@@ -125,6 +256,7 @@ struct RollCallView: View {
+                     .background(.white.opacity(0.12), in: Circle())
+             }
+             .disabled(history.isEmpty)
++            .accessibilityLabel("Отменить последнюю отметку")
+             .opacity(history.isEmpty ? 0.35 : 1)
+         }
+         .foregroundStyle(.white)
+@@ -144,7 +276,7 @@ struct RollCallView: View {
+ 
+     // MARK: Карточки
+ 
+-    private var visible: [Student] {
++    private var visible: [RollCallPerson] {
+         Array(queue[min(index, queue.count)..<min(index + 3, queue.count)])
+     }
+ 
+@@ -165,7 +297,8 @@ struct RollCallView: View {
+                     .scaleEffect(CGFloat(1 - 0.06 * pos))
+                     .offset(y: CGFloat(18 * pos))
+                     .offset(top ? drag : .zero)
+-                    .rotationEffect(.degrees(top ? tilt(drag) : 0))
++                    .rotationEffect(.degrees(top && !reduceMotion ? tilt(drag) : 0))
++                    .accessibilityHidden(!top)
+                     .zIndex(Double(3 - depth))
+                     .transition(.asymmetric(insertion: .opacity.combined(with: .scale(scale: 0.9)), removal: .identity))
+             }
+@@ -183,6 +316,7 @@ struct RollCallView: View {
+                     card(f.student, stamp: f.mark, strength: 1, popped: true)
+                 }
+                 .zIndex(20)
++                .accessibilityHidden(true)
+                 .transition(.identity)
+             }
+         }
+@@ -191,9 +325,9 @@ struct RollCallView: View {
+         .gesture(swipe)
+     }
+ 
+-    private func card(_ s: Student, stamp: Mark?, strength: Double, popped: Bool) -> some View {
+-        let was = prevKey.flatMap { attendance.mark(of: s, in: $0) }
+-        let note = attendance.excuse(for: s, at: slot.start)
++    private func card(_ s: RollCallPerson, stamp: Mark?, strength: Double, popped: Bool) -> some View {
++        let was = previous(s.id)
++        let reason = note(s.id)
+         let tint = SubjectColor.color(for: s.name)
+         return VStack(spacing: 16) {
+             Text(initials(s.name))
+@@ -212,10 +346,10 @@ struct RollCallView: View {
+                 if let was {
+                     tag("на прошлой: \(was.title.lowercased())", was.color)
+                 }
+-                if let note {
+-                    tag("справка" + (note.reason.isEmpty ? "" : " · \(note.reason)"), Mark.excused.color)
++                if let reason {
++                    tag(reason, Mark.excused.color)
+                 }
+-                if let m = attendance.explicitMark(of: s, in: key) {
++                if let m = explicit(s.id) {
+                     tag("сейчас: \(m.title.lowercased())", m.color)
+                 }
+             }
+@@ -283,32 +417,16 @@ struct RollCallView: View {
+ 
+     // MARK: Жесты
+ 
+-    private func direction(_ t: CGSize) -> Mark? {
+-        if abs(t.height) > abs(t.width) {
+-            if t.height < -24 { return .excused }
+-            if t.height > 24 { return .late }
+-            return nil
+-        }
+-        if t.width > 24 { return .present }
+-        if t.width < -24 { return .absent }
+-        return nil
+-    }
++    private func direction(_ t: CGSize) -> Mark? { RollCallSwipe.direction(t) }
+ 
+-    /// Насколько дотянули до порога (1 — отметка взята)
+-    private func progress(_ t: CGSize) -> Double {
+-        min(1, reach(t) / 110)
+-    }
+-
+-    private func reach(_ t: CGSize) -> Double {
+-        Double(max(abs(t.width), abs(t.height)))
+-    }
++    private func progress(_ t: CGSize) -> Double { RollCallSwipe.progress(t) }
+ 
+     private func tilt(_ t: CGSize) -> Double {
+         Double(t.width) / 20 * (grabTop ? 1 : -1)
+     }
+ 
+     private var swipe: some Gesture {
+-        DragGesture(minimumDistance: 2)
++        DragGesture(minimumDistance: 8)
+             .onChanged { v in
+                 guard index < queue.count, back == 0 else { return }
+                 if drag == .zero || returning {
+@@ -326,9 +444,7 @@ struct RollCallView: View {
+                 guard index < queue.count, back == 0 else { return }
+                 armed = nil
+                 // бросок: короткое, но быстрое движение тоже засчитывается
+-                let fling = v.predictedEndTranslation
+-                if let d = direction(v.translation) ?? direction(fling),
+-                   progress(v.translation) >= 1 || (direction(fling) == d && reach(fling) >= 220) {
++                if let d = RollCallSwipe.decision(v.translation, predicted: v.predictedEndTranslation) {
+                     commit(d, velocity: v.velocity)
+                 } else {
+                     withAnimation(.interpolatingSpring(stiffness: 260, damping: 22)) { drag = .zero }
+@@ -351,9 +467,16 @@ struct RollCallView: View {
+     private func commit(_ m: Mark, velocity v: CGSize = .zero) {
+         guard index < queue.count else { return }
+         let s = queue[index]
+-        history.append(Step(student: s, old: attendance.explicitMark(of: s, in: key), new: m))
+-        attendance.set(m, for: s, slot: slot)
++        history.append(Step(student: s, old: explicit(s.id), new: m))
++        apply(s.id, .mark(m))
+         Haptics.tap()
++        if reduceMotion {
++            index += 1
++            drag = .zero
++            armed = nil
++            returning = false
++            return
++        }
+         let from = drag
+         let to = exitPoint(m, from: from, velocity: v)
+         // скорость пальца передаётся карточке: брошенная быстро и улетает быстро
+@@ -384,18 +507,19 @@ struct RollCallView: View {
+     private func undo(from start: CGSize? = nil) {
+         guard let last = history.popLast(),
+               let i = queue.firstIndex(where: { $0.id == last.student.id }) else { return }
+-        attendance.set(last.old, for: last.student, slot: slot)
++        apply(last.student.id, last.old)
+         Haptics.tap()
+         var t = Transaction()
+         t.disablesAnimations = true
+         withTransaction(t) {
+             flyers.removeAll { $0.student.id == last.student.id }
+             index = i
+-            drag = start ?? exitPoint(last.new, from: .zero, velocity: .zero)
++            drag = reduceMotion ? .zero : (start ?? exitPoint(last.new, from: .zero, velocity: .zero))
+             back = 0
+             armed = nil
+-            returning = true
++            returning = !reduceMotion
+         }
++        guard !reduceMotion else { return }
+         // на следующем кадре — уже с анимацией, чтобы карточка именно прилетела, а не появилась
+         DispatchQueue.main.async {
+             withAnimation(.spring(response: 0.42, dampingFraction: 0.8)) { drag = .zero }
+@@ -480,33 +604,15 @@ struct RollCallView: View {
+                     .onAppear { cheer.toggle() }
+                 Text("Перекличка готова")
+                     .font(.system(.title2, design: .rounded).weight(.bold))
+-                AttendanceShareCard(r: AttendanceReport(slot: slot, store: attendance), framed: false)
+-                    .environment(\.colorScheme, .light)
+-                Button { shareImage() } label: {
+-                    Label("Отправить картинкой", systemImage: "paperplane.fill")
+-                        .font(.headline)
++                summary()
++                Button { dismiss() } label: {
++                    Text(canCredit ? "К журналу" : "Готово")
++                        .font(.subheadline.weight(.semibold))
+                         .foregroundStyle(.white)
+                         .frame(maxWidth: .infinity)
+-                        .padding(.vertical, 14)
+-                        .background(brandGradient, in: RoundedRectangle(cornerRadius: 16, style: .continuous))
++                        .padding(.vertical, 12)
++                        .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+                 }
+-                .buttonStyle(.plain)
+-                HStack(spacing: 12) {
+-                    ShareLink(item: attendance.report(for: slot)) {
+-                        Label("Текстом", systemImage: "text.alignleft")
+-                            .frame(maxWidth: .infinity)
+-                            .padding(.vertical, 12)
+-                            .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+-                    }
+-                    Button { dismiss() } label: {
+-                        Text("Готово")
+-                            .frame(maxWidth: .infinity)
+-                            .padding(.vertical, 12)
+-                            .background(.white.opacity(0.1), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+-                    }
+-                }
+-                .font(.subheadline.weight(.semibold))
+-                .foregroundStyle(.white)
+                 fixList
+             }
+             .padding(.bottom, 20)
+@@ -521,7 +627,7 @@ struct RollCallView: View {
+                 .font(.subheadline.weight(.bold))
+                 .foregroundStyle(.white.opacity(0.8))
+                 .padding(.bottom, 4)
+-            ForEach(attendance.sortedStudents) { s in
++            ForEach(people) { s in
+                 fixRow(s)
+             }
+         }
+@@ -529,20 +635,23 @@ struct RollCallView: View {
+         .background(.white.opacity(0.06), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
+     }
+ 
+-    private func fixRow(_ s: Student) -> some View {
+-        let m = attendance.mark(of: s, in: key)
++    private func fixRow(_ s: RollCallPerson) -> some View {
++        let m = status(s.id)
+         return Menu {
+             ForEach(Mark.allCases, id: \.self) { mk in
+                 Button {
+                     Haptics.tap()
+-                    attendance.set(mk, for: s, slot: slot)
++                    apply(s.id, .mark(mk))
+                 } label: {
+                     Label(mk.title, systemImage: mk.icon)
+                 }
+             }
+-            if attendance.explicitMark(of: s, in: key) != nil {
++            if canCredit {
++                Button { apply(s.id, .credit) } label: { Label("Перезачёт", systemImage: "arrow.clockwise") }
++            }
++            if explicit(s.id) != nil {
+                 Button(role: .destructive) {
+-                    attendance.set(nil, for: s, slot: slot)
++                    apply(s.id, nil)
+                 } label: {
+                     Label("Снять отметку", systemImage: "minus.circle")
+                 }
+@@ -566,21 +675,13 @@ struct RollCallView: View {
+         }
+     }
+ 
+-    @MainActor
+-    private func shareImage() {
+-        Haptics.tap()
+-        if let img = AttendanceShareCard.render(slot: slot, store: attendance) {
+-            share = ShareItem(items: [img])
+-        } else {
+-            share = ShareItem(items: [attendance.report(for: slot)])
+-        }
+-    }
++
+ }
+ 
+ /// Карточка, улетевшая с переклички: летит сама, со скоростью пальца, и не мешает листать дальше
+ fileprivate struct Flyer: Identifiable {
+     let id = UUID()
+-    let student: Student
++    let student: RollCallPerson
+     let mark: Mark
+     let from: CGSize
+     let to: CGSize
+diff --git a/Sources/SiteAttendance.swift b/Sources/SiteAttendance.swift
+index 0cd6a38..89f657b 100644
+--- a/Sources/SiteAttendance.swift
++++ b/Sources/SiteAttendance.swift
+@@ -472,6 +472,7 @@ struct SiteAttendanceView: View {
+     @State private var busy = false
+     @State private var connectError: String?
+     @State private var selected: String?
++    @State private var rollCallLesson: SiteLessonItem?
+     @State private var draft: [String: SiteMark] = [:]
+     @State private var base: [String: SiteMark] = [:]
+     @State private var confirmUnlink = false
+@@ -524,9 +525,17 @@ struct SiteAttendanceView: View {
+         } message: { _ in
+             Text("Отметки пропадут из общего журнала и из личных ссылок студентов.")
+         }
++        .fullScreenCover(item: $rollCallLesson) { lesson in
++            SharedRollCallView(lesson: lesson, roster: model.roster, marks: Binding(
++                get: { selected == lesson.key ? draft : [:] },
++                set: { if selected == lesson.key && !needsReview { draft = $0 } }
++            ), report: { model.report(lesson, $0) })
++        }
+         .task { if !model.code.isEmpty && model.items == nil { await model.load(preferred: preferredDay) } }
+         .onChange(of: scenePhase) { phase in
+-            if phase == .active && !model.code.isEmpty { Task { await model.load(preferred: preferredDay) } }
++            if phase == .active && !model.code.isEmpty && rollCallLesson == nil {
++                Task { await model.load(preferred: preferredDay) }
++            }
+         }
+     }
+ 
+@@ -691,6 +700,30 @@ struct SiteAttendanceView: View {
+                     Text("на паре").font(.caption2).foregroundStyle(.secondary)
+                 }
+             }
++            Button {
++                guard !locked, !needsReview, !model.roster.isEmpty else { return }
++                if selected != x.key { reset(x) }
++                rollCallLesson = x
++            } label: {
++                HStack(spacing: 12) {
++                    Image(systemName: "hand.draw.fill").font(.title3)
++                    VStack(alignment: .leading, spacing: 3) {
++                        Text("Перекличка свайпами").font(.headline)
++                        Text("→ был   ← нет   ↑ уваж.   ↓ опоздал")
++                            .font(.caption).foregroundStyle(.secondary)
++                            .accessibilityHidden(true)
++                    }
++                    Spacer(minLength: 4)
++                    Image(systemName: "chevron.right").font(.caption.weight(.bold))
++                }
++                .padding(.horizontal, 12).padding(.vertical, 11)
++                .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 12))
++                .contentShape(Rectangle())
++            }
++            .buttonStyle(.borderless)
++            .accessibilityHint("Отметить студентов на карточках. На сайт отправляется только после сохранения.")
++            .accessibilityIdentifier("sharedAttendance.rollCall")
++            .disabled(locked || needsReview || model.roster.isEmpty)
+             HStack(spacing: 14) {
+                 Button { Haptics.success(); for st in model.roster where draft[st.id] == nil { draft[st.id] = .p } } label: {
+                     Label("Остальные были", systemImage: "checkmark.circle.fill")
+@@ -787,3 +820,27 @@ struct SiteAttendanceView: View {
+         return s
+     }
+ }
++
++
++// The full-screen deck edits only the draft shown in the shared journal.
++private struct SharedRollCallView: View {
++    let lesson: SiteLessonItem
++    let roster: [SiteStudent]
++    @Binding var marks: [String: SiteMark]
++    let report: ([String: SiteMark]) -> String
++
++    var body: some View {
++        RollCallDeck(title: lesson.subj.isEmpty ? "Пара" : lesson.subj,
++                     subtitle: [lesson.kind, lesson.t].filter { !$0.isEmpty }.joined(separator: " · "),
++                     people: roster.map { RollCallPerson(id: $0.id, name: $0.n) },
++                     status: { marks[$0]?.rollCallStatus }, explicit: { marks[$0]?.rollCallStatus },
++                     previous: { _ in nil }, note: { _ in nil }, canCredit: true,
++                     apply: { id, status in marks[id] = status.map { SiteMark(rollCallStatus: $0) } }) {
++            Text("Чтобы отправить отметки, вернись в журнал и нажми «Сохранить на сайт».")
++                .font(.subheadline)
++                .foregroundStyle(.white.opacity(0.75))
++                .multilineTextAlignment(.center)
++            ShareLink(item: report(marks)) { Label("Поделиться черновиком", systemImage: "square.and.arrow.up") }
++        }
++    }
++}
