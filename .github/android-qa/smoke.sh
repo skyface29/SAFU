@@ -52,10 +52,11 @@ window() {
 
 for run in 1 2 3; do
   adb shell pm clear "$PKG"
-  adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS
   start "fresh-$run"
   window "fresh-$run" "Начать"
+  adb exec-out screencap -p > "$OUT/onboarding-$run.png"
 done
+adb shell pm grant "$PKG" android.permission.POST_NOTIFICATIONS
 
 # Seed a purely synthetic cached timetable in the application's own debug storage.
 adb shell am force-stop "$PKG"
