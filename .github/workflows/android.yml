@@ -116,3 +116,57 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release delete android-build-deps --yes --cleanup-tag -R "${{ github.repository }}" || true
+
+  emulator-smoke:
+    if: github.ref == 'refs/heads/fix/android-ios-parity-smoke'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build debug APK for x86_64
+        working-directory: android
+        run: |
+          sed -i 's/include("arm64-v8a", "armeabi-v7a")/include("arm64-v8a", "armeabi-v7a", "x86_64")/' app/build.gradle.kts
+          ./gradlew --no-daemon --stacktrace :app:assembleDebug
+      - name: Enable the Android emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Verify install, first start and offline restart
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 34
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none -camera-front none
+          script: |
+            adb install android/app/build/outputs/apk/debug/app-x86_64-debug.apk
+            adb logcat -c
+            adb shell am start -W -n ru.student.safuhub/.MainActivity | tee start.txt
+            grep -q 'Status: ok' start.txt
+            sleep 7
+            adb shell pidof ru.student.safuhub
+            adb shell cmd uimode night yes
+            adb shell settings put system accelerometer_rotation 0
+            adb shell settings put system user_rotation 1
+            sleep 3
+            adb shell settings put system user_rotation 0
+            adb shell svc wifi disable
+            adb shell svc data disable
+            adb shell am force-stop ru.student.safuhub
+            adb shell am start -W -n ru.student.safuhub/.MainActivity | tee restart.txt
+            grep -q 'Status: ok' restart.txt
+            sleep 7
+            adb shell pidof ru.student.safuhub
+            adb shell dumpsys activity activities | grep mResumedActivity | grep ru.student.safuhub
+            adb logcat -d -b crash > crash.txt
+            if grep -Fq ru.student.safuhub crash.txt; then cat crash.txt; exit 1; fi
+            adb logcat -d -b events > events.txt
+            if grep 'am_anr' events.txt | grep -Fq ru.student.safuhub; then grep 'am_anr' events.txt; exit 1; fi
