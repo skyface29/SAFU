@@ -89,8 +89,9 @@ jobs:
           name: ${{ env.IPA_NAME }}
           path: ${{ env.IPA_NAME }}
       - uses: softprops/action-gh-release@v2
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/claude/iphone-release-20-13' && env.APP_VERSION == '20.13')
         with:
+          target_commitish: ${{ github.sha }}
           tag_name: build-${{ github.run_number }}
           name: Арктика ${{ env.APP_VERSION }} (сборка ${{ github.run_number }})
           files: |
