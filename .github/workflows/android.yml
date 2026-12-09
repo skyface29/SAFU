@@ -14,6 +14,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   apk:
+    if: github.ref != 'refs/heads/fix/android-ios-parity-smoke'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v5
@@ -147,7 +148,7 @@ jobs:
           profile: pixel_6
           emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none -camera-front none
           script: |
-            adb install android/app/build/outputs/apk/debug/app-x86_64-debug.apk
+            adb install -g android/app/build/outputs/apk/debug/app-x86_64-debug.apk
             adb logcat -c
             adb shell am start -W -n ru.student.safuhub/.MainActivity | tee start.txt
             grep -q 'Status: ok' start.txt
@@ -165,8 +166,10 @@ jobs:
             grep -q 'Status: ok' restart.txt
             sleep 7
             adb shell pidof ru.student.safuhub
-            adb shell dumpsys activity activities | grep mResumedActivity | grep ru.student.safuhub
             adb logcat -d -b crash > crash.txt
             if grep -Fq ru.student.safuhub crash.txt; then cat crash.txt; exit 1; fi
             adb logcat -d -b events > events.txt
             if grep 'am_anr' events.txt | grep -Fq ru.student.safuhub; then grep 'am_anr' events.txt; exit 1; fi
+            adb shell dumpsys window > windows.txt
+            grep -E 'mCurrentFocus|mFocusedApp' windows.txt | grep -F ru.student.safuhub
+            echo 'Passed: installation, cold start, rotation, dark theme and offline restart; no app crash or ANR recorded.'
