@@ -43,6 +43,41 @@ jobs:
           xcodebuild -project SAFU.xcodeproj -scheme SAFU -configuration Release -sdk iphoneos \
             -destination 'generic/platform=iOS' SYMROOT="$PWD/build" \
             CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee "$GITHUB_WORKSPACE/iphone-build.log"
+      - name: Package and verify unsigned iPhone IPA
+        working-directory: SAFU
+        run: |
+          set -euo pipefail
+          apps=(build/Release-iphoneos/*.app)
+          test "${#apps[@]}" -eq 1
+          app="${apps[0]}"
+          test -d "$app"
+          plist="$app/Info.plist"
+          executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$plist")"
+          version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")"
+          build="$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist")"
+          test "$(/usr/libexec/PlistBuddy -c 'Print DTPlatformName' "$plist")" = iphoneos
+          test -x "$app/$executable"
+          xcrun lipo -verify_arch arm64 "$app/$executable"
+          widgets=("$app"/PlugIns/*.appex)
+          test -d "${widgets[0]}"
+          if codesign -dv "$app" >/dev/null 2>&1 || [ -e "$app/embedded.mobileprovision" ]; then
+            echo "Expected unsigned app without a provisioning profile"
+            exit 1
+          fi
+          stage="$(mktemp -d)"
+          mkdir -p "$stage/Payload"
+          ditto "$app" "$stage/Payload/$(basename "$app")"
+          ipa="Arktika-${version}-${build}-unsigned.ipa"
+          (cd "$stage" && zip -qry "$GITHUB_WORKSPACE/$ipa" Payload)
+          unzip -tq "$GITHUB_WORKSPACE/$ipa"
+          shasum -a 256 "$GITHUB_WORKSPACE/$ipa"
+          echo "Unsigned iOS arm64 IPA verified: $ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arktika-iphone-unsigned
+          path: 'Arktika-*-unsigned.ipa'
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@v4
         if: always()
         with:
