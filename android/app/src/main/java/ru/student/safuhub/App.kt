@@ -8,6 +8,7 @@ class App : Application() {
         super.onCreate()
         ctx = applicationContext
         ru.student.safuhub.core.Defaults.init(this)
+        ru.student.safuhub.feature.beta.BetaDiagnostics.install(this)
         Boot.onAppCreate(this)
     }
 
