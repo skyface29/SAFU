@@ -36,13 +36,15 @@ jobs:
           done
       - run: brew install xcodegen
       - name: Compile the iPhone app and widget
+        env:
+          YANDEX_MAPKIT_KEY: ${{ secrets.YANDEX_MAPKIT_KEY }}
         working-directory: SAFU
         run: |
           xcodegen generate
           set -o pipefail
           xcodebuild -project SAFU.xcodeproj -scheme SAFU -configuration Release -sdk iphoneos \
             -destination 'generic/platform=iOS' SYMROOT="$PWD/build" \
-            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee "$GITHUB_WORKSPACE/iphone-build.log"
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" YANDEX_MAPKIT_KEY="$YANDEX_MAPKIT_KEY" build 2>&1 | tee "$GITHUB_WORKSPACE/iphone-build.log"
       - name: Package and verify unsigned iPhone IPA
         working-directory: SAFU
         run: |
@@ -66,10 +68,25 @@ jobs:
           fi
           stage="$(mktemp -d)"
           mkdir -p "$stage/Payload"
-          ditto "$app" "$stage/Payload/$(basename "$app")"
+          dest="$stage/Payload/$(basename "$app")"
+          ditto --norsrc --noextattr --noacl "$app" "$dest"
+          find "$dest" \( -name .DS_Store -o -name "._*" \) -delete
+          xattr -cr "$dest" || true
+          if [ -n "$(find "$dest" -type l -print -quit)" ]; then
+            echo "Unexpected symlink in the iPhone app bundle"
+            exit 1
+          fi
+          for p in "$dest/Info.plist" "$dest"/PlugIns/*.appex/Info.plist; do
+            plutil -convert xml1 "$p"
+            plutil -lint "$p"
+          done
           ipa="Arktika-${version}-${build}-unsigned.ipa"
-          (cd "$stage" && zip -qry "$GITHUB_WORKSPACE/$ipa" Payload)
+          bundle="Payload/$(basename "$app")"
+          (cd "$stage" && zip -qX "$GITHUB_WORKSPACE/$ipa" Payload/ "$bundle/" "$bundle/Info.plist" && zip -qrX "$GITHUB_WORKSPACE/$ipa" Payload)
           unzip -tq "$GITHUB_WORKSPACE/$ipa"
+          unzip -q "$GITHUB_WORKSPACE/$ipa" -d "$stage/check"
+          plutil -lint "$stage/check/$bundle/Info.plist"
+          xcrun lipo -verify_arch arm64 "$stage/check/$bundle/$executable"
           shasum -a 256 "$GITHUB_WORKSPACE/$ipa"
           echo "Unsigned iOS arm64 IPA verified: $ipa"
       - uses: actions/upload-artifact@v4
