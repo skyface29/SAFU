@@ -1,0 +1,47 @@
+name: iPhone STO studio verification
+on:
+  push:
+    branches: [fix/iphone-sto-studio]
+    paths: ['ios-verification/sto-studio.patch', '.github/workflows/ios-sto-studio-check.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Apply STO studio to public iPhone 20.13 source
+        run: |
+          echo '5277daecef98bdb47ca37af2fd887ce3592fe3dfd796ebd03d3c9d96fce3dccb  SAFU.zip' | shasum -a 256 -c
+          unzip -q SAFU.zip
+          cd SAFU
+          patch --dry-run --batch -p1 < ../ios-verification/sto-studio.patch
+          patch --batch -p1 < ../ios-verification/sto-studio.patch
+      - name: Verify the embedded route and offline-only print transfer
+        run: |
+          set -euo pipefail
+          swiftc -frontend -parse SAFU/Sources/STOStudioView.swift SAFU/Sources/STOPrintBridge.swift SAFU/Sources/ProfileView.swift
+          grep -F 'https://arktika-app.ru/antiplagiat/#sto' SAFU/Sources/STOStudioView.swift
+          grep -F 'WKWebsiteDataStore(forIdentifier:' SAFU/Sources/STOStudioView.swift
+          grep -F 'ring.checked = false; ring.disabled = true;' SAFU/Sources/STOStudioView.swift
+          grep -F 'default-src' SAFU/Sources/STOPrintBridge.swift
+          grep -F 'event.isTrusted' SAFU/Sources/STOPrintBridge.swift
+      - name: Compile app and widget in Xcode
+        working-directory: SAFU
+        env:
+          YANDEX_MAPKIT_KEY: ${{ secrets.YANDEX_MAPKIT_KEY }}
+        run: |
+          set -o pipefail
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project SAFU.xcodeproj -scheme SAFU -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" YANDEX_MAPKIT_KEY="$YANDEX_MAPKIT_KEY" build 2>&1 | tee "$GITHUB_WORKSPACE/iphone-sto-studio.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iphone-sto-studio-build-log
+          path: iphone-sto-studio.log
