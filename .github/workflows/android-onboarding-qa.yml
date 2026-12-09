@@ -1,0 +1,193 @@
+name: Android real onboarding QA
+on:
+  push:
+    branches: [qa/android-onboarding-151621]
+    paths: [.github/workflows/android-onboarding-qa.yml]
+permissions:
+  contents: read
+jobs:
+  taps:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 29
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Build unpublished debug APK for x86_64
+        working-directory: android
+        run: |
+          sed -i 's/include("arm64-v8a", "armeabi-v7a")/include("arm64-v8a", "armeabi-v7a", "x86_64")/' app/build.gradle.kts
+          ./gradlew --no-daemon --stacktrace :app:assembleDebug
+      - name: Enable the Android emulator
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      - name: Prepare Android UI interaction harness
+        run: |
+          cat > "${RUNNER_TEMP}/android-onboarding-qa.py" <<'PY'
+          import pathlib, re, subprocess as sp, time, xml.etree.ElementTree as ET
+          OUT = pathlib.Path("android-onboarding-qa")
+          OUT.mkdir(exist_ok=True)
+          PKG = "ru.student.safuhub"
+          GROUP = "151621"
+          def adb(*args, timeout=14, check=True):
+              return sp.run(["adb",*args], stdout=sp.PIPE, stderr=sp.PIPE,
+                            check=check, timeout=timeout)
+          def shell(*args, **kw):
+              return adb("shell",*args,**kw).stdout.decode(errors="replace").strip()
+          def note(txt):
+              print(txt,flush=True)
+              with (OUT/"timeline.txt").open("a") as f: f.write(txt+"\n")
+          def shot(label):
+              (OUT/(label+".png")).write_bytes(adb("exec-out","screencap","-p").stdout)
+          def read_nodes():
+              try:
+                  # Capture only current on-screen Android accessibility nodes; do not export raw hierarchy.
+                  shell("uiautomator","dump","/sdcard/qa-tree.xml",timeout=12)
+                  raw=shell("cat","/sdcard/qa-tree.xml")
+                  return list(ET.fromstring(raw).iter("node"))
+              except (ET.ParseError, sp.SubprocessError): return []
+          def words(n):
+              return " ".join((n.get("text",""),n.get("content-desc",""))).strip()
+          def until(pred, name, seconds=38):
+              start=time.monotonic()
+              ticks=[]
+              end=start+seconds
+              while time.monotonic()<end:
+                  n=read_nodes()
+                  for x in n:
+                      if pred(x): return x,time.monotonic()-start
+                  time.sleep(0.35)
+              raise RuntimeError("Not visible: "+name)
+          def contains(value):
+              return lambda n: value in words(n)
+          def equal(value):
+              return lambda n: words(n)==value
+          def tap(n):
+              x1,y1,x2,y2=map(int,re.findall(r"\d+",n.attrib["bounds"]))
+              if x1>=x2 or y1>=y2: raise RuntimeError("Zero-size target")
+              shell("input","tap",str(int((x1+x2)/2)),str(int((y1+y2)/2)))
+          def show(pred,name,seconds=38):
+              n,dt=until(pred,name,seconds); note(f"VISIBLE {name}: {dt:.2f}s (includes UI dump polling)"); return n
+          def press(txt, pred=None, seconds=38):
+              tap(show(pred or equal(txt),txt,seconds)); note("TAP "+txt)
+          def text(value,name):
+              n=show(lambda x:x.get("class")=="android.widget.EditText",name,22)
+              tap(n); shell("input","text",value); note("TYPE "+name)
+          def down():
+              dm=shell("wm","size").splitlines()[-1]
+              w,h=map(int,dm.split(":")[-1].strip().split("x"))
+              shell("input","swipe",str(w//2),str(int(h*.74)),str(w//2),str(int(h*.32)),"350")
+          def dismiss_ime():
+              status=shell("dumpsys","input_method")
+              if re.search(r"mInputShown=true|mIsInputViewShown=true",status):
+                  shell("input","keyevent","KEYCODE_BACK")
+                  note("DISMISS Android keyboard")
+          def sanitizer():
+              crash=adb("logcat","-d","-b","crash",check=False).stdout.decode(errors="replace")
+              chunks=re.split(r"(?=FATAL EXCEPTION:)",crash)
+              core=[line for ch in chunks if PKG in ch for line in ch.splitlines()
+                   if re.search(r"FATAL EXCEPTION|Process: ru.student.safuhub|at ru.student.safuhub|^.*(?:NullPointerException|IllegalStateException|AndroidRuntime: Caused by:)",line)]
+              events=adb("logcat","-d","-b","events",check=False).stdout.decode(errors="replace")
+              anrs=[l for l in events.splitlines() if ("am_anr" in l and PKG in l)]
+              # Only expose diagnostic counts, no app network contents or schedule roster.
+              (OUT/"diagnostics.txt").write_text(f"App crash events: {sum('FATAL EXCEPTION' in i for i in core)}\nApp ANR events: {len(anrs)}\n"+"\n".join(l.strip() for l in core if " at " in l and PKG in l))
+              if core or anrs: raise RuntimeError("App crash or ANR recorded")
+          def launch():
+              start=time.monotonic()
+              s=shell("am","start","-W","-n",PKG+"/.Icon_classic")
+              assert "Status: ok" in s, s
+              note("COLD START %.2fs; %s"%(time.monotonic()-start,"; ".join(i.strip() for i in s.splitlines() if "Time:" in i)))
+          def press_next():
+              try: press("Дальше",seconds=10)
+              except RuntimeError:
+                  dismiss_ime(); press("Дальше",seconds=12)
+          started=time.monotonic()
+          try:
+              apk="android/app/build/outputs/apk/debug/app-x86_64-debug.apk"
+              adb("install",apk,timeout=80); note("Debug APK installed (not distributed)")
+              adb("logcat","-c")
+              shell("settings","put","system","accelerometer_rotation","0")
+              shell("settings","put","system","user_rotation","0")
+              shell("settings","put","global","window_animation_scale","0")
+              shell("settings","put","global","transition_animation_scale","0")
+              shell("settings","put","global","animator_duration_scale","0")
+              launch()
+              show(equal("Начать"),"welcome")
+              shot("01-welcome")
+              press("Начать")
+              show(contains("Как тебя зовут"),"name page")
+              text("QATest","synthetic name")
+              dismiss_ime()
+              press_next()
+              show(contains("Твоя школа или колледж"),"schools page")
+              shot("02-school")
+              for i in range(6):
+                  try:
+                      press("ВШИТАС",contains("ВШИТАС"),seconds=6)
+                      break
+                  except RuntimeError:
+                      down()
+              else: raise RuntimeError("School VShITAS not available")
+              group_start=time.monotonic()
+              press_next()
+              show(contains("Твоя группа"),"group page")
+              group_search=contains("Номер или направление")
+              manual_start=contains("Ввести номер группы вручную")
+              search=show(lambda n:group_search(n) or manual_start(n),"group search or manual",95)
+              note(f"Group directory ready: {time.monotonic()-group_start:.2f}s (includes UI dump polling)")
+              if manual_start(search):
+                  tap(search); note("TAP group number manual fallback")
+                  text(GROUP,"authorized public group number")
+              else:
+                  text(GROUP,"authorized public group search")
+                  dismiss_ime()
+                  found=show(lambda n:contains(GROUP)(n) and n.get("class")!="android.widget.EditText","matching group or manual entry",25)
+                  tap(found); note("TAP displayed group result")
+                  if "вручную" in words(found).lower():
+                      show(contains("Номер группы из РУЗ"),"manual group page")
+              dismiss_ime(); press_next()
+              show(contains("Настроить всё"),"extras page")
+              setup=time.monotonic()
+              press("Настроить всё")
+              try:
+                  allow=show(lambda n:("permission_allow_button" in n.get("resource-id","")) or words(n) in ("Allow","Разрешить"),"Android notification consent",16)
+                  tap(allow); note("TAP Android notification allow on disposable emulator")
+              except RuntimeError:
+                  note("Android notification consent was not visible in polling window")
+              show(lambda n:contains("Поехали")(n),"setup finished",110)
+              note(f"Setup action to ready: {time.monotonic()-setup:.2f}s (includes runner polling)")
+              press("Поехали",contains("Поехали"))
+              show(lambda n:words(n) in ("Главная","Пары","Профиль"),"main app navigation",35)
+              note(f"Onboarding total with test taps: {time.monotonic()-started:.2f}s")
+              try:
+                  press("Пары",lambda n:words(n)=="Пары",15)
+                  show(lambda n:("Расписание" in words(n)) or ("Эта неделя" in words(n)),"schedule surface",15)
+                  note("Schedule view visible; excluded raw public timetable and teacher labels from artifacts.")
+              except RuntimeError as err:
+                  note("Schedule navigation not independently verified: "+str(err))
+              shell("am","force-stop",PKG); launch()
+              show(lambda n:words(n) in ("Главная","Пары","Профиль"),"persisted onboarding after process restart",35)
+              note("PASS full in-app onboarding, not a university account registration")
+          finally:
+              sanitizer()
+          PY
+      - name: Tap actual app UI through student onboarding and restart
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -no-snapshot -camera-back none -camera-front none -timezone Europe/Moscow
+          script: python3 "${RUNNER_TEMP}/android-onboarding-qa.py"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-onboarding-qa
+          path: android-onboarding-qa/
+          if-no-files-found: ignore
