@@ -1,0 +1,51 @@
+name: iPhone feature verification
+on:
+  push:
+    branches: [verify/ios-schedule-settings]
+    paths: ['ios-verification/**', '.github/workflows/ios-feature-verification.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: iphone-feature-verification
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Apply source changes to the confirmed iPhone archive
+        run: |
+          echo 'af187015492d3a4606d592ef930f0c60c263b62029e0fc5d447db4a39aedfdec  SAFU.zip' | shasum -a 256 -c
+          unzip -q SAFU.zip
+          for patch in "$PWD"/ios-verification/*.patch; do
+            (cd SAFU && patch --dry-run --batch -p1 < "$patch" && patch --batch -p1 < "$patch")
+          done
+          zip -qrX SAFU-candidate.zip SAFU -x '*.DS_Store' -x '__MACOSX*'
+          unzip -tq SAFU-candidate.zip
+      - name: Source regression tests
+        working-directory: SAFU
+        run: |
+          for test in scripts/test-pair-numbers.sh scripts/test-shared-attendance.sh scripts/test-title-page.sh; do
+            if [ -f "$test" ]; then bash "$test"; fi
+          done
+      - run: brew install xcodegen
+      - name: Compile the iPhone app and widget
+        working-directory: SAFU
+        run: |
+          xcodegen generate
+          set -o pipefail
+          xcodebuild -project SAFU.xcodeproj -scheme SAFU -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build 2>&1 | tee "$GITHUB_WORKSPACE/iphone-build.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iphone-candidate-source-and-log
+          path: |
+            SAFU-candidate.zip
+            iphone-build.log
+          if-no-files-found: warn
