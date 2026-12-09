@@ -291,7 +291,7 @@ internal fun SwipeJournalDialog(
 ) {
     val queue = remember { people.filter { it.id !in draft } }
     var history by remember { mutableStateOf(emptyList<JournalStep>()) }
-    val latestDraft by rememberUpdatedState(draft)
+    var workingDraft by remember { mutableStateOf(draft) }
     val change by rememberUpdatedState(onChange)
     val person = queue.getOrNull(history.size)
     var dx by remember(person) { mutableFloatStateOf(0f) }
@@ -300,9 +300,9 @@ internal fun SwipeJournalDialog(
 
     fun mark(mark: JournalMark) {
         val student = queue.getOrNull(history.size) ?: return
-        val current = latestDraft
-        history = history + JournalStep(student, current[student.id])
-        change(current + (student.id to mark))
+        history = history + JournalStep(student, workingDraft[student.id])
+        workingDraft = workingDraft + (student.id to mark)
+        change(workingDraft)
         Haptics.tap()
     }
 
@@ -351,8 +351,8 @@ internal fun SwipeJournalDialog(
             TextButton(enabled = history.isNotEmpty(), onClick = {
                 val step = history.lastOrNull() ?: return@TextButton
                 history = history.dropLast(1)
-                val current = latestDraft
-                change(if (step.previous == null) current - step.person.id else current + (step.person.id to step.previous))
+                workingDraft = if (step.previous == null) workingDraft - step.person.id else workingDraft + (step.person.id to step.previous)
+                change(workingDraft)
             }) { Text("Отменить отметку") }
         },
         confirmButton = { TextButton(onClick = onDismiss) { Text("К списку") } })
