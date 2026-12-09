@@ -14,7 +14,6 @@ p.add_argument("--adb",default="adb")
 p.add_argument("--serial",default="emulator-5554")
 p.add_argument("--apk",type=Path,required=True)
 p.add_argument("--out",type=Path,required=True)
-p.add_argument("--skip-iceberg",action="store_true")
 a=p.parse_args()
 a.out.mkdir(parents=True,exist_ok=True)
 results=[]
@@ -47,12 +46,21 @@ def click(n):
     x,y,x2,y2=map(int,re.findall(r"\d+",n.get("bounds","")))
     sh("input","tap",str((x+x2)//2),str((y+y2)//2))
 def tap(*names,exact=True): click(wait(*names,exact=exact))
+def back(): sh("input","keyevent","KEYCODE_BACK")
+def arrow(desc):
+    until=time.monotonic()+20
+    while time.monotonic()<until:
+        for n in ui().iter("node"):
+            if n.get("content-desc")==desc and n.get("clickable")=="true":
+                return click(n)
+        time.sleep(.5)
+    raise AssertionError("Missing week arrow: "+desc)
 def scrollfind(*names):
     w,h=map(int,re.findall(r"(\d+)x(\d+)",sh("wm","size"))[-1])
     for _ in range(7):
         n=find(ui(),names,True)
         if n is not None: return click(n)
-        sh("input","swipe",str(w//2),str(int(.75*h)),str(w//2),str(int(.32*h)),"350")
+        sh("input","swipe",str(w//2),str(int(.76*h)),str(w//2),str(int(.30*h)),"350")
     raise AssertionError("Missing scroll UI: "+" / ".join(names))
 def screenshot(name):
     b=adb("exec-out","screencap","-p",raw=True)
@@ -87,8 +95,25 @@ def beta():
     tap("Поделиться отчётом")
     time.sleep(1)
     screenshot("06-beta-sharesheet")
-    sh("input","keyevent","KEYCODE_BACK")
+    back()
     tap("Удалить отчёт")
+    assert find(ui(),("Тестер отметил сбой",),False) is None
+    back()
+def title_pdf():
+    tap("Профиль")
+    scrollfind("Открыть каталог")
+    tap("Титульный лист",exact=False)
+    tap("Предпросмотр A4",exact=False)
+    wait("Назад к настройкам")
+    screenshot("07-title-preview-a4")
+    tap("Назад к настройкам")
+    scrollfind("Сохранить PDF")
+    wait("Готово:",exact=False)
+    pdf=adb("exec-out","run-as",APP,"sh","-c","'cat files/Documents/Отчёты/*.pdf'",raw=True)
+    assert pdf.startswith(b"%PDF-") and len(pdf)>1024 and b"%%EOF" in pdf[-128:], "Title export did not create a complete PDF"
+    (a.out/"QA-title.pdf").write_bytes(pdf)
+    back()
+    back()
 def relaunch():
     sh("cmd","uimode","night","yes")
     sh("settings","put","system","font_scale","1.35")
@@ -112,17 +137,25 @@ with tempfile.TemporaryDirectory() as td:
     generate(fixtures)
     sh("am","force-stop",APP)
     sh("run-as",APP,"mkdir","-p","files")
-    adb("exec-in","run-as",APP,"sh","-c","'cat > files/defaults.json'",data=(fixtures/"defaults.json").read_bytes())
+    fixture_bytes=(fixtures/"defaults.json").read_bytes()
+    adb("shell","-T",f"run-as {APP} sh -c 'cat > files/defaults.json'",data=fixture_bytes)
+    assert adb("exec-out","run-as",APP,"cat","files/defaults.json",raw=True)==fixture_bytes, "Synthetic defaults were not written"
+    sh("pm","grant",APP,"android.permission.POST_NOTIFICATIONS")
 case("02-fixture-home",lambda:(launch(),wait("Главная","Пары")))
 case("03a-monday-second",lambda:(tap("Пары"),day(("Пн",),"QA: математика","Ко второй паре","10:10")))
 case("03b-wednesday-third",lambda:day(("Ср",),"QA: лабораторная","К третьей паре","12:00"))
 case("03c-thursday-empty",lambda:day(("Чт",),"Пар нет"))
-case("03d-next-week",lambda:(tap("Следующая неделя","Неделя вперёд"),wait("QA: математика"),wait("Ко второй паре",exact=False)))
-if not a.skip_iceberg:
-    case("04-iceberg-entry-offline",lambda:(tap("Главная","Сайты"),tap("Айсберг",exact=False),wait("Оформление по СТО","Выбрать документ",exact=False)))
-    sh("input","keyevent","KEYCODE_BACK")
+case("03d-next-week",lambda:(arrow("Следующая неделя"),wait("Следующая неделя"),day(("Пн",),"QA: математика","Ко второй паре","10:10")))
+def iceberg():
+    tap("Главная")
+    tap("Айсберг",exact=False)
+    wait("Выбрать документ",exact=False)
+    screenshot("04-iceberg-native")
+    back()
+case("04-iceberg-entry-offline",iceberg)
 case("05-beta-local-report",beta)
-case("06-night-large-text-relaunch",relaunch)
+case("06-title-export",title_pdf)
+case("07-night-large-text-relaunch",relaunch)
 crashes=sum(APP in line for line in adb("logcat","-d","-b","crash").splitlines())
 results.append({"case":"no-app-crash","result":"fail" if crashes else "pass","matches":crashes})
 (a.out/"result.json").write_text(json.dumps(results,ensure_ascii=False,indent=2),encoding="utf-8")
