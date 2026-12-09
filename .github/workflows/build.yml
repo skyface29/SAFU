@@ -259,12 +259,14 @@ jobs:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
+          fetch-depth: 5
       - name: Require the successful 20.15 verification for the same source
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD^)" = e86db9e54abc489d67999a52c79d51c11c9ee2e6
+          git merge-base --is-ancestor e86db9e54abc489d67999a52c79d51c11c9ee2e6 HEAD
+          git diff --exit-code e86db9e54abc489d67999a52c79d51c11c9ee2e6 HEAD -- SAFU.zip ios-release/20.14 ios-release/20.15
           for i in $(seq 1 61); do
             result=$(gh api repos/skyface29/SAFU/actions/runs/48368223128)
             test "$(jq -r .head_sha <<< "$result")" = e86db9e54abc489d67999a52c79d51c11c9ee2e6
