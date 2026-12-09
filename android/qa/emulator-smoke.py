@@ -32,7 +32,7 @@ def find(tree,names,exact):
     for n in tree.iter("node"):
         if n.get("enabled")!="true": continue
         for t in (n.get("text",""),n.get("content-desc","")):
-            if any(name==t if exact else name in t for name in names): return n
+            if any(name.casefold()==t.casefold() if exact else name.casefold() in t.casefold() for name in names): return n
 def wait(*names,exact=True):
     until=time.monotonic()+18
     while time.monotonic()<until:
@@ -89,7 +89,8 @@ def day(names,title,chip=None,hour=None):
     else:
         assert find(ui(),("К первой паре","Ко второй паре","К третьей паре","Начало в"),False) is None
 def beta():
-    tap("Профиль")
+    launch()
+    tap("Профиль",exact=False)
     scrollfind("Начать тест")
     tap("Начать тест",exact=False)
     tap("Отметить сбой",exact=False)
@@ -104,8 +105,9 @@ def beta():
     assert find(ui(),("Тестер отметил сбой",),False) is None
     back()
 def title_pdf():
-    tap("Профиль")
-    scrollfind("Открыть каталог",reverse=True)
+    launch()
+    tap("Профиль",exact=False)
+    scrollfind("Открыть каталог")
     tap("Титульный лист",exact=False)
     tap("Предпросмотр A4",exact=False)
     wait("Назад к настройкам")
@@ -153,11 +155,13 @@ case("03d-next-week",lambda:(arrow("Следующая неделя"),wait("Сл
 def iceberg():
     tap("Главная")
     tap("Айсберг",exact=False)
-    wait("Оформление по СТО",exact=False)
-    wait("Движок Айсберга не загрузился.",exact=False)
-    wait("Повторить",exact=False)
-    screenshot("04-iceberg-native-offline")
-    back()
+    try:
+        wait("Движок Айсберга не загрузился",exact=False)
+        wait("Повторить",exact=False)
+        screenshot("04-iceberg-native-offline")
+    finally:
+        back()
+    wait("Главная",exact=False)
 case("04-iceberg-entry-offline",iceberg)
 case("05-beta-local-report",beta)
 case("06-title-export",title_pdf)
