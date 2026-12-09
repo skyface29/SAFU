@@ -269,13 +269,15 @@ object CityLocator {
         ContextCompat.checkSelfPermission(ctx, Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
 
     /** Обновить, если давно не обновляли (не чаще раза в 10 минут) */
-    fun refresh(force: Boolean = false) {
+    fun refresh(force: Boolean = false, askPermission: Boolean = false) {
         init()
         if (!enabled) return
         val ctx = App.ctx
         if (!force && System.currentTimeMillis() / 1000.0 - Defaults.double("geo.time") < 600 && city != null) return
         if (!granted(ctx)) {
             if (Permissions.wasDenied(Manifest.permission.ACCESS_COARSE_LOCATION)) { denied = true; return }
+            // Passive cards can render a fallback city; only a deliberate location action may ask.
+            if (!askPermission) return
             Permissions.request(Manifest.permission.ACCESS_COARSE_LOCATION) { ok ->
                 denied = !ok
                 if (ok) requestOnce(ctx)

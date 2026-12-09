@@ -223,7 +223,7 @@ fun RootView() {
         delay(350)
         ru.student.safuhub.widget.Widgets.updateAll(App.ctx)
         ru.student.safuhub.feature.board.LessonPhotosPDF.cleanTemp()
-        Permissions.requestNotifications()
+        if (onboarded) Permissions.requestNotifications()
         Celebrations.checkOnOpen(ScheduleStore.data)
         ScheduleStore.sync()
         ScheduleStore.refreshSideEffects()

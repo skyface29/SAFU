@@ -404,7 +404,7 @@ fun CommuteSettingsScreen() {
         FormSection {
             toggle("Показывать дорогу", enabled, { enabled = it })
             toggle("Напоминать, когда выходить", notify, { notify = it })
-            if (route.useGeo) toggle("Определять город по геолокации", geo, { geo = it; if (it) CityLocator.refresh(force = true) })
+            if (route.useGeo) toggle("Определять город по геолокации", geo, { geo = it; if (it) CityLocator.refresh(force = true, askPermission = true) })
             picker("Вид на главной", CommuteStyle.entries.map { it.raw to it.title }, style, { style = it })
         }
         FormSection(if (BusRouteStore.hasRoutes) "Время · автобус ${route.number}" else "Время",
@@ -459,7 +459,7 @@ private fun BusTimetable(data: ScheduleData) {
     SheetBinding(playing, full = true) { BusGameScreen() }
     val route = BusRouteStore.active
     val isToday = dayType == BusDayType.of(Instant.now())
-    LaunchedEffect(Unit) { CityLocator.refresh(force = true) }
+    LaunchedEffect(Unit) { CityLocator.refresh(force = true, askPermission = true) }
     LaunchedEffect(CityLocator.city) {
         val c = CityLocator.city
         if (c != null && !userPicked && route.useGeo) direction = c.busDirection
