@@ -25,7 +25,7 @@ def adb(*args,raw=False,data=None,timeout=30):
 def sh(*args,**kwargs): return adb("shell",*args,**kwargs)
 def launch():
     sh("am","force-stop",APP)
-    status=sh("am","start","-n",APP+"/.MainActivity",timeout=60)
+    status=sh("am","start","-W","-n",APP+"/.MainActivity",timeout=75)
     assert "Error:" not in status, status
     # Each journey waits for the expected app UI, not the process-launch stopwatch.
 def ui():
@@ -49,6 +49,19 @@ def click(n):
     x,y,x2,y2=map(int,re.findall(r"\d+",n.get("bounds","")))
     sh("input","tap",str((x+x2)//2),str((y+y2)//2))
 def tap(*names,exact=True): click(wait(*names,exact=exact))
+def open_profile():
+    launch()
+    for _ in range(3):
+        profiles=[n for n in ui().iter("node") if any(
+            n.get(a,"").casefold()=="профиль" for a in ("text","content-desc"))]
+        if profiles:
+            click(max(profiles,key=lambda n:int(re.findall(r"\d+",n.get("bounds",""))[1])))
+            try:
+                wait("Сменить группу","Открыть каталог",exact=False)
+                return
+            except AssertionError: pass
+        time.sleep(1)
+    raise AssertionError("Profile tab never opened")
 def back(): sh("input","keyevent","KEYCODE_BACK")
 def arrow(desc):
     until=time.monotonic()+20
@@ -60,12 +73,19 @@ def arrow(desc):
     raise AssertionError("Missing week arrow: "+desc)
 def scrollfind(*names, reverse=False):
     w,h=map(int,re.findall(r"(\d+)x(\d+)",sh("wm","size"))[-1])
-    start,end=(.30,.76) if reverse else (.76,.30)
+    start,end=(.34,.71) if reverse else (.71,.34)
     tree=None
     for _ in range(12):
         tree=ui()
         n=find(tree,names,False)
-        if n is not None: return click(n)
+        if n is not None:
+            _,top,_,bottom=map(int,re.findall(r"\d+",n.get("bounds","")))
+            if top>=.12*h and bottom<=.90*h and top<bottom:
+                return click(n)
+            if top<.12*h:
+                start,end=(.35,.65)
+            else:
+                start,end=(.71,.46)
         sh("input","swipe",str(w//2),str(int(start*h)),str(w//2),str(int(end*h)),"420")
     labels=[n.get("text","") or n.get("content-desc","") for n in tree.iter("node")]
     raise AssertionError("Missing scroll UI: "+" / ".join(names)+". Visible: "+str([x for x in labels if x])[:200])
@@ -92,8 +112,7 @@ def day(names,title,chip=None,hour=None):
     else:
         assert find(ui(),("К первой паре","Ко второй паре","К третьей паре","Начало в"),False) is None
 def beta():
-    launch()
-    tap("Профиль",exact=False)
+    open_profile()
     scrollfind("Начать тест")
     tap("Начать тест",exact=False)
     tap("Отметить сбой",exact=False)
@@ -108,8 +127,7 @@ def beta():
     assert find(ui(),("Тестер отметил сбой",),False) is None
     back()
 def title_pdf():
-    launch()
-    tap("Профиль",exact=False)
+    open_profile()
     scrollfind("Открыть каталог")
     tap("Титульный лист",exact=False)
     tap("Предпросмотр A4",exact=False)
