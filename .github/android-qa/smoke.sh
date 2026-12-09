@@ -74,9 +74,10 @@ for i in range(-1, 3):
     events.append(dict(start=apple, end=apple + 5400, subject="Контрольный предмет QA",
                        kind="Лекция", room="101", teacher="Тестовый преподаватель"))
 data = dict(source=1, ruzGroupNumber="ТЕСТ-01", ruzInstitution=1036, ruzEvents=events)
-state = {"onboarded": True, "repair.ruz.v761": True, "lock.app": False, "fx.on": False,
-         "memory.tabID": "schedule",
-         "schedule.v1": {"t": "data", "v": base64.b64encode(json.dumps(data).encode()).decode()}}
+state = {k: {"t": "b", "v": v} for k, v in
+         {"onboarded": True, "repair.ruz.v761": True, "lock.app": False, "fx.on": False}.items()}
+state["memory.tabID"] = {"t": "s", "v": "schedule"}
+state["schedule.v1"] = {"t": "data", "v": base64.b64encode(json.dumps(data).encode()).decode()}
 print(json.dumps(state))
 PY
 adb shell "run-as $PKG sh -c 'mkdir -p files && rm -f files/defaults.bak.json && cat > files/defaults.json'" < "$OUT/fixture.json"
