@@ -1,0 +1,59 @@
+--- a/Sources/ResourcesView.swift
++++ b/Sources/ResourcesView.swift
+@@ -32,6 +32,7 @@
+     /// Перенос на компьютер по QR-коду — кнопкой в углу главной, без похода в настройки
+     @State private var showTransfer = false
+     @State private var showSync = false
++    @State private var showIceberg = false
+     @ObservedObject private var arrange = ArrangeSession.shared
+     @AppStorage("hw.nowChip") private var hwNowChip = true
+     /// Где главные кнопки (Sakai, почта…): dock — закреплены над вкладками, bottom — просто внизу главной, top — блоком сверху
+@@ -92,6 +93,31 @@
+                     PCLinkChip { showSync = true }
+                         .padding(.top, compact ? -6 : -12)
+ 
++                    Button {
++                        Haptics.tap()
++                        showIceberg = true
++                    } label: {
++                        HStack(spacing: 12) {
++                            Image(systemName: "doc.text.magnifyingglass")
++                                .font(.title3.weight(.semibold))
++                                .foregroundStyle(Color.brand)
++                                .frame(width: 42, height: 42)
++                                .background(Color.brand.opacity(0.13), in: RoundedRectangle(cornerRadius: 13))
++                                .accessibilityHidden(true)
++                            VStack(alignment: .leading, spacing: 3) {
++                                Text("Айсберг").font(.headline).foregroundStyle(.primary)
++                                Text("Оформление по СТО САФУ").font(.subheadline).foregroundStyle(.secondary)
++                            }
++                            Spacer(minLength: 4)
++                            Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.secondary)
++                                .accessibilityHidden(true)
++                        }
++                        .padding(12)
++                        .glass(18, interactive: true)
++                    }
++                    .buttonStyle(PressableStyle())
++                    .accessibilityIdentifier("home.iceberg")
++
+                     ForEach(homeSections, id: \.self) { sec in
+                         homeBlockWithQuick(sec)
+                             .scrollFX()
+@@ -148,6 +174,16 @@
+                 }
+             }
+         }
++        .sheet(isPresented: $showIceberg) {
++            NavigationStack {
++                STOStudioView()
++                    .toolbar {
++                        ToolbarItem(placement: .cancellationAction) {
++                            Button("Закрыть") { showIceberg = false }
++                        }
++                    }
++            }
++        }
+         // ушли с главной — перестановка заканчивается сама
+         .onDisappear { if arrange.editing != nil { arrange.done() } }
+         .onAppear {
