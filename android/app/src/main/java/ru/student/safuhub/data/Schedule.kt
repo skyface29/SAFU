@@ -373,7 +373,7 @@ object ScheduleCache {
     private fun fingerprint(d: ScheduleData): Int {
         var h = 17
         fun mix(x: Any?) { h = h * 31 + (x?.hashCode() ?: 0) }
-        mix(d.source); mix(d.semesterStart); mix(d.lastSync); mix(d.ruzGroupID); mix(d.teacherPrefs)
+        mix(d.source); mix(d.ruzInstitution); mix(d.semesterStart); mix(d.lastSync); mix(d.ruzGroupID); mix(d.teacherPrefs)
         mix(d.buildings); mix(d.lessons); mix(d.history.size)
         val ev = d.ruzEvents
         mix(ev.size)

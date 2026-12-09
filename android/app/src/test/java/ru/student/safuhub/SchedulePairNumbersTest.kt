@@ -43,8 +43,10 @@ class SchedulePairNumbersTest {
     }
 
     @Test fun collegeWithoutVerifiedBellScheduleDoesNotInventNumber() {
-        val data = ScheduleData(source = 1, ruzInstitution = 1036, ruzEvents = listOf(event(second)))
-        assertNull(ScheduleEngine.slots(second, data).single().displayPair)
+        val data = ScheduleData(source = 1, ruzInstitution = 3, ruzEvents = listOf(event(second)))
+        assertEquals(2, ScheduleEngine.slots(second, data).single().displayPair)
+        assertNull(ScheduleEngine.slots(second, data.copy(ruzInstitution = 1036)).single().displayPair)
+        assertEquals(2, ScheduleEngine.slots(second, data).single().displayPair)
     }
 
     @Test fun manualScheduleKeepsTheExplicitNumber() {
