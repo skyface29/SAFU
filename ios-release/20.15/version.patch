@@ -1,0 +1,26 @@
+--- a/Sources/Developer.swift
++++ b/Sources/Developer.swift
+@@ -22,6 +22,10 @@
+     var id: String { version }
+ 
+     static let all: [ChangelogEntry] = [
++        ChangelogEntry(version: "20.15", items: [
++            "Плашка над расписанием показывает, к какой паре приходить, в любой выбранный день с занятиями.",
++            "Айсберг открывается с главного экрана. Оформление по СТО получило собственный экран приложения.",
++        ]),
+         ChangelogEntry(version: "20.14", items: [
+             "В «Парах» видно, к какой паре сегодня приходить и во сколько она начинается.",
+             "В общем журнале «Отметки» вернулись карточки с четырьмя свайпами и отменой. Список и карточки редактируют один черновик.",
+--- a/project.yml
++++ b/project.yml
+@@ -14,8 +14,8 @@
+ settings:
+   base:
+     SWIFT_VERSION: "5.0"
+-    MARKETING_VERSION: "20.14"
+-    CURRENT_PROJECT_VERSION: "164"
++    MARKETING_VERSION: "20.15"
++    CURRENT_PROJECT_VERSION: "165"
+     TARGETED_DEVICE_FAMILY: "1"
+     # скорость и размер: весь модуль оптимизируется целиком, неиспользуемый код вырезается
+     SWIFT_COMPILATION_MODE: wholemodule
