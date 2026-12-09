@@ -325,6 +325,12 @@ fun ProfileScreen() {
                 }
             }
 
+            FormSection("Бета-тест") {
+                link("Начать тест", "checklist", subtitle = "Ошибки, задержки и отчёт") {
+                    nav?.push { ru.student.safuhub.feature.beta.BetaDiagnosticsScreen() }
+                }
+            }
+
             FormSection("Полезно знать") {
                 row { InfoRow("calendar", "Расписание подтягивается из РУЗ автоматически, вкладка «Пары».") }
                 row { InfoRow("key.fill", "Вход в почту и Sakai: адрес почты САФУ и пароль от учётной записи.") }

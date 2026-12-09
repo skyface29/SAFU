@@ -1,0 +1,29 @@
+name: Android beta diagnostics verification
+on:
+  push:
+    branches: [feature/android-beta-diagnostics]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Compile app and check beta diagnostics
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:testDebugUnitTest --tests 'ru.student.safuhub.BetaDiagnostics*Test'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: beta-diagnostics-test-results
+          path: android/app/build/test-results/testDebugUnitTest/

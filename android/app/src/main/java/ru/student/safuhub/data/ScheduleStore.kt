@@ -312,8 +312,16 @@ object ScheduleStore {
         }
         syncing = true
         val selected = data
+        val betaSession = ru.student.safuhub.feature.beta.BetaDiagnostics.activeSession()
+        val betaStarted = if (betaSession != null) android.os.SystemClock.elapsedRealtime() else 0L
         try {
             val result = loadGroupSchedule(selected)
+            if (betaSession != null) {
+                val duration = android.os.SystemClock.elapsedRealtime() - betaStarted
+                if (duration >= 1500) ru.student.safuhub.feature.beta.BetaDiagnostics.record(
+                    ru.student.safuhub.feature.beta.BetaEvent.SCHEDULE_DELAY, duration, betaSession
+                )
+            }
             if (!sameGroup(selected, data)) return
             if (result == null) {
                 val msg = "Группа ${selected.ruzGroupNumber} не найдена в РУЗ. Открой РУЗ, найди свою группу и нажми «Сделать моим расписанием»."
@@ -343,6 +351,9 @@ object ScheduleStore {
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
+            if (betaSession != null) ru.student.safuhub.feature.beta.BetaDiagnostics.record(
+                ru.student.safuhub.feature.beta.BetaEvent.SCHEDULE_ERROR, session = betaSession
+            )
             if (sameGroup(selected, data)) {
                 syncMessage = if (ScheduleMirror.mirrorOnly(selected.ruzInstitution))
                     "Нет связи с расписанием колледжа, показываю сохранённое"

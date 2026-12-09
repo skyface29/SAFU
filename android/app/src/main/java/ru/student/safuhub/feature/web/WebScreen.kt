@@ -551,6 +551,9 @@ class WebModel(ctx: Context) {
                 view.loadUrl(home)
                 return
             }
+            ru.student.safuhub.feature.beta.BetaDiagnostics.record(
+                ru.student.safuhub.feature.beta.BetaEvent.WEB_ERROR
+            )
             errorText = when (error.errorCode) {
                 ERROR_HOST_LOOKUP, ERROR_CONNECT -> if (isOnline(view.context)) "Сайт сейчас недоступен" else "Нет интернета"
                 ERROR_TIMEOUT -> "Сайт долго не отвечает"

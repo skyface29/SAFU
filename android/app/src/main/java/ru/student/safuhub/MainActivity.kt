@@ -6,10 +6,21 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.Bundle
+import android.os.SystemClock
+import ru.student.safuhub.feature.beta.BetaDiagnostics
+import ru.student.safuhub.feature.beta.BetaEvent
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.fragment.app.FragmentActivity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.lifecycleScope
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import ru.student.safuhub.core.Defaults
 import ru.student.safuhub.feature.eggs.Oracle
 import ru.student.safuhub.system.Biometric
@@ -26,7 +37,6 @@ class MainActivity : FragmentActivity(), SensorEventListener {
     }
     private var sensors: SensorManager? = null
     private var lastShake = 0L
-
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
@@ -36,6 +46,21 @@ class MainActivity : FragmentActivity(), SensorEventListener {
         sensors = getSystemService(SENSOR_SERVICE) as? SensorManager
         if (savedInstanceState == null) handle(intent)
         setContent { SafuTheme { RootView() } }
+        lifecycleScope.launch {
+            repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                BetaDiagnostics.state.map { it.active }.distinctUntilChanged().collectLatest { active ->
+                    val session = if (active) BetaDiagnostics.activeSession() else null
+                    if (session != null) {
+                        while (true) {
+                            val due = SystemClock.uptimeMillis() + 1000
+                            delay(1000)
+                            val late = SystemClock.uptimeMillis() - due
+                            if (late >= 250) BetaDiagnostics.record(BetaEvent.UI_DELAY, late, session)
+                        }
+                    }
+                }
+            }
+        }
     }
 
     override fun onNewIntent(intent: Intent) {
