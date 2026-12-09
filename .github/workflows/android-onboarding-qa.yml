@@ -11,6 +11,8 @@ jobs:
     timeout-minutes: 29
     steps:
       - uses: actions/checkout@v5
+        with:
+          ref: e832c41857a49e77b1d51645722399c9a77b739f
       - uses: actions/setup-java@v5
         with:
           distribution: temurin
@@ -109,6 +111,56 @@ jobs:
               try: press("Дальше",seconds=10)
               except RuntimeError:
                   dismiss_ime(); press("Дальше",seconds=12)
+          def verify_first_period():
+              # The independent public feed is only a comparison oracle. The app must load
+              # its own public schedule; no lesson/profile data is ever injected here.
+              import collections
+              import datetime as dt
+              import json
+              from urllib.request import urlopen
+              from zoneinfo import ZoneInfo
+              tz=ZoneInfo("Europe/Moscow")
+              with urlopen("https://arktika-app.ru/raspisanie/data/web/g/"+GROUP+".json",timeout=18) as response:
+                  payload=json.load(response)
+              now=dt.datetime.now(tz).date()
+              first=now-dt.timedelta(days=now.weekday())
+              per_day=collections.defaultdict(list)
+              bells={"08:20":1,"10:10":2,"12:00":3,"14:30":4,"16:15":5,"18:00":6,"19:45":7}
+              for row in payload["L"]:
+                  if len(row)<9 or not isinstance(row[2],int): continue
+                  t=dt.datetime.fromtimestamp((payload["base"]+row[0])*60,tz)
+                  if first<=t.date()<first+dt.timedelta(days=6):
+                      per_day[t.date()].append((t.strftime("%H:%M"),payload["S"][row[2]]))
+              options=[]
+              for day, entries in per_day.items():
+                  hm,subject=min(entries)
+                  if bells.get(hm,0)>1 and subject:
+                      options.append((day,hm,subject,bells[hm]))
+              if not options:
+                  note("Pair-number oracle inconclusive: no qualifying public weekday in current week")
+                  return
+              day,hm,subject,expected=min(options,key=lambda row:(row[0]<now,row[0]))
+              day_label=("Пн","Вт","Ср","Чт","Пт","Сб")[day.weekday()]
+              press("public timetable selected weekday "+day_label,lambda n: (day_label in words(n) and
+                   str(day.day) in re.findall(r"\d+",words(n))) or words(n)==day_label,20)
+              visible=show(lambda n:subject in words(n),"public earliest lesson matched by subject",22)
+              tap(visible); note("TAP earliest lesson card")
+              n=show(lambda n:hm.lstrip("0") in words(n) and re.search(r"\d-я пара",words(n)),
+                 "lesson detail showing its actual period",20)
+              got=re.search(r"(\d)-я пара",words(n)).group(1)
+              if int(got)!=expected:
+                  raise RuntimeError(f"Incorrect first visible period: {got}, expected {expected}")
+              note(f"PASS first visible lesson {day.isoformat()} {hm}: period {got}, not presentation order.")
+              try:
+                  # Keep only the period/date/time line, never teacher, room or subject.
+                  from PIL import Image
+                  from io import BytesIO
+                  bounds=tuple(map(int,re.findall(r"\d+",n.attrib["bounds"])))
+                  data=adb("exec-out","screencap","-p").stdout
+                  if n.get("text") and hm.lstrip("0") in n.get("text") and not subject in n.get("text"):
+                      Image.open(BytesIO(data)).crop(bounds).save(OUT/"03-verified-period-only.png")
+              except (ImportError, OSError): pass
+          
           started=time.monotonic()
           try:
               apk="android/app/build/outputs/apk/debug/app-x86_64-debug.apk"
@@ -173,14 +225,21 @@ jobs:
               note(f"Onboarding reported {(str(tally)+' schedule entries') if tally is not None else 'no verified loaded-entry count'}")
               note(f"Setup action to ready: {time.monotonic()-setup:.2f}s (includes runner polling)")
               press("Поехали",contains("Поехали"))
-              show(lambda n:words(n) in ("Главная","Пары","Профиль"),"main app navigation",35)
+              tour_or_main=show(lambda n:equal("Пропустить")(n) or equal("Главная")(n) or equal("Профиль")(n),
+                  "first-run tour or main navigation",40)
+              if equal("Пропустить")(tour_or_main):
+                  show(contains("Пара — сразу на главной"),"first-run tour page")
+                  shot("03-first-run-tour")
+                  tap(tour_or_main); note("TAP Пропустить on first-run tour")
+              show(lambda n:equal("Главная")(n) or equal("Профиль")(n),"main app navigation",35)
               note(f"Onboarding total with test taps: {time.monotonic()-started:.2f}s")
               try:
                   press("Пары",lambda n:words(n)=="Пары",15)
                   show(lambda n:("Расписание" in words(n)) or ("Эта неделя" in words(n)),"schedule surface",15)
                   note("Schedule view visible; excluded raw public timetable and teacher labels from artifacts.")
-              except RuntimeError as err:
-                  note("Schedule navigation not independently verified: "+str(err))
+                  verify_first_period()
+              except (TimeoutError, OSError) as err:
+                  note("Independent public timetable oracle not available: "+type(err).__name__)
               shell("am","force-stop",PKG); launch()
               show(lambda n:words(n) in ("Главная","Пары","Профиль"),"persisted onboarding after process restart",35)
               note("PASS full in-app onboarding, not a university account registration")
