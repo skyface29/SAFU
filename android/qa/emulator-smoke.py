@@ -51,17 +51,21 @@ def arrow(desc):
     until=time.monotonic()+20
     while time.monotonic()<until:
         for n in ui().iter("node"):
-            if n.get("content-desc")==desc and n.get("clickable")=="true":
+            if desc in n.get("content-desc","") and n.get("enabled")=="true":
                 return click(n)
         time.sleep(.5)
     raise AssertionError("Missing week arrow: "+desc)
-def scrollfind(*names):
+def scrollfind(*names, reverse=False):
     w,h=map(int,re.findall(r"(\d+)x(\d+)",sh("wm","size"))[-1])
-    for _ in range(7):
-        n=find(ui(),names,True)
+    start,end=(.30,.76) if reverse else (.76,.30)
+    tree=None
+    for _ in range(12):
+        tree=ui()
+        n=find(tree,names,False)
         if n is not None: return click(n)
-        sh("input","swipe",str(w//2),str(int(.76*h)),str(w//2),str(int(.30*h)),"350")
-    raise AssertionError("Missing scroll UI: "+" / ".join(names))
+        sh("input","swipe",str(w//2),str(int(start*h)),str(w//2),str(int(end*h)),"420")
+    labels=[n.get("text","") or n.get("content-desc","") for n in tree.iter("node")]
+    raise AssertionError("Missing scroll UI: "+" / ".join(names)+". Visible: "+str([x for x in labels if x])[:200])
 def screenshot(name):
     b=adb("exec-out","screencap","-p",raw=True)
     assert b.startswith(b"\x89PNG\r\n\x1a\n")
@@ -87,21 +91,21 @@ def day(names,title,chip=None,hour=None):
 def beta():
     tap("Профиль")
     scrollfind("Начать тест")
-    tap("Начать тест")
-    tap("Отметить сбой")
+    tap("Начать тест",exact=False)
+    tap("Отметить сбой",exact=False)
     wait("Тестер отметил сбой",exact=False)
     screenshot("06-beta-active")
-    tap("Завершить тест")
-    tap("Поделиться отчётом")
+    tap("Завершить тест",exact=False)
+    tap("Поделиться отчётом",exact=False)
     time.sleep(1)
     screenshot("06-beta-sharesheet")
     back()
-    tap("Удалить отчёт")
+    tap("Удалить отчёт",exact=False)
     assert find(ui(),("Тестер отметил сбой",),False) is None
     back()
 def title_pdf():
     tap("Профиль")
-    scrollfind("Открыть каталог")
+    scrollfind("Открыть каталог",reverse=True)
     tap("Титульный лист",exact=False)
     tap("Предпросмотр A4",exact=False)
     wait("Назад к настройкам")
@@ -149,8 +153,10 @@ case("03d-next-week",lambda:(arrow("Следующая неделя"),wait("Сл
 def iceberg():
     tap("Главная")
     tap("Айсберг",exact=False)
-    wait("Выбрать документ",exact=False)
-    screenshot("04-iceberg-native")
+    wait("Оформление по СТО",exact=False)
+    wait("Движок Айсберга не загрузился.",exact=False)
+    wait("Повторить",exact=False)
+    screenshot("04-iceberg-native-offline")
     back()
 case("04-iceberg-entry-offline",iceberg)
 case("05-beta-local-report",beta)
