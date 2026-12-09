@@ -26,11 +26,11 @@ jobs:
           tmp="$(mktemp -d)"
           cat > "$tmp/main.swift" <<'SWIFT'
           import Foundation
-          enum Mark { case present, absent, excused, late }
+          enum Mark: Equatable { case present, absent, excused, late }
           SWIFT
           sed -n '/BEGIN ROLLCALL SWIPE POLICY/,/END ROLLCALL SWIPE POLICY/p' SAFU/Sources/AttendancePlus.swift >> "$tmp/main.swift"
           cat >> "$tmp/main.swift" <<'SWIFT'
-          func vec(_ x: Int, _ y: Int) -> CGSize { CGSize(width: x, height: y) }
+          func vec(_ x: Int, _ y: Int) -> CGSize { CGSize(width: CGFloat(x), height: CGFloat(y)) }
           func test(_ x: Int, _ y: Int, _ px: Int, _ py: Int, _ expected: Mark?) {
               precondition(RollCallSwipe.decision(vec(x,y), predicted: vec(px,py)) == expected, "Failed vector \(x),\(y)")
           }
@@ -51,7 +51,7 @@ jobs:
           grep -F 'Text("Перекличка свайпами")' SAFU/Sources/SiteAttendance.swift
           grep -F 'selected == lesson.key && !needsReview' SAFU/Sources/SiteAttendance.swift
           sed -n '/private struct SharedRollCallView/,$p' SAFU/Sources/SiteAttendance.swift > "$tmp/shared.txt"
-          ! grep -E 'OtmetkiAPI|\.save\(' "$tmp/shared.txt"
+          if grep -E 'OtmetkiAPI|\.save\(' "$tmp/shared.txt"; then exit 1; fi
       - name: Compile app and widget in Xcode
         working-directory: SAFU
         env:
