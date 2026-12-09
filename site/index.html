@@ -372,6 +372,27 @@ body { margin: 0; }
     </section>`;
   }
 
+  // Candidate notes do not change the latest public release or its download links.
+  function nextIPhoneBuild() {
+    if (st.sel !== "all" && st.sel !== "iphone") return "";
+    return `<section class="hero" style="--pc: var(--c-iphone)" aria-labelledby="iphone-next-title">
+      <div class="side">
+        <div class="eyebrow">Дневник разработчика · iPhone</div>
+        <div class="chips"><span class="chip work"><span class="dot work"></span>В работе</span></div>
+        <div class="meta">9 декабря 2026</div>
+        <div class="explain">Публичный релиз пока не вышел.</div>
+      </div>
+      <div class="main">
+        <h2 id="iphone-next-title">Что нового в следующей версии для iPhone</h2>
+        <ul class="items">
+          <li>В расписании видно настоящий номер пары. Если день начинается со второй, так и будет написано.</li>
+          <li>У подключённой группы приложение и сайт «Отметки» открывают один журнал посещаемости.</li>
+          <li>В профиле появились ссылки на сервисы Арктики и настройка титульного листа с предпросмотром A4 и экспортом в Word и PDF.</li>
+        </ul>
+      </div>
+    </section>`;
+  }
+
   function match(r) {
     if (!st.q) return true;
     const hay = [r.platform, r.version, r.note, STATUS[r.status], ...(r.items || [])].join(" ").toLowerCase();
@@ -431,7 +452,7 @@ body { margin: 0; }
     const upd = generated ? new Date(generated).toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) : "";
     app.innerHTML = `<div class="wrap">
       <header class="top"><div><h1>Арктика</h1><p class="lede">Неофициальное приложение для студентов САФУ: пары, домашка, файлы, почта и сайты вуза. Выбери свою систему — увидишь последнюю версию, что в ней нового, где скачать и что сейчас в работе.</p></div></header>
-      ${st.failed ? `<div class="empty"><strong>Не получилось загрузить список версий</strong>Обнови страницу через минуту.</div>` : !rows.length ? `<div class="empty"><strong>Загружаю версии…</strong></div>` : picker() + hero() + history() + legend()}
+      ${st.failed ? `<div class="empty"><strong>Не получилось загрузить список версий</strong>Обнови страницу через минуту.</div>` : !rows.length ? `<div class="empty"><strong>Загружаю версии…</strong></div>` : picker() + hero() + nextIPhoneBuild() + history() + legend()}
       <footer class="foot">Список обновляется сам при каждом выпуске${upd ? ` · обновлён ${upd}` : ""} · <a href="https://github.com/skyface29/SAFU" target="_blank" rel="noopener">исходный код на GitHub</a></footer>
     </div>`;
     if (focusId) { const el = document.getElementById(focusId); if (el) { el.focus(); if (caret != null) try { el.setSelectionRange(caret, caret); } catch {} } }
