@@ -11,6 +11,7 @@ permissions:
   contents: write
 jobs:
   build:
+    if: github.ref != 'refs/heads/claude/iphone-release-20-13'
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
@@ -89,7 +90,7 @@ jobs:
           name: ${{ env.IPA_NAME }}
           path: ${{ env.IPA_NAME }}
       - uses: softprops/action-gh-release@v2
-        if: github.ref == 'refs/heads/main' || (github.ref == 'refs/heads/claude/iphone-release-20-13' && env.APP_VERSION == '20.13')
+        if: github.ref == 'refs/heads/main'
         with:
           target_commitish: ${{ github.sha }}
           tag_name: build-${{ github.run_number }}
@@ -97,4 +98,54 @@ jobs:
           files: |
             ${{ env.IPA_NAME }}
             SAFU.ipa
+          make_latest: true
+  publish-verified-iphone:
+    if: github.ref == 'refs/heads/claude/iphone-release-20-13'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - name: Fetch the exact tested unsigned IPA
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          repository: skyface29/SAFU
+          run-id: 48317846470
+          name: arktika-iphone-unsigned
+          path: release
+      - name: Verify the tested digest and release version
+        working-directory: release
+        run: |
+          set -euo pipefail
+          echo '841d62788d2a2c6f1f8311c180557215a33ed1e45f5ce78f2c5f3ea8c6465c2d  Arktika-20.13-163-unsigned.ipa' | sha256sum -c
+          python3 - <<'PY'
+          import plistlib
+          import zipfile
+          with zipfile.ZipFile("Arktika-20.13-163-unsigned.ipa") as z:
+              assert z.testzip() is None
+              p = plistlib.loads(z.read("Payload/SAFU.app/Info.plist"))
+              assert p["CFBundleShortVersionString"] == "20.13"
+              assert p["CFBundleVersion"] == "163"
+          PY
+          mv Arktika-20.13-163-unsigned.ipa SAFU-v20.13-build${{ github.run_number }}.ipa
+          cp SAFU-v20.13-build${{ github.run_number }}.ipa SAFU.ipa
+      - name: Publish Arktika 20.13 for iPhone
+        uses: softprops/action-gh-release@v2
+        with:
+          target_commitish: ${{ github.sha }}
+          tag_name: build-${{ github.run_number }}
+          name: Арктика 20.13 (сборка ${{ github.run_number }})
+          body: |
+            - В расписании видно настоящий номер пары.
+            - Общий журнал посещаемости для подключённых групп.
+            - Ссылки на сервисы Арктики в профиле.
+            - Титульный лист с предпросмотром A4 и экспортом в Word/PDF.
+
+            IPA без подписи, как и в предыдущих версиях.
+          files: |
+            release/SAFU-v20.13-build${{ github.run_number }}.ipa
+            release/SAFU.ipa
+          fail_on_unmatched_files: true
           make_latest: true
