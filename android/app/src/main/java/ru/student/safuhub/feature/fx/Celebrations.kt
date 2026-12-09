@@ -13,14 +13,18 @@ import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -47,15 +51,20 @@ import androidx.compose.ui.graphics.drawscope.rotateRad
 import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import ru.student.safuhub.core.Cal
 import ru.student.safuhub.core.Defaults
 import ru.student.safuhub.core.prefBool
+import ru.student.safuhub.core.hm
 import ru.student.safuhub.data.AppScope
 import ru.student.safuhub.data.ScheduleData
 import ru.student.safuhub.data.ScheduleEngine
@@ -65,6 +74,7 @@ import ru.student.safuhub.ui.design.glass
 import ru.student.safuhub.ui.kit.DateMode
 import ru.student.safuhub.ui.kit.FormScreen
 import ru.student.safuhub.ui.kit.FormSection
+import ru.student.safuhub.ui.kit.SfIcon
 import ru.student.safuhub.ui.theme.Design
 import ru.student.safuhub.ui.theme.Ios
 import ru.student.safuhub.ui.theme.Ts
@@ -93,6 +103,8 @@ data class Celebration(
     val style: Style,
     /** Пасхалки и игра показываются, даже если праздничные анимации выключены */
     val force: Boolean = false,
+    val symbol: String? = null,
+    val meta: String? = null,
 ) {
     /** fireworks — салют из ракет + конфетти; big — длинный салют на конец недели */
     sealed class Style {
@@ -105,7 +117,16 @@ data class Celebration(
     /** Момент появления — от него считаются кадры анимации */
     val created: Long = System.nanoTime()
 
-    /** Сколько висит на экране */
+    val icon: String get() = symbol ?: when (style) {
+        is Style.Fireworks -> "sparkles"
+        is Style.Emoji -> "star.fill"
+        Style.Confetti -> "party.popper.fill"
+    }
+
+    /** Карточка уходит раньше салюта, не закрывая финальные ракеты. */
+    val cardMillis: Long get() = if (style is Style.Fireworks) 3400 else 3600
+
+    /** Сколько работает эффект */
     val duration: Double get() = if (style is Style.Fireworks) (if (style.big) 7.5 else 6.0) else 4.2
 }
 
@@ -121,6 +142,7 @@ object CelebrationCenter {
             if (c.style is Celebration.Style.Fireworks) {
                 for (d in listOf(900L, 700L, 800L)) {
                     delay(d)
+                    if (current.value?.id != c.id) return@launch
                     Haptics.rigid()
                 }
             }
@@ -162,9 +184,9 @@ object Celebrations {
         val now = Instant.now()
         if (birthday && isBirthday(now) && once("bday")) {
             val name = (Defaults.string("user.name") ?: "").split(" ").firstOrNull { it.isNotEmpty() } ?: ""
-            CelebrationCenter.fire(Celebration("С днём рождения${if (name.isEmpty()) "" else ", $name"}! 🎂",
+            CelebrationCenter.fire(Celebration("С днём рождения${if (name.isEmpty()) "" else ", $name"}!",
                 "Пусть все дедлайны будут далеко, а автоматы — близко",
-                Celebration.Style.Emoji(listOf("🎂", "🎉", "🎈", "✨"))))
+                Celebration.Style.Emoji(listOf("🎂", "🎉", "🎈", "✨")), symbol = "birthday.cake.fill"))
             return
         }
         if (holidays) {
@@ -181,11 +203,12 @@ object Celebrations {
         if (now < last.end || now >= last.end.plusSeconds(6 * 3600)) return
         val restOfWeekEmpty = weekDone(today, data)
         if (weekEnd && restOfWeekEmpty && once("week")) {
-            CelebrationCenter.fire(Celebration("Неделя закрыта! 🎆", "Салют в твою честь — свободен до понедельника",
-                Celebration.Style.Fireworks(big = true)))
+            CelebrationCenter.fire(Celebration("Неделя закрыта!", "Свободен до понедельника",
+                Celebration.Style.Fireworks(big = true), meta = "до пн"))
         } else if (dayEnd && !restOfWeekEmpty && once("day")) {
-            CelebrationCenter.fire(Celebration("Пары всё! 🎉", "${slots.size} ${pairsWord(slots.size)} позади. Можно выдохнуть",
-                Celebration.Style.Fireworks(big = false)))
+            CelebrationCenter.fire(Celebration("Пары всё!", "${slots.size} ${pairsWord(slots.size)} позади. Можно выдохнуть",
+                Celebration.Style.Fireworks(big = false), symbol = "party.popper.fill",
+                meta = "${hm(slots.first().start)}\n${hm(last.end)}"))
         }
     }
 
@@ -230,18 +253,19 @@ object Celebrations {
 
     fun taskDone(title: String, left: Int) {
         if (!on || !tasks) return
-        CelebrationCenter.fire(Celebration(if (left == 0) "Все задачи сделаны! 🏆" else "Готово! ✅",
-            if (left == 0) "Ни одного хвоста — красота" else "«$title» закрыта. Осталось $left",
-            Celebration.Style.Confetti))
+        CelebrationCenter.fire(Celebration(if (left == 0) "Все задачи сделаны!" else "Готово!",
+            if (left == 0) "Ни одного хвоста" else "«$title» закрыта",
+            Celebration.Style.Confetti, symbol = "checkmark", meta = if (left > 0) "ещё $left" else null))
     }
 
     fun examPassed(subject: String, grade: String) {
         if (!on || !exams) return
-        CelebrationCenter.fire(Celebration("Сдано! 🎓", "$subject — $grade", Celebration.Style.Emoji(listOf("🎓", "🎉", "⭐️", "🔥"))))
+        CelebrationCenter.fire(Celebration("Сдано!", subject, Celebration.Style.Emoji(listOf("🎓", "🎉", "⭐️", "🔥")),
+            symbol = "graduationcap.fill", meta = grade.ifBlank { null }))
     }
 
     fun test() {
-        CelebrationCenter.fire(Celebration("Вот так это выглядит 🎆", "Салют и конфетти на месте", Celebration.Style.Fireworks(big = true)))
+        CelebrationCenter.fire(Celebration("Вот так это выглядит", "Салют и конфетти на месте", Celebration.Style.Fireworks(big = true)))
     }
 
     // MARK: день рождения
@@ -303,7 +327,7 @@ data class Holiday(val id: String, val month: Int, val day: Int, val title: Stri
 // MARK: - Отрисовка
 
 @Composable
-fun CelebrationOverlay() {
+fun CelebrationOverlay(bottomPadding: Dp = 24.dp) {
     val c = CelebrationCenter.current.value
     // последнее поздравление остаётся на время анимации ухода
     var last by remember { mutableStateOf<Celebration?>(null) }
@@ -322,26 +346,69 @@ fun CelebrationOverlay() {
             AnimatedVisibility(c != null, enter = fadeIn(), exit = fadeOut(tween(400))) {
                 androidx.compose.runtime.key("confetti-${s.id}") { ConfettiBurst(s.style, s.created) }
             }
-            AnimatedVisibility(c != null, Modifier.align(Alignment.BottomCenter),
-                enter = slideInVertically { it } + fadeIn() + scaleIn(initialScale = 0.9f),
-                exit = slideOutVertically { it } + fadeOut() + scaleOut(targetScale = 0.9f)) {
-                Column(
-                    Modifier.padding(bottom = 110.dp, start = 16.dp, end = 16.dp).widthIn(max = 340.dp)
-                        .shadow(18.dp, RoundedCornerShape(26.dp), ambientColor = Color.Black.copy(alpha = 0.15f), spotColor = Color.Black.copy(alpha = 0.15f))
-                        .glass(26.dp)
-                        .clickable(remember { MutableInteractionSource() }, null) { CelebrationCenter.current.value = null }
-                        .padding(horizontal = 22.dp, vertical = 16.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    Text(s.title, style = ft(Ts.title3, FontWeight.ExtraBold, Design.ROUNDED), color = Ios.label, textAlign = TextAlign.Center)
-                    Text(s.subtitle, style = ft(Ts.subheadline), color = Ios.secondaryLabel, textAlign = TextAlign.Center)
+            androidx.compose.runtime.key(s.id) {
+                var dismissed by remember { mutableStateOf(false) }
+                LaunchedEffect(s.id) {
+                    delay(s.cardMillis)
+                    dismissed = true
+                }
+                AnimatedVisibility(c != null && !dismissed, Modifier.align(Alignment.BottomCenter),
+                    enter = slideInVertically { it } + fadeIn() + scaleIn(initialScale = 0.9f),
+                    exit = slideOutVertically { it } + fadeOut() + scaleOut(targetScale = 0.9f)) {
+                    CelebrationCard(s, bottomPadding) { dismissed = true }
                 }
             }
-            // своя страховка: поздравление уходит само
-            LaunchedEffect(s.id) {
-                delay(((s.duration + 0.3) * 1000).toLong())
-                if (CelebrationCenter.current.value?.id == s.id) CelebrationCenter.current.value = null
+        }
+    }
+}
+
+@Composable
+private fun CelebrationCard(c: Celebration, bottomPadding: Dp, dismiss: () -> Unit) {
+    val tint = when (c.icon) {
+        "checkmark" -> listOf(Color(0xFF3AC969), Color(0xFF137B39))
+        "graduationcap.fill" -> listOf(Color(0xFF249FDD), Color(0xFF5354D1))
+        "birthday.cake.fill" -> listOf(Color(0xFFF17ABA), Color(0xFFB91D58))
+        "sparkles" -> listOf(Color(0xFFA878EC), Color(0xFF5658DC))
+        else -> listOf(Color(0xFFFBA73D), Color(0xFFB94C18))
+    }
+    val shape = RoundedCornerShape(26.dp)
+    val threshold = with(LocalDensity.current) { 40.dp.toPx() }
+    var pull by remember { mutableFloatStateOf(0f) }
+    Row(
+        Modifier.padding(start = 14.dp, end = 14.dp, bottom = bottomPadding)
+            .widthIn(max = 440.dp).fillMaxWidth()
+            .graphicsLayer { translationY = pull }
+            .shadow(18.dp, shape)
+            .glass(26.dp)
+            .background(Brush.linearGradient(tint.map { it.copy(alpha = 0.12f) }), shape)
+            .clickable(remember { MutableInteractionSource() }, null, onClickLabel = "Закрыть", role = Role.Button, onClick = dismiss)
+            .pointerInput(c.id, threshold) {
+                detectVerticalDragGestures(
+                    onDragEnd = { if (pull >= threshold) dismiss() else pull = 0f },
+                    onDragCancel = { pull = 0f },
+                    onVerticalDrag = { change, delta -> change.consume(); pull = (pull + delta).coerceIn(0f, threshold * 4) },
+                )
             }
+            .padding(horizontal = 14.dp, vertical = 13.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Box(Modifier.size(46.dp).background(Brush.linearGradient(tint), CircleShape), contentAlignment = Alignment.Center) {
+            SfIcon(c.icon, size = 22.dp, tint = Color.White)
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+            Text(c.title, style = ft(Ts.headline, FontWeight.ExtraBold, Design.ROUNDED), color = Ios.label,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            if (c.subtitle.isNotBlank()) {
+                Text(c.subtitle, style = ft(Ts.footnote), color = Ios.secondaryLabel, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
+        }
+        c.meta?.let {
+            Text(it, Modifier.widthIn(max = 92.dp)
+                .background(tint.last().copy(alpha = 0.16f), RoundedCornerShape(11.dp))
+                .padding(horizontal = 8.dp, vertical = 6.dp),
+                style = ft(Ts.caption, FontWeight.Bold), color = Ios.label, textAlign = TextAlign.Center,
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
         }
     }
 }

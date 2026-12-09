@@ -4,6 +4,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -168,18 +169,22 @@ object ScheduleStore {
 
     /** Проверка РУЗ в фоне: приложение закрыто, а о заменах и отменах приходит уведомление */
     suspend fun backgroundSync() {
-        var d = SharedSchedule.load()
-        if (!d.usesRuz || d.ruzGroupID.isEmpty()) return
-        d.lastSync?.let { if (Instant.now().epochSecond - it.epochSecond < 30 * 60) return }
+        val snapshot = SharedSchedule.load()
+        if (!snapshot.usesRuz || TeacherMode.isOn || (snapshot.ruzGroupID.isBlank() && snapshot.ruzGroupNumber.isBlank())) return
+        snapshot.lastSync?.let { if (Instant.now().epochSecond - it.epochSecond < 30 * 60) return }
+        var d = snapshot
         val oldTimeout = RuzClient.requestTimeout
         val oldICS = RuzClient.useICS
         RuzClient.requestTimeout = 15
         RuzClient.useICS = false
         try {
-            val r = try { RuzClient.load(d.ruzGroupID) } catch (_: Throwable) { return }
-            if (r.events.isEmpty()) return
+            val result = try { loadGroupSchedule(snapshot) }
+            catch (e: CancellationException) { throw e }
+            catch (_: Exception) { return }
+            val (id, r) = result ?: return
+            if (r.events.isEmpty() || SharedSchedule.load() != snapshot) return
             val before = ChangeDetector.upcoming(d)
-            d = d.mergeRuz(r.events)
+            d = d.copy(ruzGroupID = id).mergeRuz(r.events)
             if (before.isNotEmpty() && Defaults.string("ruz.lastMethod") == r.method) {
                 val found = ChangeDetector.diff(before, ChangeDetector.upcoming(d))
                 if (found.isNotEmpty()) {
@@ -263,6 +268,21 @@ object ScheduleStore {
             return "обновлено " + Fmt.relative(last, full = true)
         }
 
+    private suspend fun loadGroupSchedule(selection: ScheduleData): Pair<String, RuzResult>? {
+        val existing = selection.ruzGroupID
+        val mirror = ScheduleMirror.group(selection.ruzGroupNumber, selection.ruzInstitution)
+        if (mirror != null) return existing to mirror
+        val id = existing.ifBlank {
+            if (selection.ruzGroupNumber.isBlank()) return null
+            RuzClient.findGroupID(selection.ruzGroupNumber, selection.ruzInstitution) ?: return null
+        }
+        return id to RuzClient.load(id)
+    }
+
+    private fun sameGroup(a: ScheduleData, b: ScheduleData) =
+        b.usesRuz && !TeacherMode.isOn && a.ruzGroupNumber == b.ruzGroupNumber &&
+            a.ruzInstitution == b.ruzInstitution && a.ruzGroupID == b.ruzGroupID
+
     suspend fun sync(force: Boolean = false) {
         if (!data.usesRuz || syncing) return
         if (!force) data.lastSync?.let { if (Instant.now().epochSecond - it.epochSecond < 20 * 60) return }
@@ -291,21 +311,19 @@ object ScheduleStore {
             return
         }
         syncing = true
+        val selected = data
         try {
-            var id = data.ruzGroupID
-            if (id.isEmpty()) {
-                val found = if (data.ruzGroupNumber.isEmpty()) null else RuzClient.findGroupID(data.ruzGroupNumber, data.ruzInstitution)
-                if (found == null) {
-                    val msg = "Группа ${data.ruzGroupNumber} не найдена в РУЗ. Открой РУЗ, найди свою группу и нажми «Сделать моим расписанием»."
-                    syncMessage = msg
-                    data = data.copy(syncInfo = msg)
-                    return
-                }
-                id = found
+            val result = loadGroupSchedule(selected)
+            if (!sameGroup(selected, data)) return
+            if (result == null) {
+                val msg = "Группа ${selected.ruzGroupNumber} не найдена в РУЗ. Открой РУЗ, найди свою группу и нажми «Сделать моим расписанием»."
+                syncMessage = msg
+                data = data.copy(syncInfo = msg)
+                return
             }
-            val r = RuzClient.load(id)
+            val (id, r) = result
             var d = data
-            val before = ChangeDetector.upcoming(data)
+            val before = ChangeDetector.upcoming(d)
             d = d.copy(ruzGroupID = id)
             if (r.events.isNotEmpty()) d = d.mergeRuz(r.events)
             val lastMethod = Defaults.string("ruz.lastMethod")
@@ -322,8 +340,14 @@ object ScheduleStore {
             d = d.copy(lastSync = Instant.now(), syncInfo = info)
             data = d
             syncMessage = info
-        } catch (_: Throwable) {
-            syncMessage = "Нет связи с РУЗ, показываю сохранённое расписание"
+        } catch (e: CancellationException) {
+            throw e
+        } catch (_: Exception) {
+            if (sameGroup(selected, data)) {
+                syncMessage = if (ScheduleMirror.mirrorOnly(selected.ruzInstitution))
+                    "Нет связи с расписанием колледжа, показываю сохранённое"
+                    else "Нет связи с РУЗ, показываю сохранённое расписание"
+            }
         } finally {
             syncing = false
         }

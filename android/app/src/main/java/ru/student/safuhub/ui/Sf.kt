@@ -170,6 +170,7 @@ object Sf {
         "gearshape" -> Icons.Outlined.Settings
         "gearshape.fill", "gearshape.2.fill" -> Icons.Rounded.Settings
         "gift.fill", "gift" -> Icons.Rounded.CardGiftcard
+        "birthday.cake.fill" -> Icons.Rounded.Cake
         "globe", "globe.europe.africa.fill" -> Icons.Rounded.Public
         "gobackward.15" -> Icons.Rounded.FastRewind
         "goforward.15" -> Icons.Rounded.FastForward

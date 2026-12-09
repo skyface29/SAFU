@@ -87,6 +87,7 @@ import ru.student.safuhub.data.AppScope
 import ru.student.safuhub.data.HigherSchool
 import ru.student.safuhub.data.LessonSlot
 import ru.student.safuhub.data.RuzDirectory
+import ru.student.safuhub.data.ScheduleMirror
 import ru.student.safuhub.data.RuzGroup
 import ru.student.safuhub.data.ScheduleQuery
 import ru.student.safuhub.data.ScheduleStore
@@ -157,6 +158,9 @@ fun RegistrationScreen(canClose: Boolean, onDone: () -> Unit) {
     var showMore by remember { mutableStateOf(false) }
     // учёба
     var school by remember { mutableStateOf<HigherSchool?>(null) }
+    var availableSchools by remember { mutableStateOf(
+        (HigherSchool.all + ScheduleMirror.cachedIndex()?.schools.orEmpty().map { it.display() }).distinctBy { it.id }
+    ) }
     var groups by remember { mutableStateOf<List<RuzGroup>>(emptyList()) }
     var loadingGroups by remember { mutableStateOf(false) }
     var groupsError by remember { mutableStateOf<String?>(null) }
@@ -205,8 +209,19 @@ fun RegistrationScreen(canClose: Boolean, onDone: () -> Unit) {
         role = d.int("user.role")
         farAway = d.boolOrNull("commute.enabled") ?: false
         if (schedule.data.usesRuz) {
-            school = HigherSchool.by(schedule.data.ruzInstitution)
+            school = availableSchools.firstOrNull { it.id == schedule.data.ruzInstitution }
             manual = schedule.data.ruzGroupNumber
+        }
+    }
+
+    LaunchedEffect(step, teacher) {
+        if (step != Step.SCHOOL || teacher) return@LaunchedEffect
+        val index = try { ScheduleMirror.index() }
+            catch (e: kotlinx.coroutines.CancellationException) { throw e }
+            catch (_: Exception) { return@LaunchedEffect }
+        availableSchools = (HigherSchool.all + index.schools.map { it.display() }).distinctBy { it.id }
+        if (school == null && schedule.data.usesRuz) {
+            school = availableSchools.firstOrNull { it.id == schedule.data.ruzInstitution }
         }
     }
 
@@ -217,14 +232,26 @@ fun RegistrationScreen(canClose: Boolean, onDone: () -> Unit) {
         groupsError = null
         scope.launch {
             try {
-                val list = RuzDirectory.groups(s.id, force)
+                val mirrored = try {
+                    ScheduleMirror.index(force).groups.filter { s.id in it.schools }
+                        .distinctBy { it.number }
+                        .map { RuzGroup("mirror:${it.number}", it.number, it.title, it.course) }
+                } catch (e: kotlinx.coroutines.CancellationException) {
+                    throw e
+                } catch (_: Exception) { emptyList() }
+                val list = if (mirrored.isNotEmpty() || ScheduleMirror.mirrorOnly(s.id)) mirrored
+                    else RuzDirectory.groups(s.id, force)
+                if (school?.id != s.id) return@launch
                 groups = list
-                if (list.isEmpty()) groupsError = "Не получилось прочитать список групп из РУЗ. Можно ввести номер группы вручную."
+                if (list.isEmpty()) groupsError = "Список групп недоступен. Можно ввести номер вручную."
                 else if (picked == null && manual.isNotEmpty()) list.firstOrNull { it.number == manual }?.let { picked = it }
-            } catch (_: Throwable) {
-                groupsError = "Нет связи с РУЗ. Проверь интернет — или введи номер группы вручную."
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                if (school?.id == s.id) groupsError = "Нет связи со списком групп. Можно ввести номер вручную."
+            } finally {
+                if (school?.id == s.id) loadingGroups = false
             }
-            loadingGroups = false
         }
     }
 
@@ -262,7 +289,7 @@ fun RegistrationScreen(canClose: Boolean, onDone: () -> Unit) {
         tasks.clear()
         tasks.addAll(listOf(
             SetupTask(0, "Профиль"),
-            SetupTask(1, if (teacher) "Ваши пары по всем группам САФУ" else "Расписание группы $groupNumber из РУЗ"),
+            SetupTask(1, if (teacher) "Ваши пары по всем группам САФУ" else "Расписание группы $groupNumber"),
             SetupTask(2, "Папки предметов"),
             SetupTask(3, "Уведомления о парах и заменах"),
             SetupTask(4, "Виджет и экран блокировки"),
@@ -290,7 +317,7 @@ fun RegistrationScreen(canClose: Boolean, onDone: () -> Unit) {
                 schedule.sync(force = true)
                 ticker.cancel()
             } else {
-                schedule.connectRuz(groupNumber, inst, if (manualMode) "" else picked?.id ?: "")
+                schedule.connectRuz(groupNumber, inst, if (manualMode) "" else picked?.id?.takeUnless { it.startsWith("mirror:") }.orEmpty())
                 schedule.sync(force = true)
             }
             val count = schedule.data.ruzEvents.size
@@ -395,7 +422,7 @@ fun RegistrationScreen(canClose: Boolean, onDone: () -> Unit) {
                 when (s) {
                     Step.WELCOME -> WelcomePage(teacher, { Haptics.tap(); teacher = it }) { picker.open() }
                     Step.NAME -> NamePage(teacher, first, { first = it }, last, { last = it }, middle, { middle = it }, showMore) { showMore = true }
-                    Step.SCHOOL -> SchoolPage(teacher, school) { s2 ->
+                    Step.SCHOOL -> SchoolPage(teacher, school, if (teacher) HigherSchool.all else availableSchools) { s2 ->
                         Haptics.tap()
                         if (school != s2) { picked = null; groups = emptyList(); course = null; query = "" }
                         school = s2
@@ -631,12 +658,12 @@ private fun NameField(title: String, value: String, onChange: (String) -> Unit, 
 // MARK: школа
 
 @Composable
-private fun SchoolPage(teacher: Boolean, school: HigherSchool?, onPick: (HigherSchool) -> Unit) {
+private fun SchoolPage(teacher: Boolean, school: HigherSchool?, schools: List<HigherSchool>, onPick: (HigherSchool) -> Unit) {
     Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(24.dp), verticalArrangement = Arrangement.spacedBy(18.dp)) {
-        Header(if (teacher) "Где вы преподаёте" else "Твоя высшая школа",
-            if (teacher) "С неё начну поиск ваших пар, потом проверю остальные школы и филиалы." else "По ней подтянутся группы из РУЗ.")
+        Header(if (teacher) "Где вы преподаёте" else "Твоя школа или колледж",
+            if (teacher) "С неё начну поиск ваших пар, потом проверю остальные школы и филиалы." else "По ней найду твою группу и расписание.")
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            HigherSchool.all.forEachIndexed { idx, s ->
+            schools.forEachIndexed { idx, s ->
                 val on = school == s
                 val sc by animateFloatAsState(if (on) 1.02f else 1f, label = "school")
                 Pressable({ onPick(s) }, Modifier.fillMaxWidth().appearIn(50 + idx * 45)) {

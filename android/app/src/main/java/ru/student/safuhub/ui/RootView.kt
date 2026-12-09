@@ -445,7 +445,7 @@ fun RootView() {
             ru.student.safuhub.feature.web.SiteTabsLayer(50.dp + androidx.compose.foundation.layout.WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
             SheetsLayer(sheets)
             ru.student.safuhub.feature.nuke.NukeLayer()
-            CelebrationOverlay()
+            CelebrationOverlay(bottomPadding = 58.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
             AnimatedVisibility(showSplash, enter = fadeIn(tween(0)), exit = fadeOut(tween(500))) { SplashView() }
             if (privacyShield && !active && !showSplash && Build.VERSION.SDK_INT < 33) PrivacyShield()
             AppLockLayer()

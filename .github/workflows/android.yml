@@ -3,7 +3,7 @@ name: Build APK
 on:
   workflow_dispatch:
   push:
-    branches: [ main, 'claude/**' ]
+    branches: [ main, 'claude/**', 'fix/android-*' ]
     paths:
       - 'android/**'
       - '.github/workflows/android.yml'
@@ -24,25 +24,39 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
       - name: Сертификат Минцифры для GigaChat
         run: bash android/scripts/fetch-ru-ca.sh
-      - name: Своя подпись (если заданы секреты)
+      - name: Проверка ключа для распространения
+        id: release_signing
         env:
           KEYSTORE_B64: ${{ secrets.SAFU_KEYSTORE_BASE64 }}
           KEYSTORE_PASSWORD: ${{ secrets.SAFU_KEYSTORE_PASSWORD }}
           KEY_ALIAS: ${{ secrets.SAFU_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.SAFU_KEY_PASSWORD }}
         run: |
-          if [ -n "$KEYSTORE_B64" ]; then
-            echo "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
-            {
-              echo "SAFU_KEYSTORE=$RUNNER_TEMP/release.jks"
-              echo "SAFU_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
-              echo "SAFU_KEY_ALIAS=$KEY_ALIAS"
-              echo "SAFU_KEY_PASSWORD=$KEY_PASSWORD"
-            } >> "$GITHUB_ENV"
-            echo "Подпись: свой ключ из секретов"
-          else
-            echo "::warning::Секреты подписи не заданы — APK подписан открытым ключом сборки из репозитория (android/app/safu-ci.jks)"
+          set -euo pipefail
+          if [[ "$GITHUB_REF" == refs/heads/fix/android-* ]]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
           fi
+          if [[ -z "$KEYSTORE_B64" || -z "$KEYSTORE_PASSWORD" || -z "$KEY_ALIAS" || -z "$KEY_PASSWORD" ]]; then
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Нет закрытого ключа: проверки будут запущены, APK для раздачи не будет опубликован."
+            exit 0
+          fi
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/release.jks"
+          fingerprint=$(keytool -exportcert -keystore "$RUNNER_TEMP/release.jks" \
+            -storepass:env KEYSTORE_PASSWORD -alias "$KEY_ALIAS" | sha256sum | cut -d' ' -f1)
+          if [[ "$fingerprint" == "c117d21f58e84ecd50f5826cfb944ddce77a71b7f42f577ef46001d5c969622c" ]]; then
+            echo "::error::Тестовый ключ из репозитория нельзя использовать для раздачи."
+            exit 1
+          fi
+          {
+            echo "SAFU_KEYSTORE=$RUNNER_TEMP/release.jks"
+            echo "SAFU_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "SAFU_KEY_ALIAS=$KEY_ALIAS"
+            echo "SAFU_KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+          echo "ready=true" >> "$GITHUB_OUTPUT"
       - name: Проверки (запуск приложения, экраны и виджет в Robolectric)
         working-directory: android
         run: |
@@ -54,11 +68,13 @@ jobs:
           name: shots-${{ github.run_number }}
           path: android/app/build/shots/*.png
       - name: Сборка APK
+        if: steps.release_signing.outputs.ready == 'true'
         working-directory: android
         env:
           YANDEX_MAPKIT_KEY: ${{ secrets.YANDEX_MAPKIT_KEY }}
         run: ./gradlew --no-daemon --stacktrace :app:assembleRelease
       - name: Упаковка
+        if: steps.release_signing.outputs.ready == 'true'
         run: |
           set -e
           V=$(grep -m1 'versionName = ' android/app/build.gradle.kts | sed -E 's/.*"(.*)".*/\1/')
@@ -75,6 +91,7 @@ jobs:
           ls -la dist
           echo "APP_VERSION=$V" >> "$GITHUB_ENV"
       - uses: softprops/action-gh-release@v2
+        if: steps.release_signing.outputs.ready == 'true'
         with:
           tag_name: android-${{ github.run_number }}
           target_commitish: ${{ github.sha }}
@@ -87,6 +104,7 @@ jobs:
           # черновик: APK видят и скачивают только владелец и соавторы репозитория
           draft: true
       - name: Опубликованные релизы Android — обратно в черновики
+        if: steps.release_signing.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -94,6 +112,7 @@ jobs:
             --jq '.[] | select(.tagName | startswith("android-")) | select(.isDraft | not) | .tagName' |
             xargs -r -n1 gh release edit --draft=true -R "${{ github.repository }}"
       - name: Удаление служебного релиза зависимостей
+        if: steps.release_signing.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release delete android-build-deps --yes --cleanup-tag -R "${{ github.repository }}" || true
