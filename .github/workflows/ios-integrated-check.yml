@@ -2,7 +2,7 @@ name: iPhone integrated candidate
 on:
   push:
     branches: [fix/iphone-rollcall-swipes]
-    paths: ['.github/workflows/ios-integrated-check.yml']
+    paths: ['ios-verification/attendance-swipes.patch', '.github/workflows/ios-integrated-check.yml']
 permissions:
   contents: read
 jobs:
