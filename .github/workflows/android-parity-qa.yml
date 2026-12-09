@@ -1,0 +1,86 @@
+name: Android parity QA
+on:
+  workflow_dispatch:
+  push:
+    branches: ['qa/android-*', 'fix/android-overnight*', 'feature/android-overnight*']
+    paths: ['android/**', '.github/workflows/android-parity-qa.yml']
+permissions:
+  contents: read
+concurrency:
+  group: android-parity-qa-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compose:
+    name: Robolectric and Compose screenshots
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Run Android suite
+        working-directory: android
+        run: bash gradlew --no-daemon :app:testDebugUnitTest
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-parity-compose-evidence
+          path: |
+            android/app/build/test-results/testDebugUnitTest/
+            android/app/build/shots/
+  emulator:
+    name: Android 16 offline runtime QA
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Prepare KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          test -r /dev/kvm
+          test -w /dev/kvm
+      - name: Build a debug-only x86_64 emulator APK
+        working-directory: android
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/build.gradle.kts")
+          text = p.read_text()
+          old = 'include("arm64-v8a", "armeabi-v7a")'
+          assert text.count(old) == 1, "ABI list changed; review override"
+          p.write_text(text.replace(old, 'include("x86_64")'))
+          PY
+          bash gradlew --no-daemon :app:assembleDebug
+          git restore -- app/build.gradle.kts
+          test -f app/build/outputs/apk/debug/app-x86_64-debug.apk
+          sha256sum app/build/outputs/apk/debug/app-x86_64-debug.apk
+      - name: Boot a disposable Android 16 emulator and exercise candidate
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: 36
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-snapshot -no-window -noaudio -gpu swiftshader_indirect -no-boot-anim -camera-back none
+          disable-animations: true
+          script: python3 android/qa/emulator-smoke.py --apk android/app/build/outputs/apk/debug/app-x86_64-debug.apk --out qa-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-parity-emulator-evidence
+          path: qa-results/

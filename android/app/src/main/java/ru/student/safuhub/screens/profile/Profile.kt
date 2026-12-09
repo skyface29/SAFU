@@ -190,6 +190,19 @@ fun ProfileScreen() {
                 }
             }
 
+            FormSection("Мои продукты") {
+                link("Открыть каталог", "square.grid.2x2", subtitle = "Айсберг, титульный лист и сервисы") {
+                    nav?.push {
+                        ru.student.safuhub.screens.products.ProductsScreen(
+                            onIceberg = { nav.push { ru.student.safuhub.feature.iceberg.IcebergScreen() } },
+                            onTitlePage = if (TeacherMode.isOn) null else {
+                                { nav.push { ru.student.safuhub.feature.titlepage.TitlePageScreen() } }
+                            }
+                        )
+                    }
+                }
+            }
+
             FormSection("Оформление") {
                 row(onClick = { Haptics.tap(); Defaults.set("ui.appearanceOpen", true) }) {
                     Box(Modifier.size(36.dp).clip(RoundedCornerShape(10.dp)).background(Brand.gradient), contentAlignment = Alignment.Center) {
