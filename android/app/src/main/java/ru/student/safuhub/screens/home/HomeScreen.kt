@@ -159,6 +159,8 @@ fun HomeScreen() {
     SheetBinding(showBoards) { DoneSheet { BoardBatchesListScreen(null) } }
     SheetBinding(showProfile) { ProfileScreen() }
     SheetBinding(showHomeEditor) { DoneSheet { HomeEditor() } }
+    val showIceberg = remember { mutableStateOf(false) }
+    SheetBinding(showIceberg, full = true) { DoneSheet { ru.student.safuhub.feature.iceberg.IcebergScreen() } }
     val showSync = remember { mutableStateOf(false) }
     SheetBinding(showSync) { DoneSheet { ru.student.safuhub.feature.pcsync.PCSyncScreen() } }
 
@@ -253,6 +255,23 @@ fun HomeScreen() {
         }
         // маленькая пометка: связан ли компьютер и на связи ли он сейчас
         ru.student.safuhub.feature.pcsync.PCLinkChip(Modifier.offset(y = if (compact) (-6).dp else (-12).dp)) { showSync.value = true }
+
+        Pressable({ Haptics.tap(); showIceberg.value = true }, Modifier.fillMaxWidth()) {
+            Glass(18.dp, Modifier.fillMaxWidth()) {
+                Row(Modifier.fillMaxWidth().padding(12.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Box(Modifier.size(42.dp).clip(RoundedCornerShape(13.dp)).background(Brand.color.copy(alpha = 0.13f)),
+                        contentAlignment = Alignment.Center) {
+                        SfIcon("doc.text.magnifyingglass", size = 22.dp, tint = Brand.color)
+                    }
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text("Айсберг", style = ft(Ts.headline, FontWeight.SemiBold), color = Ios.label)
+                        Text("Оформление по СТО САФУ", style = ft(Ts.subheadline), color = Ios.secondaryLabel)
+                    }
+                    SfIcon("chevron.right", size = 14.dp, tint = Ios.secondaryLabel)
+                }
+            }
+        }
 
         // Главные кнопки (Sakai, почта…): блоком под «Домашкой», под погодой и автобусом или наверху (как iPhone 19.8)
         val visible = sections.filter { blockVisible(it) && (it != HomeSection.QUICK || quickPlace == "top") }
