@@ -12,7 +12,7 @@ permissions:
 jobs:
   build:
     if: github.ref != 'refs/heads/claude/iphone-release-20-13'
-    runs-on: macos-15
+    runs-on: ${{ github.ref == 'refs/heads/fix/iphone-release-20-14' && 'macos-15-intel' || 'macos-15' }}
     steps:
       - uses: actions/checkout@v5
       - name: Apply exact iPhone 20.14 source patches
