@@ -43,6 +43,7 @@ import ru.student.safuhub.ui.theme.Ios
 fun TitlePageScreen() {
     val ctx = LocalContext.current
     val scope = rememberCoroutineScope()
+    val errorColor = Ios.red
     var draft by remember { mutableStateOf(TitleDraft(student = Defaults.string("user.name").orEmpty(), group = Defaults.string("group").orEmpty())) }
     var preview by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
@@ -75,7 +76,7 @@ fun TitlePageScreen() {
         val layout = remember(draft) { runCatching { TitlePageLayout(draft) } }
         FormScreen("Предпросмотр A4") {
             if (layout.isSuccess) TitlePageSheet(layout.getOrThrow())
-            else FormSection { text(layout.exceptionOrNull()?.message ?: "Не удалось открыть предпросмотр.", color = Ios.red) }
+            else FormSection { text(layout.exceptionOrNull()?.message ?: "Не удалось открыть предпросмотр.", color = errorColor) }
             FormSection { button("Назад к настройкам", "pencil") { preview = false } }
         }
         return
@@ -127,7 +128,7 @@ fun TitlePageScreen() {
             button("Сохранить Word", "doc.badge.plus", enabled = !busy && problem == null) { export(false) }
             button("Сохранить PDF", "doc.richtext", enabled = !busy && problem == null) { export(true) }
             if (busy) text("Сохраняю…")
-            (issue ?: problem)?.let { text(it, color = Ios.red) }
+            (issue ?: problem)?.let { text(it, color = errorColor) }
             saved?.let { file ->
                 text("Готово: ${file.name}")
                 button("Открыть файл", "eye") { Share.open(ctx, file) }
