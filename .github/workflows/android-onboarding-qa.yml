@@ -55,18 +55,21 @@ jobs:
               return " ".join((n.get("text",""),n.get("content-desc",""))).strip()
           def until(pred, name, seconds=38):
               start=time.monotonic()
-              ticks=[]
+              n=[]
               end=start+seconds
               while time.monotonic()<end:
                   n=read_nodes()
                   for x in n:
                       if pred(x): return x,time.monotonic()-start
                   time.sleep(0.35)
+              flags={x:any(x in words(a) for a in n) for x in
+                 ("Как тебя зовут","Твоя школа","Твоя группа","Кто ты в группе","Настроить всё","Дальше","Поехали","Главная","Пары","Профиль")}
+              note("Recognized screen markers at timeout: "+str(flags))
               raise RuntimeError("Not visible: "+name)
           def contains(value):
               return lambda n: value in words(n)
           def equal(value):
-              return lambda n: words(n)==value
+              return lambda n: value in (n.get("text"),n.get("content-desc"))
           def tap(n):
               x1,y1,x2,y2=map(int,re.findall(r"\d+",n.attrib["bounds"]))
               if x1>=x2 or y1>=y2: raise RuntimeError("Zero-size target")
@@ -143,6 +146,7 @@ jobs:
               if manual_start(search):
                   tap(search); note("TAP group number manual fallback")
                   text(GROUP,"authorized public group number")
+                  dismiss_ime()
               else:
                   text(GROUP,"authorized public group search")
                   dismiss_ime()
@@ -150,16 +154,23 @@ jobs:
                   tap(found); note("TAP displayed group result")
                   if "вручную" in words(found).lower():
                       show(contains("Номер группы из РУЗ"),"manual group page")
-              dismiss_ime(); press_next()
+                      dismiss_ime()
+              # Search keyboard was already dismissed before choosing a result; another BACK
+              # now is Android navigation and can return to the previous (schools) screen.
+              press_next()
               show(contains("Настроить всё"),"extras page")
               setup=time.monotonic()
               press("Настроить всё")
-              try:
-                  allow=show(lambda n:("permission_allow_button" in n.get("resource-id","")) or words(n) in ("Allow","Разрешить"),"Android notification consent",16)
-                  tap(allow); note("TAP Android notification allow on disposable emulator")
-              except RuntimeError:
-                  note("Android notification consent was not visible in polling window")
-              show(lambda n:contains("Поехали")(n),"setup finished",110)
+              allow_pred=lambda n:("permission_allow_button" in n.get("resource-id","")) or words(n) in ("Allow","Разрешить")
+              ready_pred=lambda n:contains("Поехали")(n) and n.get("enabled")=="true"
+              step=show(lambda n:allow_pred(n) or ready_pred(n),"notification consent or completed setup",125)
+              if allow_pred(step):
+                  tap(step); note("TAP Android notification allow on disposable emulator")
+                  show(ready_pred,"setup finished",110)
+              tally=None
+              for node in read_nodes():
+                  if m:=re.search(r"Загружено пар: (\d+)", words(node)): tally=int(m.group(1))
+              note(f"Onboarding reported {(str(tally)+' schedule entries') if tally is not None else 'no verified loaded-entry count'}")
               note(f"Setup action to ready: {time.monotonic()-setup:.2f}s (includes runner polling)")
               press("Поехали",contains("Поехали"))
               show(lambda n:words(n) in ("Главная","Пары","Профиль"),"main app navigation",35)
