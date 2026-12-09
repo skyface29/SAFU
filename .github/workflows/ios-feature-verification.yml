@@ -24,6 +24,27 @@ jobs:
           for patch in "$PWD"/ios-verification/*.patch; do
             (cd SAFU && patch --dry-run --batch -p1 < "$patch" && patch --batch -p1 < "$patch")
           done
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("SAFU/project.yml")
+          s = p.read_text()
+          for old, new in [('MARKETING_VERSION: "20.12"', 'MARKETING_VERSION: "20.13"'), ('CURRENT_PROJECT_VERSION: "162"', 'CURRENT_PROJECT_VERSION: "163"')]:
+              assert s.count(old) == 1, old
+              s = s.replace(old, new)
+          p.write_text(s)
+          p = Path("SAFU/Sources/Developer.swift")
+          s = p.read_text()
+          marker = '        ChangelogEntry(version: "20.12", items: ['
+          assert s.count(marker) == 1 and 'version: "20.13"' not in s
+          notes = [
+              'Расписание показывает настоящий номер пары, даже если день начинается со второй или третьей.',
+              'Приложение и сайт «Отметки» открывают общий журнал посещаемости для подключённых групп.',
+              'В профиле появились ссылки на сервисы Арктики.',
+              'Титульный лист можно настроить, посмотреть в формате A4 и сохранить в Word или PDF.',
+          ]
+          entry = '        ChangelogEntry(version: "20.13", items: [\n' + ''.join('            "' + line + '",\n' for line in notes) + '        ]),\n'
+          p.write_text(s.replace(marker, entry + marker))
+          PY
           zip -qrX SAFU-candidate.zip SAFU -x '*.DS_Store' -x '__MACOSX*'
           unzip -tq SAFU-candidate.zip
       - name: Shared attendance protocol using only synthetic offline data
@@ -103,3 +124,28 @@ jobs:
             SAFU-candidate.zip
             iphone-build.log
           if-no-files-found: warn
+  stage-release-source:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/verify/ios-schedule-settings'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: claude/iphone-release-20-13
+      - uses: actions/download-artifact@v4
+        with:
+          name: iphone-candidate-source-and-log
+          path: /tmp/arktika-verified
+      - name: Record the exact tested source on the iPhone release branch
+        run: |
+          set -euo pipefail
+          echo 'af187015492d3a4606d592ef930f0c60c263b62029e0fc5d447db4a39aedfdec  SAFU.zip' | sha256sum -c
+          ZIP=/tmp/arktika-verified/SAFU-candidate.zip
+          unzip -tq "$ZIP"
+          unzip -p "$ZIP" SAFU/project.yml | grep -Fx '    MARKETING_VERSION: "20.13"'
+          cp "$ZIP" SAFU.zip
+          git add -- SAFU.zip
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Stage verified Arktika 20.13 iPhone source'
+          git push origin HEAD:refs/heads/claude/iphone-release-20-13
