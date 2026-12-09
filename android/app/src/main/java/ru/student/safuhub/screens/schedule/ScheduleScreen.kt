@@ -45,6 +45,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
@@ -353,7 +355,7 @@ private fun WeekNavigator(weekOffset: Int, isToday: Boolean, onPrev: () -> Unit,
     }
     val range = "${Fmt.format(dateFor(1, weekOffset), "d MMM")} – ${Fmt.format(dateFor(6, weekOffset), "d MMM")}"
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        ArrowButton("chevron.left", onPrev)
+        ArrowButton("chevron.left", "Предыдущая неделя", onPrev)
         Column(Modifier.weight(1f), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Text(title, style = ft(Ts.subheadline, FontWeight.Bold), color = Ios.label)
             Text(range, style = ft(Ts.caption), color = Ios.secondaryLabel)
@@ -365,13 +367,13 @@ private fun WeekNavigator(weekOffset: Int, isToday: Boolean, onPrev: () -> Unit,
                 }
             }
         }
-        ArrowButton("chevron.right", onNext)
+        ArrowButton("chevron.right", "Следующая неделя", onNext)
     }
 }
 
 @Composable
-private fun ArrowButton(icon: String, onClick: () -> Unit) {
-    Pressable(onClick) {
+private fun ArrowButton(icon: String, description: String, onClick: () -> Unit) {
+    Pressable(onClick, Modifier.semantics { contentDescription = description }) {
         Glass(20.dp, Modifier.size(40.dp), interactive = true, contentAlignment = Alignment.Center) {
             SfIcon(icon, size = 17.dp, tint = Ios.label)
         }
@@ -436,6 +438,7 @@ private fun DayContent(date: Instant, onDetail: (LessonSlot) -> Unit, onEdit: (L
             if (busy) "Ищу в РУЗ…" else if (isPastUnknown) "Эта неделя не сохранена" else "Пар нет", text)
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            slots.minByOrNull { it.start }?.let { FirstArrivalBadge(it) }
             if (!data.usesRuz && data.isArchived(date)) {
                 IconLabel("Расписание из архива: так было на этой неделе", "clock.arrow.circlepath", style = ft(Ts.caption, FontWeight.SemiBold),
                     color = Ios.secondaryLabel)
@@ -456,6 +459,33 @@ private fun DayContent(date: Instant, onDetail: (LessonSlot) -> Unit, onEdit: (L
                 }
             }
         }
+    }
+}
+
+internal fun firstArrivalOrdinal(pair: Int?): String? = when (pair) {
+    1 -> "К первой паре"
+    2 -> "Ко второй паре"
+    3 -> "К третьей паре"
+    4 -> "К четвёртой паре"
+    5 -> "К пятой паре"
+    6 -> "К шестой паре"
+    7 -> "К седьмой паре"
+    else -> null
+}
+
+@Composable
+private fun FirstArrivalBadge(slot: LessonSlot) {
+    val title = firstArrivalOrdinal(slot.displayPair)
+    val start = hm(slot.start)
+    Row(
+        modifier = Modifier.clip(CircleShape).background(Brand.color.copy(alpha = 0.13f))
+            .padding(horizontal = 12.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(7.dp),
+    ) {
+        SfIcon("clock", size = 16.dp, tint = Brand.color)
+        Text(title ?: "Начало в $start", style = ft(Ts.subheadline, FontWeight.SemiBold), color = Ios.label)
+        if (title != null) Text(start, style = ft(Ts.subheadline, FontWeight.SemiBold), color = Ios.secondaryLabel)
     }
 }
 

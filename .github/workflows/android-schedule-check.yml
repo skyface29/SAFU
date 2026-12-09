@@ -1,0 +1,35 @@
+name: Android schedule screenshot check
+on:
+  push:
+    branches: [qa/android-20-15-parity]
+    paths:
+      - .github/workflows/android-schedule-check.yml
+      - android/app/src/main/java/ru/student/safuhub/screens/schedule/ScheduleScreen.kt
+      - android/app/src/test/java/ru/student/safuhub/ScheduleArrivalBadgeTest.kt
+permissions:
+  contents: read
+jobs:
+  schedule:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Check first-arrival cases in Compose
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon :app:testDebugUnitTest --tests 'ru.student.safuhub.ScheduleArrivalBadgeTest'
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: android-schedule-evidence
+          path: |
+            android/app/build/shots/arrival_*.png
+            android/app/build/test-results/testDebugUnitTest/

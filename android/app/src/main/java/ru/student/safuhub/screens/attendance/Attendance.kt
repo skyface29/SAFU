@@ -215,6 +215,14 @@ object AttendanceStore {
 @Composable
 fun AttendanceScreen(slot: LessonSlot? = null) {
     val ctx = LocalContext.current
+    var shared by remember { mutableStateOf(JournalLink.hasLink(ctx)) }
+    if (shared) SharedAttendanceScreen(slot?.start, slot?.lesson?.subject, onLocal = { shared = false })
+    else LocalAttendanceScreen(slot, onShared = { shared = true })
+}
+
+@Composable
+private fun LocalAttendanceScreen(slot: LessonSlot?, onShared: () -> Unit) {
+    val ctx = LocalContext.current
     val store = AttendanceStore
     val data = ScheduleStore.data
     var selected by remember { mutableStateOf<LessonSlot?>(null) }
@@ -238,6 +246,9 @@ fun AttendanceScreen(slot: LessonSlot? = null) {
         }
     }) {
         FormColumn {
+            FormSection {
+                link("Общий журнал с сайтом", "link", subtitle = "Отметки, перекличка и синхронизация") { onShared() }
+            }
             if (store.students.isEmpty()) {
                 FormSection {
                     raw {
