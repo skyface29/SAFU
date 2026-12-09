@@ -80,7 +80,7 @@ jobs:
           build="$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist")"
           test "$(/usr/libexec/PlistBuddy -c 'Print DTPlatformName' "$plist")" = iphoneos
           test -x "$app/$executable"
-          xcrun lipo -verify_arch arm64 "$app/$executable"
+          xcrun lipo "$app/$executable" -verify_arch arm64
           widgets=("$app"/PlugIns/*.appex)
           test -d "${widgets[0]}"
           if codesign -dv "$app" >/dev/null 2>&1 || [ -e "$app/embedded.mobileprovision" ]; then
@@ -107,7 +107,7 @@ jobs:
           unzip -tq "$GITHUB_WORKSPACE/$ipa"
           unzip -q "$GITHUB_WORKSPACE/$ipa" -d "$stage/check"
           plutil -lint "$stage/check/$bundle/Info.plist"
-          xcrun lipo -verify_arch arm64 "$stage/check/$bundle/$executable"
+          xcrun lipo "$stage/check/$bundle/$executable" -verify_arch arm64
           shasum -a 256 "$GITHUB_WORKSPACE/$ipa"
           echo "Unsigned iOS arm64 IPA verified: $ipa"
       - uses: actions/upload-artifact@v4
