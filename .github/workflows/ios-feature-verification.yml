@@ -26,6 +26,8 @@ jobs:
           done
           zip -qrX SAFU-candidate.zip SAFU -x '*.DS_Store' -x '__MACOSX*'
           unzip -tq SAFU-candidate.zip
+      - name: Shared attendance protocol using only synthetic offline data
+        run: node ios-verification/mock-shared-journal.cjs
       - name: Source regression tests
         working-directory: SAFU
         run: |
