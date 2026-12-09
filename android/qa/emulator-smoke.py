@@ -1,6 +1,8 @@
 """Runtime smoke with synthetic records; only run on disposable Android emulator."""
 import argparse
 import json
+import io
+import tarfile
 import re
 import subprocess as sp
 import tempfile
@@ -23,8 +25,9 @@ def adb(*args,raw=False,data=None,timeout=30):
 def sh(*args,**kwargs): return adb("shell",*args,**kwargs)
 def launch():
     sh("am","force-stop",APP)
-    assert "Status: ok" in sh("am","start","-W","-n",APP+"/.MainActivity",timeout=60)
-    assert sh("pidof",APP)
+    status=sh("am","start","-n",APP+"/.MainActivity",timeout=60)
+    assert "Error:" not in status, status
+    # Each journey waits for the expected app UI, not the process-launch stopwatch.
 def ui():
     sh("uiautomator","dump","/data/local/tmp/arktika-qa.xml",timeout=15)
     return ET.fromstring(sh("cat","/data/local/tmp/arktika-qa.xml"))
@@ -74,7 +77,7 @@ def case(name,f):
     r={"case":name}
     try:
         f(); screenshot(name); r["result"]="pass"
-    except (sp.SubprocessError,ValueError,AssertionError,ET.ParseError) as exc:
+    except (sp.SubprocessError,ValueError,AssertionError,ET.ParseError,tarfile.TarError) as exc:
         r.update(result="fail",detail=str(exc)[:220])
         try: screenshot(name+"-FAIL")
         except Exception: pass
@@ -115,8 +118,13 @@ def title_pdf():
     tap("Назад к настройкам")
     scrollfind("Сохранить PDF")
     wait("Готово:",exact=False)
-    pdf=adb("exec-out","run-as",APP,"sh","-c","'cat files/Documents/Отчёты/*.pdf'",raw=True)
-    assert pdf.startswith(b"%PDF-") and len(pdf)>1024 and b"%%EOF" in pdf[-128:], "Title export did not create a complete PDF"
+    archive=adb("exec-out","run-as",APP,"tar","-cf","-","files/Documents",raw=True)
+    with tarfile.open(fileobj=io.BytesIO(archive)) as bundle:
+        pdfs=[m for m in bundle if m.isfile() and m.name.startswith("files/Documents/Отчёты/") and m.name.endswith(".pdf")]
+        assert len(pdfs)==1, f"Expected one title PDF, found {len(pdfs)}"
+        pdf=bundle.extractfile(pdfs[0]).read()
+    assert pdf.startswith(b"%PDF-") and b"%%EOF" in pdf[-128:], "Title export did not create a complete PDF"
+    assert re.search(rb"/MediaBox\s*\[0\s+0\s+595\s+842\]",pdf), "Expected a 595×842 point A4 PDF"
     (a.out/"QA-title.pdf").write_bytes(pdf)
     back()
     back()
