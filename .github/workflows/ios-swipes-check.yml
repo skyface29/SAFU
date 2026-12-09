@@ -1,0 +1,70 @@
+name: iPhone roll-call verification
+on:
+  push:
+    branches: [fix/iphone-rollcall-swipes]
+    paths: ['ios-verification/attendance-swipes.patch', '.github/workflows/ios-swipes-check.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Apply swipe fix to public iPhone 20.13 source
+        run: |
+          echo '5277daecef98bdb47ca37af2fd887ce3592fe3dfd796ebd03d3c9d96fce3dccb  SAFU.zip' | shasum -a 256 -c
+          unzip -q SAFU.zip
+          cd SAFU
+          patch --dry-run --batch -p1 < ../ios-verification/attendance-swipes.patch
+          patch --batch -p1 < ../ios-verification/attendance-swipes.patch
+      - name: Test swipe thresholds and draft guard rails
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          cat > "$tmp/main.swift" <<'SWIFT'
+          import Foundation
+          enum Mark { case present, absent, excused, late }
+          SWIFT
+          sed -n '/BEGIN ROLLCALL SWIPE POLICY/,/END ROLLCALL SWIPE POLICY/p' SAFU/Sources/AttendancePlus.swift >> "$tmp/main.swift"
+          cat >> "$tmp/main.swift" <<'SWIFT'
+          func vec(_ x: Int, _ y: Int) -> CGSize { CGSize(width: x, height: y) }
+          func test(_ x: Int, _ y: Int, _ px: Int, _ py: Int, _ expected: Mark?) {
+              precondition(RollCallSwipe.decision(vec(x,y), predicted: vec(px,py)) == expected, "Failed vector \(x),\(y)")
+          }
+          test(120,12,120,12,.present)
+          test(-120,-12,-120,-12,.absent)
+          test(12,-120,12,-120,.excused)
+          test(-12,120,-12,120,.late)
+          test(41,5,220,10,.present)
+          test(20,0,290,0,nil)
+          test(80,0,120,0,nil)
+          test(48,2,-260,0,nil)
+          test(120,117,220,200,nil)
+          test(13,-51,38,-230,.excused)
+          test(0,0,400,-12,nil)
+          print("11 gesture regressions passed")
+          SWIFT
+          swift "$tmp/main.swift"
+          grep -F 'Text("Перекличка свайпами")' SAFU/Sources/SiteAttendance.swift
+          grep -F 'selected == lesson.key && !needsReview' SAFU/Sources/SiteAttendance.swift
+          sed -n '/private struct SharedRollCallView/,$p' SAFU/Sources/SiteAttendance.swift > "$tmp/shared.txt"
+          ! grep -E 'OtmetkiAPI|\.save\(' "$tmp/shared.txt"
+      - name: Compile app and widget in Xcode
+        working-directory: SAFU
+        env:
+          YANDEX_MAPKIT_KEY: ${{ secrets.YANDEX_MAPKIT_KEY }}
+        run: |
+          set -o pipefail
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project SAFU.xcodeproj -scheme SAFU -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" YANDEX_MAPKIT_KEY="$YANDEX_MAPKIT_KEY" build 2>&1 | tee "$GITHUB_WORKSPACE/iphone-swipes.log"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iphone-swipes-build-log
+          path: iphone-swipes.log
