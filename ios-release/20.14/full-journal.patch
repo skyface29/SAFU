@@ -1,0 +1,96 @@
+--- a/Sources/SiteAttendance.swift
++++ b/Sources/SiteAttendance.swift
+@@ -1,4 +1,5 @@
+ import SwiftUI
++import SafariServices
+ import CryptoKit
+ 
+ // MARK: - Связка с сайтом старост arktika-app.ru/otmetki/
+@@ -456,7 +457,6 @@
+ struct SiteAttendanceView: View {
+     @StateObject private var model = SiteAttendanceModel()
+     @Environment(\.dismiss) private var dismiss
+-    @Environment(\.openURL) private var openURL
+     @Environment(\.scenePhase) private var scenePhase
+     let initialSlot: LessonSlot?
+     let showsDismiss: Bool
+@@ -473,6 +473,7 @@
+     @State private var connectError: String?
+     @State private var selected: String?
+     @State private var rollCallLesson: SiteLessonItem?
++    @State private var showFullJournal = false
+     @State private var draft: [String: SiteMark] = [:]
+     @State private var base: [String: SiteMark] = [:]
+     @State private var confirmUnlink = false
+@@ -499,7 +500,7 @@
+                         if let openLocal {
+                             Button(action: openLocal) { Label("Локальный журнал", systemImage: "iphone") }.disabled(locked)
+                         }
+-                        Button { openURL(OtmetkiAPI.siteURL) } label: { Label("Открыть сайт", systemImage: "safari") }
++                        Button { showFullJournal = true } label: { Label("Полный журнал", systemImage: "list.bullet.rectangle") }
+                         Button(role: .destructive) { confirmUnlink = true } label: { Label("Отключить сайт", systemImage: "link.badge.plus") }.disabled(locked)
+                     } label: { Image(systemName: "ellipsis.circle") }
+                 }
+@@ -531,9 +532,15 @@
+                 set: { if selected == lesson.key && !needsReview { draft = $0 } }
+             ), report: { model.report(lesson, $0) })
+         }
++        .sheet(isPresented: $showFullJournal, onDismiss: {
++            if !model.code.isEmpty { Task { await model.load(preferred: preferredDay) } }
++        }) {
++            FullAttendanceJournal(url: OtmetkiAPI.siteURL)
++                .ignoresSafeArea()
++        }
+         .task { if !model.code.isEmpty && model.items == nil { await model.load(preferred: preferredDay) } }
+         .onChange(of: scenePhase) { phase in
+-            if phase == .active && !model.code.isEmpty && rollCallLesson == nil {
++            if phase == .active && !model.code.isEmpty && rollCallLesson == nil && !showFullJournal {
+                 Task { await model.load(preferred: preferredDay) }
+             }
+         }
+@@ -572,7 +579,7 @@
+                     HStack { Spacer(); Text(busy ? "Подключаю…" : "Подключить").bold(); Spacer() }
+                 }
+                 .disabled(busy || codeInput.isEmpty)
+-                Button { openURL(OtmetkiAPI.siteURL) } label: { Label("Группы ещё нет — создать на сайте", systemImage: "safari") }
++                Button { showFullJournal = true } label: { Label("Создать группу", systemImage: "person.2.badge.plus") }
+                 if let openLocal {
+                     Button(action: openLocal) { Label("Открыть локальный журнал", systemImage: "iphone") }.disabled(busy)
+                 }
+@@ -604,12 +611,16 @@
+             }
+             Section {
+                 Label("Общий журнал с сайтом", systemImage: "link.circle.fill").foregroundStyle(.teal)
++                Button { showFullJournal = true } label: {
++                    Label("Полный журнал и настройки группы", systemImage: "list.bullet.rectangle")
++                }
++                .disabled(locked)
+             } footer: {
+                 Text("Отметки в приложении и на сайте хранятся в одном журнале.")
+             }
+             Section("Пары") {
+                 if model.items == nil { HStack { ProgressView(); Text("Загружаю…").foregroundStyle(.secondary) } }
+-                else if model.items?.isEmpty == true { Text("Пар не найдено. Пару можно добавить на сайте вручную.").foregroundStyle(.secondary) }
++                else if model.items?.isEmpty == true { Text("Пар не найдено. Пару можно добавить в полном журнале.").foregroundStyle(.secondary) }
+                 else if initialSlot != nil && current == nil { Text("Проверь день и подгруппу, затем выбери пару вручную.").foregroundStyle(.secondary) }
+                 ScrollView(.horizontal, showsIndicators: false) {
+                     HStack(spacing: 8) {
+@@ -844,3 +855,18 @@
+         }
+     }
+ }
++
++
++// Use the system browser sheet rather than the app's general web login bridge.
++// The site uses its own group access; no credentials or group code are passed in its URL.
++private struct FullAttendanceJournal: UIViewControllerRepresentable {
++    let url: URL
++
++    func makeUIViewController(context: Context) -> SFSafariViewController {
++        let view = SFSafariViewController(url: url)
++        view.dismissButtonStyle = .close
++        return view
++    }
++
++    func updateUIViewController(_ uiViewController: SFSafariViewController, context: Context) {}
++}

@@ -4,7 +4,7 @@ on:
   push:
     # dev — проверочные сборки: .ipa в артефактах, без релиза
     # claude/** — проверка сборки веток с правками, тоже без релиза
-    branches: [ main, dev, 'claude/**' ]
+    branches: [ main, dev, 'claude/**', 'fix/iphone-release-20-14' ]
     # сайт, описания и код Windows — не повод собирать и выпускать новую версию для iPhone и Mac
     paths-ignore: [ 'site/**', '.github/workflows/site.yml', 'antiplagiat/**', 'antiplagiat-api/**', 'stats-api/**', 'windows/**', '.github/workflows/windows.yml', '**.md', '.gitignore' ]
 permissions:
@@ -12,13 +12,86 @@ permissions:
 jobs:
   build:
     if: github.ref != 'refs/heads/claude/iphone-release-20-13'
-    runs-on: macos-15
+    runs-on: ${{ github.ref == 'refs/heads/fix/iphone-release-20-14' && 'macos-15-intel' || 'macos-15' }}
     steps:
       - uses: actions/checkout@v5
+      - name: Apply exact iPhone 20.14 source patches
+        if: github.ref == 'refs/heads/fix/iphone-release-20-14'
+        run: |
+          set -euo pipefail
+          echo '5277daecef98bdb47ca37af2fd887ce3592fe3dfd796ebd03d3c9d96fce3dccb  SAFU.zip' | shasum -a 256 -c
+          unzip -q SAFU.zip
+          for p in swipes sto first-pair-and-version full-journal; do
+            patch --batch --forward -d SAFU -p1 < "ios-release/20.14/$p.patch"
+          done
+          rm SAFU.zip
+          zip -qrX SAFU.zip SAFU
       - name: Unpack
         run: |
           if [ -f SAFU.zip ]; then unzip -o -q SAFU.zip; fi
           if [ -d SAFU ]; then cp -R SAFU/. .; fi
+      - name: Test swipe thresholds and draft guard rails
+        if: github.ref == 'refs/heads/fix/iphone-release-20-14'
+        run: |
+          set -euo pipefail
+          tmp="$(mktemp -d)"
+          cat > "$tmp/main.swift" <<'SWIFT'
+          import Foundation
+          enum Mark: Equatable { case present, absent, excused, late }
+          SWIFT
+          sed -n '/BEGIN ROLLCALL SWIPE POLICY/,/END ROLLCALL SWIPE POLICY/p' Sources/AttendancePlus.swift >> "$tmp/main.swift"
+          cat >> "$tmp/main.swift" <<'SWIFT'
+          func vec(_ x: Int, _ y: Int) -> CGSize { CGSize(width: CGFloat(x), height: CGFloat(y)) }
+          func test(_ x: Int, _ y: Int, _ px: Int, _ py: Int, _ expected: Mark?) {
+              precondition(RollCallSwipe.decision(vec(x,y), predicted: vec(px,py)) == expected, "Failed vector \(x),\(y)")
+          }
+          test(120,12,120,12,.present)
+          test(-120,-12,-120,-12,.absent)
+          test(12,-120,12,-120,.excused)
+          test(-12,120,-12,120,.late)
+          test(41,5,220,10,.present)
+          test(20,0,290,0,nil)
+          test(80,0,120,0,nil)
+          test(48,2,-260,0,nil)
+          test(120,117,220,200,nil)
+          test(13,-51,38,-230,.excused)
+          test(0,0,400,-12,nil)
+          print("11 gesture regressions passed")
+          SWIFT
+          swift "$tmp/main.swift"
+          grep -F 'Text("Перекличка свайпами")' Sources/SiteAttendance.swift
+          grep -F 'selected == lesson.key && !needsReview' Sources/SiteAttendance.swift
+          sed -n '/private struct SharedRollCallView/,$p' Sources/SiteAttendance.swift > "$tmp/shared.txt"
+          if grep -E 'OtmetkiAPI|\.save\(' "$tmp/shared.txt"; then exit 1; fi
+      - name: Verify the embedded route and offline-only print transfer
+        if: github.ref == 'refs/heads/fix/iphone-release-20-14'
+        run: |
+          set -euo pipefail
+          swiftc -frontend -parse Sources/STOStudioView.swift Sources/STOPrintBridge.swift Sources/ProfileView.swift
+          grep -F 'https://arktika-app.ru/antiplagiat/#sto' Sources/STOStudioView.swift
+          grep -F 'WKWebsiteDataStore(forIdentifier:' Sources/STOStudioView.swift
+          grep -F 'ring.checked = false; ring.disabled = true;' Sources/STOStudioView.swift
+          grep -F 'default-src' Sources/STOPrintBridge.swift
+          grep -F 'event.isTrusted' Sources/STOPrintBridge.swift
+      - name: Test the attendance portal and arrival chip
+        if: github.ref == 'refs/heads/fix/iphone-release-20-14'
+        run: |
+          set -euo pipefail
+          bash scripts/test-pair-numbers.sh
+          TMP="$(mktemp -d)"
+          sed -n '/BEGIN FIRST PAIR CAPTION/,/END FIRST PAIR CAPTION/p' Sources/ScheduleView.swift > "$TMP/chip.swift"
+          cat >> "$TMP/chip.swift" <<'SWIFT'
+          precondition(FirstPairCaption.label(pair: 1, time: "8:20") == "Сегодня к первой паре")
+          precondition(FirstPairCaption.label(pair: 2, time: "10:10") == "Сегодня ко второй паре")
+          precondition(FirstPairCaption.label(pair: 3, time: "12:00") == "Сегодня к третьей паре")
+          precondition(FirstPairCaption.label(pair: 7, time: "19:45") == "Сегодня к седьмой паре")
+          precondition(FirstPairCaption.label(pair: nil, time: "9:05") == "Первая пара сегодня в 9:05")
+          precondition(FirstPairCaption.label(pair: 99, time: "9:05") == "Первая пара сегодня в 9:05")
+          SWIFT
+          swift "$TMP/chip.swift"
+          grep -F 'Calendar.current.isDateInToday(selectedDate)' Sources/ScheduleView.swift
+          grep -F 'let first = slots.min(by:' Sources/ScheduleView.swift
+          grep -F 'FullAttendanceJournal(url: OtmetkiAPI.siteURL)' Sources/SiteAttendance.swift
       - run: brew install xcodegen
       - run: xcodegen generate
       - name: Build
@@ -98,6 +171,32 @@ jobs:
           files: |
             ${{ env.IPA_NAME }}
             SAFU.ipa
+          make_latest: true
+      - name: Validate the versioned iPhone release
+        if: github.ref == 'refs/heads/fix/iphone-release-20-14'
+        run: |
+          set -euo pipefail
+          INFO=/tmp/ipacheck/Payload/SAFU.app/Info.plist
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$INFO")" = 20.14
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$INFO")" = 164
+          exe=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$INFO")
+          xcrun lipo "/tmp/ipacheck/Payload/SAFU.app/$exe" -verify_arch arm64
+          unzip -tq "$IPA_NAME"
+          shasum -a 256 "$IPA_NAME"
+          cp ios-release/20.14/release-notes.md release-body.md
+          printf '\n[PR #109](https://github.com/skyface29/SAFU/pull/109) · IPA под ваш сертификат.\n' >> release-body.md
+      - name: Publish Arktika 20.14 for iPhone
+        if: github.ref == 'refs/heads/fix/iphone-release-20-14'
+        uses: softprops/action-gh-release@v2
+        with:
+          target_commitish: ${{ github.sha }}
+          tag_name: build-${{ github.run_number }}
+          name: Арктика 20.14 (сборка ${{ github.run_number }})
+          body_path: release-body.md
+          files: |
+            ${{ env.IPA_NAME }}
+            SAFU.ipa
+          fail_on_unmatched_files: true
           make_latest: true
   publish-verified-iphone:
     if: github.ref == 'refs/heads/claude/iphone-release-20-13'
