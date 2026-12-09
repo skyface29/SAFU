@@ -5,6 +5,8 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.Serializable
 import okhttp3.OkHttpClient
 import okhttp3.Request
@@ -102,7 +104,9 @@ object WeatherStore {
         private set
     private var fetchedAt: Instant? = null
     private var city = ""
-    private var loading = false
+    private val refreshLock = Mutex()
+    var loading by mutableStateOf(false)
+        private set
     private var inited = false
 
     private fun init() {
@@ -116,13 +120,12 @@ object WeatherStore {
 
     fun hour(date: Instant): WeatherHour? { init(); return WeatherCache.hour(date, hours) }
 
-    private val client by lazy { OkHttpClient.Builder().callTimeout(15, TimeUnit.SECONDS).build() }
+    private val client by lazy { OkHttpClient.Builder().callTimeout(8, TimeUnit.SECONDS).build() }
 
-    suspend fun refresh(c: HomeCity?) {
+    suspend fun refresh(c: HomeCity?) = refreshLock.withLock {
         init()
         val place = c ?: HomeCity.ARKHANGELSK
-        fetchedAt?.let { if (city == place.raw && Instant.now().epochSecond - it.epochSecond < 3600) return }
-        if (loading) return
+        fetchedAt?.let { if (city == place.raw && Instant.now().epochSecond - it.epochSecond < 3600) return@withLock }
         loading = true
         try {
             val loc = if (place == HomeCity.ARKHANGELSK) HomeCity.arkhCenter else HomeCity.sevCenter
@@ -152,8 +155,8 @@ object WeatherStore {
                         list
                     }
                 } catch (_: Throwable) { null }
-            } ?: return
-            if (out.isEmpty()) return
+            } ?: return@withLock
+            if (out.isEmpty()) return@withLock
             hours = out
             fetchedAt = Instant.now()
             city = place.raw

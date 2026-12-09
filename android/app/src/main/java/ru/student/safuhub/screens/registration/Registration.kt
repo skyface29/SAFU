@@ -298,7 +298,6 @@ fun RegistrationScreen(canClose: Boolean, onDone: () -> Unit) {
             // 1. профиль
             setTask(0, SetupTask.Phase.RUNNING)
             saveProfile()
-            delay(250)
             setTask(0, SetupTask.Phase.DONE, listOf(first, last).filter { it.isNotEmpty() }.joinToString(" ") + (school?.let { " · ${it.short}" } ?: ""))
 
             // 2. расписание
@@ -342,7 +341,6 @@ fun RegistrationScreen(canClose: Boolean, onDone: () -> Unit) {
             // 5. виджет
             setTask(4, SetupTask.Phase.RUNNING)
             ru.student.safuhub.widget.Widgets.updateAll()
-            delay(300)
             setTask(4, SetupTask.Phase.DONE, "Пара с таймером — на экране блокировки и в шторке")
 
             Haptics.success()

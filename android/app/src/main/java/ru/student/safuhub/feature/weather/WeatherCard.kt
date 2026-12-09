@@ -20,6 +20,8 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -131,6 +133,7 @@ fun WeatherCardVisible(data: ScheduleData): Boolean = true
 @Composable
 fun WeatherHomeCard(data: ScheduleData) {
     var more by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
     val city = CityLocator.city ?: HomeCity.ARKHANGELSK
     LaunchedEffect(Unit) { CityLocator.refresh() }
     LaunchedEffect(CityLocator.city) { WeatherStore.refresh(CityLocator.city) }
@@ -166,9 +169,8 @@ fun WeatherHomeCard(data: ScheduleData) {
                         style = ft(Ts.caption2), color = Ios.secondaryLabel)
                 }
             } else {
-                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Spinner(12.dp)
-                    Text("Погода…", style = ft(Ts.caption), color = Ios.secondaryLabel)
+                WeatherStatusRow(WeatherStore.loading) {
+                    scope.launch { WeatherStore.refresh(CityLocator.city) }
                 }
             }
         }
@@ -182,5 +184,17 @@ fun CommuteWeatherLine(hour: WeatherHour) {
         verticalArrangement = Arrangement.spacedBy(3.dp)) {
         Text(WeatherCache.line(hour), style = ft(Ts.caption, FontWeight.Bold), color = Ios.label)
         WeatherCache.advice(hour)?.let { Text(it, style = ft(Ts.caption), color = if (hour.feels <= -25) Ios.orange else Ios.secondaryLabel) }
+    }
+}
+
+@Composable
+internal fun WeatherStatusRow(loading: Boolean, retry: () -> Unit) {
+    Row(
+        Modifier.fillMaxWidth().then(if (loading) Modifier else Modifier.clickable(onClick = retry)),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        if (loading) Spinner(12.dp) else SfIcon("arrow.clockwise", size = 14.dp, tint = Ios.secondaryLabel)
+        Text(if (loading) "Погода…" else "Погода недоступна · повторить", style = ft(Ts.caption), color = Ios.secondaryLabel)
     }
 }
