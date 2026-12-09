@@ -167,9 +167,12 @@ index ba27404..407537b 100644
          let new: Mark
      }
  
-@@ -43,7 +177,6 @@ struct RollCallView: View {
+@@ -42,8 +176,7 @@ struct RollCallView: View {
+-    private static let away: CGFloat = 700
++    private static var away: CGFloat { 700 }
      /// Откуда выезжает карточка при свайпе от края: сразу за левым краем экрана
-     private static let edgeStart: CGFloat = -460
+-    private static let edgeStart: CGFloat = -460
++    private static var edgeStart: CGFloat { -460 }
  
 -    private var key: String { AttendanceStore.key(for: slot) }
      private var done: Bool { started && index >= queue.count }
