@@ -1,0 +1,151 @@
+name: iPhone 20.22 verification
+on:
+  push:
+    branches: [fix/iphone-attendance-dashboard-20-22]
+    paths: ['ios-release/20.22/**', '.github/workflows/ios-20-22-check.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Recreate iPhone source and verify subgroup behavior
+        run: |
+          set -euo pipefail
+          echo '5277daecef98bdb47ca37af2fd887ce3592fe3dfd796ebd03d3c9d96fce3dccb  SAFU.zip' | shasum -a 256 -c
+          unzip -q SAFU.zip
+          for p in swipes sto first-pair-and-version full-journal; do
+            patch --batch --forward -d SAFU -p1 < "ios-release/20.14/$p.patch"
+          done
+          for p in schedule-every-day iceberg-home iceberg-native version; do
+            patch --batch --forward -d SAFU -p1 < "ios-release/20.15/$p.patch"
+          done
+          for p in iceberg-tools iceberg-loader version; do
+            patch --batch --forward -d SAFU -p1 < "ios-release/20.16/$p.patch"
+          done
+          bash SAFU/scripts/test-pair-numbers.sh
+          bash ios-release/20.15/test-schedule-every-day.sh SAFU
+          for p in subgroups-core subgroups-schedule subgroups-live subgroups-version; do
+            patch --batch --forward -d SAFU -p1 < "ios-release/20.17/$p.patch"
+          done
+          for p in subgroup-stack iceberg-runtime version; do
+            patch --batch --forward -d SAFU -p1 < "ios-release/20.18/$p.patch"
+          done
+          grep -F 'accessibilityIdentifier("schedule.subgroups.menu")' SAFU/Sources/ScheduleView.swift
+          grep -F 'ToolsGrid { activeTool = $0 }' SAFU/Sources/ResourcesView.swift
+          grep -F 'case .iceberg: STOStudioView()' SAFU/Sources/Tools.swift
+          grep -F '.accessibilityIdentifier("home.tool." + t.rawValue)' SAFU/Sources/Tools.swift
+          if grep -Eq 'showIceberg|home\.iceberg' SAFU/Sources/ResourcesView.swift; then exit 1; fi
+          bash ios-release/20.16/test-iceberg-loader.sh SAFU
+          bash ios-release/20.17/test-subgroups.sh SAFU
+          bash ios-release/20.17/test-live-subgroups.sh SAFU
+          bash ios-release/20.18/test-subgroup-stack.sh SAFU
+          bash ios-release/20.18/test-iceberg-runtime.sh SAFU
+          for p in subgroup-deck version; do
+            patch --batch --forward -d SAFU -p1 < "ios-release/20.19/$p.patch"
+          done
+          bash ios-release/20.19/test-subgroup-deck.sh SAFU
+          for p in subgroup-motion version; do
+            patch --batch --forward -d SAFU -p1 < "ios-release/20.20/$p.patch"
+          done
+          bash ios-release/20.20/test-subgroup-motion.sh SAFU
+          for p in startup-and-schedule iceberg-picker auth-hardening auth-transport marks-stats version; do
+            patch --batch --forward -d SAFU -p1 < "ios-release/20.21/$p.patch"
+          done
+          bash ios-release/20.21/test-startup-and-schedule.sh SAFU
+          bash ios-release/20.21/test-iceberg-picker.sh SAFU/Sources/STOStudioView.swift
+          bash ios-release/20.21/test-auth-hardening.sh SAFU transport
+          bash ios-release/20.21/test-marks-stats.sh SAFU
+          for p in attendance-dashboard home-profile version; do
+            patch --batch --forward -d SAFU -p1 < "ios-release/20.22/$p.patch"
+          done
+          bash ios-release/20.22/test-attendance-dashboard.sh SAFU
+          cp -R SAFU/. .
+      - run: brew install xcodegen
+      - run: xcodegen generate
+      - name: Build
+        shell: bash
+        env:
+          YANDEX_MAPKIT_KEY: ${{ secrets.YANDEX_MAPKIT_KEY }}
+        run: |
+          set -o pipefail
+          xcodebuild -project SAFU.xcodeproj -scheme SAFU \
+            -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            SYMROOT="$PWD/build" CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
+            YANDEX_MAPKIT_KEY="$YANDEX_MAPKIT_KEY" build 2>&1 | tee build.log
+      - name: Show compile errors
+        if: failure()
+        shell: bash
+        run: |
+          # ошибки компиляции видны прямо на странице запуска (Annotations)
+          grep -E "error:" build.log | sort -u | head -20 | while IFS= read -r L; do
+            F=$(echo "$L" | sed -E 's#^.*/(Sources|Shared|Widget)/#\1/#' | cut -c1-300)
+            echo "::error::$F"
+          done
+          exit 1
+      - name: Package
+        run: |
+          set -e
+          APP=build/Release-iphoneos/SAFU.app
+          test -d "$APP" || { echo "Сборка не создала SAFU.app"; exit 1; }
+          rm -rf Payload && mkdir -p Payload
+          # копируем без ресурсных вилок и расширенных атрибутов
+          ditto --norsrc --noextattr --noacl "$APP" Payload/SAFU.app
+          find Payload -name '.DS_Store' -delete
+          find Payload -name '._*' -delete
+          xattr -cr Payload || true
+          # симлинки меняем на настоящие файлы (подписывальщики их не любят)
+          find Payload -type l | while read -r L; do
+            T=$(readlink -f "$L"); rm "$L"; cp -R "$T" "$L"; done
+          # Info.plist в XML — его читает любой подписывальщик
+          for P in Payload/SAFU.app/Info.plist Payload/SAFU.app/PlugIns/*.appex/Info.plist; do
+            if [ -f "$P" ]; then plutil -convert xml1 "$P"; plutil -lint "$P"; fi
+          done
+          # проверки структуры
+          ls -la Payload Payload/SAFU.app | head -40
+          test -f Payload/SAFU.app/Info.plist || { echo "НЕТ Info.plist"; exit 1; }
+          EXE=$(/usr/libexec/PlistBuddy -c "Print CFBundleExecutable" Payload/SAFU.app/Info.plist)
+          test -f "Payload/SAFU.app/$EXE" || { echo "НЕТ бинарника $EXE"; exit 1; }
+          for A in Payload/SAFU.app/PlugIns/*.appex; do
+            [ -d "$A" ] && { test -f "$A/Info.plist" || { echo "НЕТ Info.plist в $A"; exit 1; }; }
+          done
+          [ "$(ls -A Payload | wc -l | tr -d ' ')" = "1" ] || { echo "В Payload лишнее"; exit 1; }
+          V=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" Payload/SAFU.app/Info.plist)
+          NAME="Arktika-20.22-172-unsigned.ipa"
+          rm -f "$NAME"
+          # Info.plist кладём первым, дальше всё остальное; без -y (никаких симлинков в архиве)
+          zip -qX "$NAME" Payload/ Payload/SAFU.app/ Payload/SAFU.app/Info.plist
+          zip -qrX "$NAME" Payload -x '*.DS_Store' -x '__MACOSX*'
+          # проверяем готовый .ipa распаковкой, как это сделает телефон
+          rm -rf /tmp/ipacheck && mkdir /tmp/ipacheck
+          unzip -q "$NAME" -d /tmp/ipacheck
+          test -f /tmp/ipacheck/Payload/SAFU.app/Info.plist && echo "Info.plist OK"
+          plutil -lint /tmp/ipacheck/Payload/SAFU.app/Info.plist
+          unzip -l "$NAME" | head -8
+          cp "$NAME" SAFU.ipa
+          echo "IPA_NAME=$NAME" >> $GITHUB_ENV
+          echo "APP_VERSION=$V" >> $GITHUB_ENV
+      - name: Verify iPhone 20.22/172 archive
+        run: |
+          INFO=/tmp/ipacheck/Payload/SAFU.app/Info.plist
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$INFO")" = 20.22
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$INFO")" = 172
+          exe=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$INFO")
+          xcrun lipo "/tmp/ipacheck/Payload/SAFU.app/$exe" -verify_arch arm64
+          unzip -tq "$IPA_NAME"
+          shasum -a 256 "$IPA_NAME"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arktika-iphone-20.22-unsigned
+          path: ${{ env.IPA_NAME }}
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: arktika-iphone-20.22-build-log
+          path: build.log
