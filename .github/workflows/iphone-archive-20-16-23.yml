@@ -1,0 +1,219 @@
+name: Publish existing iPhone IPA archive
+on:
+  push:
+    branches: [release/iphone-archive-20-16-23]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: iphone-archive-20-16-23
+  cancel-in-progress: false
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Verify the eight Actions artifacts and publish prereleases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import plistlib
+          import struct
+          import subprocess
+          import tempfile
+          import zipfile
+          
+          repo = 'skyface29/SAFU'
+          assert os.environ['GITHUB_REPOSITORY'] == repo
+          data = [
+            {
+              "v": "20.16",
+              "build": 166,
+              "pr": 112,
+              "sha": "d5048dcab10aaf3b1fd946feb5d1823501f99169",
+              "run": 48471203515,
+              "artifact": 16367905643,
+              "name": "arktika-iphone-20.16-unsigned",
+              "digest": "sha256:e33dfb2434b4c40643a2f271f04f0cc466153ee776f3a2bbb3eb7024d5491b31",
+              "notes": [
+                "Айсберг перенесён в «Инструменты».",
+                "Добавлена обработка ошибок загрузки Айсберга."
+              ]
+            },
+            {
+              "v": "20.17",
+              "build": 167,
+              "pr": 113,
+              "sha": "de0cff35a1e480a1bf5ca5dbfe6a0166d124a7f5",
+              "run": 48471697384,
+              "artifact": 16367765219,
+              "name": "arktika-iphone-20.17-unsigned",
+              "digest": "sha256:9a4653f08fbff3c4b047004cf6a56d229c43f93b6dc8aa70661e24e15252e127",
+              "notes": [
+                "Можно выбрать свою подгруппу, скрыть остальные или только приглушить их.",
+                "Главная, уведомления и Live Activity учитывают выбранную подгруппу."
+              ]
+            },
+            {
+              "v": "20.18",
+              "build": 168,
+              "pr": 114,
+              "sha": "adde3a9cf31b3a850ece27660ff6a43c443ad39e",
+              "run": 48483974697,
+              "artifact": 16373241399,
+              "name": "arktika-iphone-20.18-unsigned",
+              "digest": "sha256:a685b78dbab6c8af5a4959535dd401e5209887c315ea687610c4f742a79009f9",
+              "notes": [
+                "Карточки других подгрупп сворачиваются в стопку.",
+                "Добавлены проверки и повтор при запуске Айсберга."
+              ]
+            },
+            {
+              "v": "20.19",
+              "build": 169,
+              "pr": 115,
+              "sha": "4012d252c7d0bf91ed94ae399ac0e7341f12f223",
+              "run": 48505597784,
+              "artifact": 16384922560,
+              "name": "arktika-iphone-20.19-unsigned",
+              "digest": "sha256:7b6f4176b235ab88bb25e480cb7ce91f8f12d0b9e57adbed6a9a43aabb11fe02",
+              "notes": [
+                "Стопка подгрупп встроена в карточку пары, а не вынесена в отдельную строку."
+              ]
+            },
+            {
+              "v": "20.20",
+              "build": 170,
+              "pr": 116,
+              "sha": "b84388f00a53961e4cf2e293110e61496d3c79fa",
+              "run": 48509163752,
+              "artifact": 16387256068,
+              "name": "arktika-iphone-20.20-unsigned",
+              "digest": "sha256:290a7c597e45487e4e660199b036f8c5bf0f07725765d42d8c51f7f839b832c2",
+              "notes": [
+                "При раскрытии стопки видны полные карточки подгрупп.",
+                "Добавлена плавная анимация раскрытия."
+              ]
+            },
+            {
+              "v": "20.21",
+              "build": 171,
+              "pr": 117,
+              "sha": "887a5d44ac61b58496d259b6ec450e351f848551",
+              "run": 48525489624,
+              "artifact": 16397272296,
+              "name": "arktika-iphone-20.21-unsigned",
+              "digest": "sha256:58d4aeb905a71932a6f5d0873d5bf93b44a7f82444480653598eb3fe9acb1f23",
+              "notes": [
+                "Доработано восстановление после запуска на заблокированном iPhone.",
+                "Обновлены экран Айсберга и статистика «Отметок»."
+              ]
+            },
+            {
+              "v": "20.22",
+              "build": 172,
+              "pr": 119,
+              "sha": "ec2e577311d9799e9f7f1cea158fb372c7c8d2a4",
+              "run": 48539473669,
+              "artifact": 16403857758,
+              "name": "arktika-iphone-20.22-unsigned",
+              "digest": "sha256:758f3179c2d35405e37b56ab3dd081cdcfaf610a21a45486f66a045773f9660a",
+              "notes": [
+                "В «Отметках» появилась статистика по предметам и датам.",
+                "Занятия сверяются с расписанием; отсутствие отметки не считается пропуском."
+              ]
+            },
+            {
+              "v": "20.23",
+              "build": 173,
+              "pr": 120,
+              "sha": "3063697bd0fb6290a139cd284ca51f62cd14825e",
+              "run": 48569613593,
+              "artifact": 16418473196,
+              "name": "arktika-iphone-20.23-unsigned",
+              "digest": "sha256:f0e3a94084799e1d973cc5045c8d0716714301f5adb444deff85e02b05b7dac6",
+              "notes": [
+                "При запуске показывается одна заставка; изменено построение главной.",
+                "Исправлено перекрытие текста стопкой подгрупп и заголовка расписания системной областью."
+              ]
+            }
+          ]
+          
+          def run(*cmd):
+              return subprocess.check_output(cmd, text=True).strip()
+          
+          def api(path):
+              return json.loads(run('gh', 'api', f'repos/{repo}/{path}'))
+          
+          def verifies_ipa(file, ver, build):
+              with zipfile.ZipFile(file) as ipa:
+                  assert ipa.testzip() is None
+                  info = plistlib.loads(ipa.read('Payload/SAFU.app/Info.plist'))
+                  assert info['CFBundleShortVersionString'] == ver
+                  assert str(info['CFBundleVersion']) == str(build)
+                  exe = ipa.read('Payload/SAFU.app/' + info['CFBundleExecutable'])
+                  assert exe[:4] == b'\xcf\xfa\xed\xfe'
+                  assert struct.unpack_from('<I', exe, 4)[0] == 0x0100000C
+                  assert 'Payload/SAFU.app/_CodeSignature/CodeResources' not in ipa.namelist()
+                  assert 'Payload/SAFU.app/embedded.mobileprovision' not in ipa.namelist()
+          
+          existing = {r['tag_name']:r for r in json.loads(run('gh','api','--paginate','--slurp',f'repos/{repo}/releases?per_page=100'))[0]}
+          with tempfile.TemporaryDirectory() as d:
+              pending = []
+              for a in data:
+                  v, b, run_id, artifact, sha = (a[k] for k in ('v','build','run','artifact','sha'))
+                  pr = api(f"pulls/{a['pr']}")
+                  source = api(f'actions/runs/{run_id}')
+                  target = api(f'actions/artifacts/{artifact}')
+                  assert pr['head']['sha'] == sha and pr['head']['repo']['full_name'] == repo
+                  assert source['head_sha'] == sha and source['conclusion'] == 'success'
+                  assert source['path'] == f".github/workflows/ios-{v.replace('.', '-')}-check.yml"
+                  assert not target['expired'] and target['name'] == a['name'] and target['digest'] == a['digest']
+                  assert target['workflow_run']['id'] == run_id and target['workflow_run']['head_sha'] == sha
+                  tag = f'build-archive-{v}'
+                  asset = f'Arktika-{v}-{b}-unsigned.ipa'
+                  if tag in existing:
+                      r = existing[tag]
+                      assert not r['draft'] and r['prerelease'] and r['target_commitish'] == sha
+                      assert [x['name'] for x in r['assets']] == [asset]
+                      continue
+                  assert not run('git', 'ls-remote', '--tags', f'https://github.com/{repo}.git', f'refs/tags/{tag}')
+                  z = pathlib.Path(d) / f'{v}.zip'
+                  with z.open('wb') as out:
+                      subprocess.run(['gh','api',f'repos/{repo}/actions/artifacts/{artifact}/zip'], stdout=out, check=True)
+                  assert f'sha256:{hashlib.sha256(z.read_bytes()).hexdigest()}' == a['digest']
+                  p = pathlib.Path(d) / asset
+                  with zipfile.ZipFile(z) as outer:
+                      assert outer.namelist() == [asset] and outer.testzip() is None
+                      p.write_bytes(outer.read(asset))
+                  verifies_ipa(p, v, b)
+                  notes = [
+                      'Архивная тестовая сборка. Не заменяет последний стабильный релиз и не является TestFlight-бетой.',
+                      '',
+                      *['- ' + n for n in a['notes']],
+                      '',
+                      f"[Изменения в PR #{a['pr']}](https://github.com/{repo}/pull/{a['pr']}) · [проверки GitHub Actions](https://github.com/{repo}/actions/runs/{run_id}).",
+                      '',
+                      'IPA без подписи, потребуется собственная подпись. Проверены сборка, версия и целостность IPA; полная проверка на реальном iPhone не подтверждена.',
+                      f'SHA-256 IPA: `{hashlib.sha256(p.read_bytes()).hexdigest()}`.',
+                  ]
+                  if v == '20.23':
+                      notes += ['', 'Известные проблемы: на iPhone сообщалось о неработающем выборе файла в Айсберге, неподвижном значке при запуске и задержке прокрутки.']
+                  n = pathlib.Path(d) / f'{v}.md'
+                  n.write_text('\n'.join(notes) + '\n')
+                  pending.append((tag, sha, v, b, n, p))
+              for tag, sha, v, b, n, p in pending:
+                  r = run('gh','release','create',tag,str(p),'--repo',repo,'--target',sha,'--title',f'Арктика {v} (сборка {b}) · архив iPhone','--notes-file',str(n),'--prerelease','--latest=false')
+                  check=api(f'releases/tags/{tag}')
+                  assert not check['draft'] and check['prerelease']
+                  assert [x['name'] for x in check['assets']] == [p.name]
+                  assert check['assets'][0]['state'] == 'uploaded'
+                  assert check['assets'][0]['digest'] == f'sha256:{hashlib.sha256(p.read_bytes()).hexdigest()}'
+                  print(r, flush=True)
+          PY
