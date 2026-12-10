@@ -399,6 +399,9 @@ button.item:hover,a.item:hover{filter:brightness(1.1)}
 .risk small{display:block;font:600 13px var(--ff-d);color:var(--a)}
 .slist{border-top:1px solid var(--line)}
 .srow{display:grid;grid-template-columns:1fr auto;gap:8px 12px;align-items:center;padding:13px 2px;border-bottom:1px solid var(--line)}
+.srow.student-stat{width:100%;text-align:left;color:inherit;background:none;border:0;border-bottom:1px solid var(--line);font:inherit;cursor:pointer}
+.roster-stat{display:block;text-align:left;background:none;border:0;color:inherit;padding:0;cursor:pointer;font:inherit}
+.srow.student-stat:focus-visible,.roster-stat:focus-visible{outline:2px solid currentColor;outline-offset:3px}
 .srow .nm{font-weight:600;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .srow .pc{font:600 15px var(--ff-d);text-align:right;font-variant-numeric:tabular-nums}
 .strip{display:flex;flex-wrap:wrap;gap:3px}
@@ -550,8 +553,13 @@ function api(op,params,body){
 /* очередь: если нет интернета, сохранённое лежит в телефоне (уже зашифрованным) и уходит при первой возможности */
 function outbox(){return store().out||[];}
 function setOutbox(o){var s=store();s.out=o;save(s);}
-function flush(){var o=outbox();if(!o.length)return Promise.resolve(0);
-  var x=o[0];return api('put',null,{g:x.g,w:x.w,items:x.items}).then(function(){setOutbox(outbox().slice(1));return flush().then(function(n){return n+1;});},function(e){if(!e.offline){setOutbox(outbox().slice(1));}return 0;});}
+var pendingFlush=null;
+function flush(){
+  if(pendingFlush)return pendingFlush;
+  return pendingFlush=flushQueued().finally(function(){pendingFlush=null;});
+}
+function flushQueued(){var o=outbox();if(!o.length)return Promise.resolve(0);
+  var x=o[0];return api('put',null,{g:x.g,w:x.w,items:x.items}).then(function(){setOutbox(outbox().slice(1));return flushQueued().then(function(n){return n+1;});},function(e){if(!e.offline){setOutbox(outbox().slice(1));}return 0;});}
 function putItems(G,items){return api('put',null,{g:G.gid,w:G.w,items:items}).catch(function(e){
   if(e.offline){var o=outbox();o.push({g:G.gid,w:G.w,items:items});setOutbox(o);return {queued:true};}throw e;});}
 window.addEventListener('online',function(){flush().then(function(n){if(n)toast('Отправил сохранённое без интернета ('+n+')');});});
@@ -559,41 +567,69 @@ window.addEventListener('online',function(){flush().then(function(n){if(n)toast(
 /* ================= расписание из зеркала РУЗ ================= */
 var ruzCache={};
 function getJSON(u){return fetch(u).then(function(r){if(!r.ok)throw 0;return r.json();});}
-function ruzMeta(){return ruzCache.m||(ruzCache.m=getJSON(RUZ+'m.json'));}
-function ruzIndex(){return ruzCache.i||(ruzCache.i=ruzMeta().then(function(m){return getJSON(RUZ+m.i);}));}
-function ruzSchool(inst){return ruzCache['s'+inst]||(ruzCache['s'+inst]=ruzMeta().then(function(m){return getJSON(RUZ+m.s[inst]);}));}
-function ruzLessons(ruz,date){
-  if(!ruz)return Promise.resolve([]);
-  return ruzSchool(ruz.inst).then(function(d){
-    var gi=-1;d.G.forEach(function(g,i){if(String(g[0])===String(ruz.num))gi=i;});if(gi<0)return [];
-    var S=d.S,out=[],seen={};
-    d.L.forEach(function(r){var gs=r.slice(9);if(gs.indexOf(gi)<0)return;var st=(d.base+r[0])*6e4;if(mskDate(st)!==date)return;
+function memoRUZ(key,load){
+  if(ruzCache[key])return ruzCache[key];
+  return ruzCache[key]=load().catch(function(e){delete ruzCache[key];throw e;});
+}
+function ruzMeta(){return memoRUZ('meta',function(){return getJSON(RUZ+'m.json');});}
+function ruzIndex(){return memoRUZ('index',function(){return ruzMeta().then(function(m){return getJSON(RUZ+m.i);});});}
+function ruzSchool(inst){return memoRUZ('s'+inst,function(){return ruzMeta().then(function(m){return getJSON(RUZ+m.s[inst]);});});}
+function ruzGroup(ruz){
+  if(!ruz)return Promise.resolve({days:new Map(),subjects:[]});
+  return memoRUZ('g'+ruz.inst+':'+ruz.num,function(){return ruzSchool(ruz.inst).then(function(d){
+    var gi=d.G.findIndex(function(g){return String(g[0])===String(ruz.num);}),days=new Map(),subjects=new Set(),seen=new Set(),S=d.S;
+    if(gi<0)return {days:days,subjects:[]};
+    d.L.forEach(function(r){
+      if(r.indexOf(gi,9)<0)return;
+      var st=(d.base+r[0])*6e4,date=mskDate(st);
       var l={t:mskTime(st),e:mskTime(st+r[1]*6e4),subj:S[r[2]]||'',kind:S[r[3]]||'',teacher:S[r[4]]||'',room:S[r[5]]||'',sub:S[r[8]]||''};
-      var k=l.t+'|'+l.subj+'|'+l.kind+'|'+l.sub;if(seen[k])return;seen[k]=1;out.push(l);});
-    out.sort(function(a,b){return a.t<b.t?-1:a.t>b.t?1:0;});return out;
-  }).catch(function(){return [];});}
+      var k=JSON.stringify([date,l.t,l.subj,l.kind,l.sub]);if(seen.has(k))return;seen.add(k);
+      var day=days.get(date);if(!day){day=[];days.set(date,day);}day.push(l);if(l.subj)subjects.add(l.subj);
+    });
+    days.forEach(function(items){items.sort(function(a,b){return a.t<b.t?-1:a.t>b.t?1:0;});});
+    return {days:days,subjects:Array.from(subjects)};
+  });});
+}
+function ruzLessons(ruz,date){
+  return ruzGroup(ruz).then(function(g){return (g.days.get(date)||[]).map(function(l){return Object.assign({},l);});}).catch(function(){return [];});
+}
 function lessonKey(date,l){return shortHash([l.subj,l.kind,l.sub].join('|')).then(function(h){return 'l/'+date+'T'+l.t.replace(':','')+'-'+h;});}
 
 /* ================= состояние группы ================= */
 var G=null; // {code,gid,w,key,meta,months:{'2026-10':{key:lesson}}}
-var TAB='day', DAY=today();
+var TAB='day', DAY=today(), routeID=0;
 function groupsList(){return store().groups||[];}
 function rememberGroup(code,name){var s=store();s.groups=(s.groups||[]).filter(function(g){return g.code!==code;});s.groups.unshift({code:code,name:name});s.cur=code;save(s);}
 function forgetGroup(code){var s=store();s.groups=(s.groups||[]).filter(function(g){return g.code!==code;});if(s.cur===code)s.cur=null;save(s);}
 function who(){return store().who||'Староста';}
-function openGroup(code){
+function openGroup(code,opening){
   app.innerHTML='<div class="stack"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>';
-  return groupKeys(code).then(function(k){return api('get',{g:k.gid,k:'meta'}).then(function(r){return dec(k.key,r.d).then(function(meta){
-    G={code:k.code,gid:k.gid,w:k.w,key:k.key,meta:meta,months:{}};rememberGroup(k.code,meta.name);
-    return G;});});});}
+  return groupKeys(code).then(function(k){
+    if(opening!==routeID)return;
+    var group={code:k.code,gid:k.gid,w:k.w,key:k.key,meta:null,months:{}};
+    var metadata=api('get',{g:k.gid,k:'meta'});
+    // Обычное открытие известной группы: журнал месяца приходит параллельно с карточкой.
+    if(groupsList().some(function(g){return g.code===k.code;}))loadGroupMonth(group,today().slice(0,7)).catch(function(){});
+    return metadata.then(function(r){return dec(k.key,r.d);}).then(function(meta){
+      if(opening!==routeID)return;
+      group.meta=meta;G=group;rememberGroup(k.code,meta.name);return group;
+    });
+  });
+}
 function saveMeta(extraItems){G.meta.updated=Date.now();return enc(G.key,G.meta).then(function(d){return putItems(G,[{k:'meta',d:d}].concat(extraItems||[]));});}
 function studentCardItems(students){return Promise.all(students.map(function(s){return studentKeys(G.gid,s.t).then(function(sk){
   return enc(sk.key,{n:s.n,group:G.meta.name}).then(function(d){return {k:'st/'+sk.tag,d:d};});});}));}
-function loadMonth(m,force){
-  if(G.months[m]&&!force)return Promise.resolve(G.months[m]);
-  return api('month',{g:G.gid,m:m}).then(function(r){var keys=Object.keys(r.items||{});
-    return Promise.all(keys.map(function(k){var v;try{v=JSON.parse(r.items[k]);}catch(e){return null;}return dec(G.key,v.g).catch(function(){return null;});})).then(function(vals){
-      var out={};keys.forEach(function(k,i){if(vals[i])out[k]=vals[i];});G.months[m]=out;return out;});});}
+function loadGroupMonth(group,m){
+  if(group.months[m])return Promise.resolve(group.months[m]);
+  var pending=group.monthRequests||(group.monthRequests=Object.create(null));
+  if(pending[m])return pending[m];
+  pending[m]=api('month',{g:group.gid,m:m}).then(function(r){var keys=Object.keys(r.items||{});
+    return Promise.all(keys.map(function(k){var v;try{v=JSON.parse(r.items[k]);}catch(e){return null;}return v&&v.g?dec(group.key,v.g).catch(function(){return null;}):null;})).then(function(vals){
+      var out=Object.create(null);keys.forEach(function(k,i){if(vals[i])out[k]=vals[i];});
+      // Черновик, сохранённый пока шёл запрос, важнее ответа, начатого раньше.
+      Object.assign(out,group.months[m]);group.months[m]=out;return out;});}).finally(function(){delete pending[m];});
+  return pending[m];
+}
 function saveLesson(k,les){
   delete les._k;les.by=who();les.at=Date.now();
   var parts={};
@@ -683,7 +719,7 @@ function flyOut(card,m,dx,dy,done){
 var DEMO=['Аня Морошкина','Глеб Поморов','Даша Беломорцева','Илья Соломбальский','Вера Двинская','Миша Кегостровский'],DEMOP=[96,88,100,64,92,79];
 function feat(i,t,s){return '<div class="ft"><i>'+ico(i)+'</i><div><b>'+t+'</b><span>'+s+'</span></div></div>';}
 function home(){
-  G=null;showNav(false);setHeader('Отметки САФУ','посещаемость для старост');
+  ++routeID;G=null;showNav(false);setHeader('Отметки САФУ','посещаемость для старост');
   var gs=groupsList(),st=store().students||[],h='';
   if(gs.length){h+='<h2 class="h-first">Мои группы</h2><div class="list">'+gs.map(function(g){return '<button class="item" data-open="'+esc(g.code)+'"><span class="avs" style="'+av(g.name||'Г')+'">'+esc(initials(g.name||'Г'))+'</span><span class="m"><b>'+esc(g.name)+'</b><small>отмечать и смотреть журнал</small></span><span class="chip go">Открыть</span></button>';}).join('')+'</div>';}
   if(st.length){h+='<h2'+(gs.length?'':' class="h-first"')+'>Мои отметки</h2><div class="list">'+st.map(function(s){return '<a class="item" href="#s='+esc(s.gid+'.'+s.t)+'"><span class="avs" style="'+av(s.n||'Я')+'">'+esc(initials(s.n||'Я'))+'</span><span class="m"><b>'+esc(s.n||'Мои пропуски')+'</b><small>'+esc(s.group?'группа '+s.group:'')+'</small></span><span class="chip">Смотреть</span></a>';}).join('')+'</div>';}
@@ -715,12 +751,13 @@ function demoDeck(box){
   draw();
   if(!RM)setTimeout(function(){auto('p',function(){setTimeout(function(){auto('a');},450);});},1000);
 }
-function go(code){openGroup(code).then(function(){TAB='day';DAY=today();render();flush();},function(e){
+function go(code){var opening=++routeID;openGroup(code,opening).then(function(group){if(group&&G===group){TAB='day';DAY=today();render();flush();}},function(e){
+  if(opening!==routeID)return;
   if(e.status===404){toast('Группа с таким кодом не найдена. Проверь код у старосты');}else if(e.offline){toast(e.message);}else toast('Не получилось открыть группу');home();});}
 
 /* ---------- вход по коду ---------- */
 function joinView(pre){
-  showNav(false);setHeader('Отметки САФУ','вход в группу');
+  ++routeID;G=null;showNav(false);setHeader('Отметки САФУ','вход в группу');
   app.innerHTML='<h1>Вход по коду</h1><p class="sub">Код дал староста. Можно вставить целиком, с дефисами или без. Или отсканируй QR с его телефона.</p>'+
     '<input class="inp" id="code" placeholder="XXXXX-XXXXX-XXXXX" autocomplete="off" autocapitalize="characters" spellcheck="false" style="font:600 21px var(--ff-d);letter-spacing:.08em;text-align:center;padding:18px 10px">'+
     '<label class="f">Кто ты в группе</label><div class="seg" id="role"><button data-r="Староста">Староста</button><button data-r="Зам старосты">Зам</button><button data-r="Куратор">Куратор</button></div>'+
@@ -807,18 +844,22 @@ function reportSheet(d){var txt=dayReport(d);sheet('<h3>Отчёт за '+human(
   '<div class="row"><button class="btn" style="flex:1" data-c>'+ico('copy')+'Скопировать</button><button class="btn main" style="flex:1" data-s>'+ico('send')+'Отправить</button></div>',
   function(el){$('[data-c]',el).onclick=function(){copy(txt);};$('[data-s]',el).onclick=function(){share('Посещаемость '+G.meta.name,txt);};});}
 function dayView(){
-  var d=DAY,m=d.slice(0,7),t=today(),isT=d===t;
+  var group=G,d=DAY,m=d.slice(0,7),t=today(),isT=d===t;
   app.innerHTML='<div class="dayhead"><div><h1>'+(isT?'Сегодня':cap(wday(d)))+'</h1><small>'+(isT?cap(wday(d))+', ':'')+human(d)+'</small></div>'+(isT?'':'<button class="btn sm" id="toT">К сегодня</button>')+'</div>'+
     weekStrip(d)+'<div id="sumd"></div><div id="les" class="tl"><div class="skeleton"></div><div class="skeleton"></div></div>'+
     '<button class="btn wide dash" id="add" style="margin-top:14px">+ Пара вручную</button>'+
     (outbox().length?'<p class="muted outq">Не отправлено без интернета: '+outbox().length+'. Отправлю сам, как появится связь.</p>':'');
   bindWeek();if(!isT)$('#toT').onclick=function(){DAY=today();dayView();};
   $('#add').onclick=function(){manualLesson(d);};
-  Promise.all([ruzLessons(G.meta.ruz,d),loadMonth(m).catch(function(e){if(e.offline)toast(e.message);return G.months[m]||{};})]).then(function(r){
-    if(DAY!==d)return;
+  var dayBox=$('#les');
+  function activeDay(){return G===group&&TAB==='day'&&DAY===d&&dayBox.isConnected;}
+  function dayError(){if(!activeDay())return;dayBox.innerHTML='<div class="empty" role="status">Не удалось загрузить журнал. Отметки пока не показаны.<br><button class="btn" type="button" data-retry>Повторить</button></div>';$('[data-retry]',dayBox).onclick=dayView;}
+  Promise.all([ruzLessons(group.meta.ruz,d),loadGroupMonth(group,m)]).then(function(r){
+    if(!activeDay())return;
     var w=$('#week');if(w){w.outerHTML=weekStrip(d);bindWeek();}
     var plan=r[0],saved=r[1],items=[];
     return Promise.all(plan.map(function(l){return lessonKey(d,l).then(function(k){l.k=k;});})).then(function(){
+      if(!activeDay())return;
       var keys={};plan.forEach(function(l){keys[l.k]=1;items.push({k:l.k,l:l,s:saved[l.k]});});
       Object.keys(saved).forEach(function(k){if(saved[k].d===d&&!keys[k])items.push({k:k,l:saved[k],s:saved[k]});});
       items.sort(function(a,b){return a.l.t<b.l.t?-1:a.l.t>b.l.t?1:0;});
@@ -841,7 +882,7 @@ function dayView(){
           '<b>'+esc(l.subj||'Пара')+'</b>'+(where?'<span class="where">'+where+'</span>':'')+res+'</span>'+side+miss+'</button></div>';}).join('');
       $$('[data-i]',box).forEach(function(b){b.onclick=function(){var x=items[+b.dataset.i];openLesson(x.k,x.l,x.s);};});
     });
-  });
+  }).catch(dayError);
 }
 function count(marks){var c={p:0,a:0,e:0,l:0,r:0,n:0};G.meta.roster.forEach(function(s){var m=marks&&marks[s.id];if(m)c[m]++;else c.n++;});return c;}
 function manualLesson(d){
@@ -952,26 +993,83 @@ function calHTML(m,days,small){var first=m+'-01',dow=(new Date(first+'T12:00:00Z
   for(var dd=1;dd<=dim;dd++){var d=m+'-'+pad2(dd),wd=(new Date(d+'T12:00:00Z').getUTCDay()+6)%7;if(wd===6)continue;var x=days[d],p=x?Math.round(x.ok/x.t*100):null;
     h+='<button data-day="'+d+'" class="'+(x?'h':'')+(d===t?' today':'')+'"'+(x?' style="background:'+heat(p)+'" title="'+p+'%"':'')+'>'+dd+'</button>';}
   return h+'</div></div>';}
+function markTotals(){return {p:0,a:0,e:0,l:0,r:0,t:0};}
+function isMark(m){return m==='p'||m==='a'||m==='e'||m==='l'||m==='r';}
+function addMark(c,m){c[m]++;if(m!=='r')c.t++;}
+function markPercent(c){return c.t?Math.round((c.p+c.l+c.e)/c.t*100):null;}
+function orderedLessons(months){
+  var all=[];months.forEach(function(o){Object.keys(o).forEach(function(k){all.push(Object.assign({_k:k},o[k]));});});
+  return all.sort(function(a,b){return (b.d+b.t).localeCompare(a.d+a.t);});
+}
+function groupStudentSheet(group,student,trigger){
+  if(G!==group||!group.meta.roster.some(function(s){return s===student;}))return;
+  sheet('<h3 id="student-stat-title">'+esc(student.n)+'</h3><div class="seg" data-range><button type="button" data-r="month">Месяц</button><button type="button" data-r="term">Семестр</button></div>'+
+    '<div data-stats style="margin-top:12px"></div><button type="button" class="btn wide" data-close style="margin-top:14px">Закрыть</button>',
+    function(el,close){
+      var range='term',revision=0,box=$('[data-stats]',el),buttons=$$('[data-r]',el),closeButton=$('[data-close]',el);
+      el.setAttribute('aria-labelledby','student-stat-title');el.setAttribute('aria-modal','true');
+      function finish(){close();if(trigger.isConnected)trigger.focus();}
+      closeButton.onclick=finish;el.addEventListener('keydown',function(e){if(e.key==='Escape'){e.preventDefault();finish();}});
+      buttons.forEach(function(b){b.onclick=function(){range=b.dataset.r;load();};});closeButton.focus();
+      function load(){
+        var requested=++revision,months=range==='term'?monthsOfTerm():[today().slice(0,7)];
+        function active(){return G===group&&el.isConnected&&revision===requested;}
+        buttons.forEach(function(b){var on=b.dataset.r===range;b.classList.toggle('on',on);b.setAttribute('aria-pressed',String(on));});
+        box.innerHTML='<div class="skeleton" role="status" aria-label="Загружаю статистику"></div>';
+        Promise.all(months.map(function(m){return loadGroupMonth(group,m);})).then(function(ms){
+          if(!active())return;
+          var totals=markTotals(),subjects=new Map(),history=[];
+          orderedLessons(ms).forEach(function(x){
+            var m=(x.marks||{})[student.id];if(!isMark(m))return;
+            var subject=x.subj||'Без предмета',c=subjects.get(subject)||markTotals();
+            addMark(totals,m);addMark(c,m);subjects.set(subject,c);history.push({x:x,m:m,subject:subject});});
+          function summary(c){
+            var pct=markPercent(c);
+            return '<b>'+(pct==null?'–':pct+'%')+'</b><div class="muted">Был '+c.p+' · Нет '+c.a+' · Опоздал '+c.l+' · Уваж. '+c.e+' · Перезачёт '+c.r+'</div>';
+          }
+          if(!history.length){box.innerHTML='<div class="empty">Нет отметок за выбранный период.</div>';return;}
+          box.innerHTML='<div class="card"><b>Общая посещаемость</b><div>'+summary(totals)+'</div></div><h2>По всем предметам</h2><div class="list">'+
+            Array.from(subjects.entries()).sort(function(a,b){return a[0].localeCompare(b[0],'ru');}).map(function(row){return '<div class="item"><span class="m"><b>'+esc(row[0])+'</b>'+summary(row[1])+'</span></div>';}).join('')+
+            '</div><h2>Все отметки</h2><div class="list" data-history></div><button type="button" class="btn wide" data-more>Ещё отметки</button>';
+          var shown=0,list=$('[data-history]',box),more=$('[data-more]',box);
+          function page(){var end=Math.min(shown+40,history.length);
+            list.insertAdjacentHTML('beforeend',history.slice(shown,end).map(function(row){var x=row.x,m=row.m;return '<div class="item"><span class="mk '+m+'">'+esc(M_SYM[m])+'</span><span class="m"><b>'+esc(row.subject)+'</b><small>'+esc(human(x.d)+', '+x.t+' · '+M_TXT[m])+'</small></span></div>';}).join(''));
+            shown=end;more.hidden=shown>=history.length;
+          }
+          more.onclick=page;page();
+        }).catch(function(){
+          if(!active())return;
+          box.innerHTML='<div class="empty" role="status">Не удалось загрузить статистику.<br><button type="button" class="btn" data-retry>Повторить</button></div>';
+          $('[data-retry]',box).onclick=load;
+        });
+      }
+      load();
+    });
+}
 function statsView(){
-  var months=monthsOfTerm(),cur=today().slice(0,7);
+  var group=G,months=monthsOfTerm(),cur=today().slice(0,7);
   app.innerHTML='<div class="seg" id="rg"><button data-r="month">'+MON1[+cur.slice(5,7)-1]+'</button><button data-r="term">Семестр</button></div><div id="sb"></div><div id="st" style="margin-top:14px"><div class="skeleton" style="height:160px"></div></div>';
   $$('#rg button').forEach(function(b){b.classList.toggle('on',b.dataset.r===ST.range);b.onclick=function(){ST.range=b.dataset.r;ST.subj='';statsView();};});
   var want=ST.range==='month'?[cur]:months;
-  Promise.all(want.map(function(m){return loadMonth(m).catch(function(){return {};});})).then(function(ms){
-    var L=[];ms.forEach(function(o){Object.keys(o).forEach(function(k){var x=o[k];x._k=k;L.push(x);});});
-    L.sort(function(a,b){return (a.d+a.t)<(b.d+b.t)?1:-1;});
-    var subjs={};L.forEach(function(x){subjs[x.subj]=(subjs[x.subj]||0)+1;});
+  var journal=$('#st');
+  Promise.all(want.map(function(m){return loadGroupMonth(group,m);})).then(function(ms){
+    if(G!==group||TAB!=='stats'||!journal.isConnected)return;
+    var L=orderedLessons(ms);
+    var subjs=Object.create(null);L.forEach(function(x){subjs[x.subj]=(subjs[x.subj]||0)+1;});
     var sl=Object.keys(subjs).sort();
     $('#sb').innerHTML=sl.length>1?'<div class="chipsx">'+['<button data-s="">Все предметы</button>'].concat(sl.map(function(s){return '<button data-s="'+esc(s)+'">'+esc(s.length>26?s.slice(0,25)+'…':s)+'</button>';})).join('')+'</div>':'';
     $$('#sb [data-s]').forEach(function(b){b.classList.toggle('on',b.dataset.s===ST.subj);b.onclick=function(){ST.subj=b.dataset.s;statsView();};});
-    var F=L.filter(function(x){return !ST.subj||x.subj===ST.subj;}),FA=F.slice().reverse();
+    var F=ST.subj?L.filter(function(x){return x.subj===ST.subj;}):L,recent=F.slice(0,30).reverse();
     var box=$('#st');
     if(!F.length){box.innerHTML='<div class="empty">Пока нет отмеченных пар'+(ST.range==='month'?' в этом месяце':'')+'.<br>Отметь первую во вкладке «Пары».</div>';return;}
-    var rows=G.meta.roster.map(function(s){var c={p:0,a:0,e:0,l:0,r:0,t:0};F.forEach(function(x){var m=x.marks[s.id];if(m){c[m]++;if(m!=='r')c.t++;}});c.pct=c.t?Math.round((c.p+c.l+c.e)/c.t*100):null;return {s:s,c:c};});
+    var byID=new Map(),rows=group.meta.roster.map(function(s){var c=markTotals();byID.set(s.id,c);return {s:s,c:c};});
+    var days=Object.create(null),lessonCounts=[];
+    F.forEach(function(x){var lc=markTotals();Object.entries(x.marks||{}).forEach(function(pair){var c=byID.get(pair[0]),m=pair[1];if(c&&isMark(m)){addMark(c,m);addMark(lc,m);}});
+      lessonCounts.push(lc);if(lc.t){var dd=days[x.d]||(days[x.d]={ok:0,t:0});dd.ok+=lc.p+lc.l+lc.e;dd.t+=lc.t;}});
+    rows.forEach(function(r){r.c.pct=markPercent(r.c);});
     rows.sort(function(a,b){return (a.c.pct==null?101:a.c.pct)-(b.c.pct==null?101:b.c.pct)||b.c.a-a.c.a;});
     var tot={p:0,a:0,e:0,l:0,r:0,t:0,n:0};rows.forEach(function(r){['p','a','e','l','r','t'].forEach(function(k){tot[k]+=r.c[k];});});
     var gp=tot.t?Math.round((tot.p+tot.l+tot.e)/tot.t*100):0;
-    var days={};F.forEach(function(x){var c=count(x.marks),dd=days[x.d]||(days[x.d]={ok:0,t:0});dd.ok+=c.p+c.l+c.e;dd.t+=c.p+c.l+c.e+c.a;});
     var risk=rows.filter(function(r){return r.c.pct!=null&&r.c.pct<70;});
     box.innerHTML='<div class="card sumcard"><div class="sum-top"><div class="bigpct" id="gp">'+gp+'<small>%</small></div><div class="kv">'+
         '<div><b>'+F.length+'</b>'+plural(F.length,'пара','пары','пар')+'</div><div><b class="a">'+tot.a+'</b>без причины</div>'+
@@ -980,16 +1078,28 @@ function statsView(){
       (risk.length?'<h2>Под угрозой</h2><div class="risk">'+risk.map(function(r){return '<div><span class="avs" style="'+av(r.s.n)+'">'+esc(initials(r.s.n))+'</span><span><b>'+esc(r.s.n)+'</b><small>'+r.c.pct+'%</small></span></div>';}).join('')+'</div>':'')+
       '<h2>Календарь</h2><div class="cals">'+want.slice().reverse().map(function(m){return calHTML(m,days,want.length>1);}).join('')+'</div>'+
       '<div class="legend2"><span><i style="background:var(--p)"></i>от 90%</span><span><i style="background:var(--l)"></i>60–75%</span><span><i style="background:var(--a)"></i>ниже 60%</span></div>'+
-      '<h2>По студентам</h2><div class="slist">'+rows.map(function(r){var c=r.c;
-        return '<div class="srow"><span class="nm">'+esc(r.s.n)+'</span><span class="pc'+(c.pct!=null&&c.pct<70?' warn':'')+'">'+(c.pct==null?'–':c.pct+'%')+'</span>'+
-          '<span class="strip">'+FA.slice(-30).map(function(x){var m=x.marks[r.s.id]||'x';return '<i class="'+m+'" title="'+esc(x.d.slice(8,10)+'.'+x.d.slice(5,7)+' '+x.subj)+'">'+(LET[m]||'')+'</i>';}).join('')+'</span>'+
-          '<span class="cnts">'+(c.a?'<span class="a">н '+c.a+'</span>':'')+(c.l?'<span class="l">о '+c.l+'</span>':'')+(c.e?'<span class="e">у '+c.e+'</span>':'')+(c.r?'<span class="r">п '+c.r+'</span>':'')+'</span></div>';}).join('')+'</div>'+
+      '<h2>По студентам</h2><div class="slist">'+rows.map(function(r,i){var c=r.c;
+        return '<button type="button" class="srow student-stat" data-student="'+i+'" aria-label="Статистика: '+esc(r.s.n)+'"><span class="nm">'+esc(r.s.n)+'</span><span class="pc'+(c.pct!=null&&c.pct<70?' warn':'')+'">'+(c.pct==null?'–':c.pct+'%')+'</span>'+
+          '<span class="strip">'+recent.map(function(x){var m=(x.marks||{})[r.s.id];if(!isMark(m))m='x';return '<i class="'+m+'" title="'+esc(x.d.slice(8,10)+'.'+x.d.slice(5,7)+' '+x.subj)+'">'+(LET[m]||'')+'</i>';}).join('')+'</span>'+
+          '<span class="cnts">'+(c.a?'<span class="a">н '+c.a+'</span>':'')+(c.l?'<span class="l">о '+c.l+'</span>':'')+(c.e?'<span class="e">у '+c.e+'</span>':'')+(c.r?'<span class="r">п '+c.r+'</span>':'')+'</span></button>';}).join('')+'</div>'+
       '<p class="muted" style="margin:10px 2px 0">Клетка: одна пара, слева старые. н нет, о опоздал, у уважительная, п перезачёт.</p>'+
       '<button class="btn main wide" id="xls" style="margin-top:16px">Скачать Excel</button>'+
-      '<h2>Пары</h2><div class="plist">'+F.map(function(x,i){var c=count(x.marks);return '<button class="prow" data-x="'+i+'"><span class="dt"><b>'+(+x.d.slice(8,10))+'</b>'+MON3[+x.d.slice(5,7)-1]+'</span><span class="m"><b>'+esc(x.subj)+'</b><small>'+esc(x.t+(x.kind?', '+x.kind.toLowerCase():'')+', отметил '+(x.by||'').toLowerCase())+'</small>'+distBar(c)+'</span><span class="cn">'+(c.p+c.l)+'/'+(c.p+c.l+c.a+c.e)+'</span></button>';}).join('')+'</div>';
-    $$('[data-x]',box).forEach(function(b){b.onclick=function(){var x=F[+b.dataset.x];review(x._k,JSON.parse(JSON.stringify(x)));};});
+      '<h2>Пары</h2><div class="plist"></div><button type="button" class="btn wide" id="morePairs">Ещё пары</button>';
+    var list=$('.plist',box),more=$('#morePairs',box),shown=0;
+    function page(){
+      var end=Math.min(shown+40,F.length);
+      list.insertAdjacentHTML('beforeend',F.slice(shown,end).map(function(x,n){var i=shown+n,c=lessonCounts[i];return '<button class="prow" data-x="'+i+'"><span class="dt"><b>'+(+x.d.slice(8,10))+'</b>'+MON3[+x.d.slice(5,7)-1]+'</span><span class="m"><b>'+esc(x.subj)+'</b><small>'+esc(x.t+(x.kind?', '+x.kind.toLowerCase():'')+', отметил '+(x.by||'').toLowerCase())+'</small>'+distBar(c)+'</span><span class="cn">'+(c.p+c.l)+'/'+c.t+'</span></button>';}).join(''));
+      shown=end;more.hidden=shown>=F.length;
+    }
+    more.onclick=page;page();
+    list.onclick=function(e){var b=e.target.closest('[data-x]');if(!b)return;var x=F[+b.dataset.x];review(x._k,JSON.parse(JSON.stringify(x)));};
+    $('.slist',box).onclick=function(e){var b=e.target.closest('[data-student]');if(b)groupStudentSheet(group,rows[+b.dataset.student].s,b);};
     $$('[data-day]',box).forEach(function(b){b.onclick=function(){DAY=b.dataset.day;TAB='day';render();window.scrollTo(0,0);};});
     $('#xls').onclick=function(){excel(F,rows);};
+  }).catch(function(){
+    if(G!==group||TAB!=='stats'||!journal.isConnected)return;
+    journal.innerHTML='<div class="empty" role="status">Журнал загрузился не полностью.<br><button type="button" class="btn" data-retry>Повторить</button></div>';
+    $('[data-retry]',journal).onclick=statsView;
   });
 }
 function excel(F,rows){
@@ -1010,14 +1120,14 @@ function excel(F,rows){
 /* ---------- группа: код, QR, состав, ссылки ---------- */
 function studentLink(s){return location.origin+location.pathname+'#s='+G.gid+'.'+s.t;}
 function groupView(){
-  var R=G.meta.roster;
+  var group=G,R=group.meta.roster;
   app.innerHTML='<h2 class="h-first">Код группы</h2>'+ticket(G.code)+
     '<div class="row" style="margin-top:10px"><button class="btn" style="flex:1" id="cp">'+ico('copy')+'Скопировать</button><button class="btn" style="flex:1" id="qr">'+ico('qr')+'QR-код</button></div>'+
     '<p class="muted">Код даёт право отмечать и смотреть журнал. Отдай его только заму и куратору.</p>'+
     '<label class="f">Я в этой группе</label><div class="seg" id="role"><button data-r="Староста">Староста</button><button data-r="Зам старосты">Зам</button><button data-r="Куратор">Куратор</button></div>'+
     '<h2 id="roster">Состав и ссылки студентам</h2><p class="muted" style="margin-top:-4px">У каждого студента своя ссылка: по ней видны только его отметки.</p>'+
     '<div class="row" style="margin:10px 0"><button class="btn" style="flex:1" id="allL">'+ico('link')+'Все ссылки</button><button class="btn" style="flex:1" id="addS">+ Добавить</button></div>'+
-    '<div class="list">'+R.map(function(s,i){return '<div class="item"><span class="avs" style="'+av(s.n)+'">'+esc(initials(s.n))+'</span><span class="m"><b>'+esc(s.n)+'</b>'+(((G.meta.credits||{})[s.id]||[]).length?'<small class="cred">перезачёт: '+esc(G.meta.credits[s.id].join(', '))+'</small>':'')+'</span><button class="btn icon" data-cr="'+i+'" title="Перезачёты" aria-label="Перезачёты">'+ico('cred')+'</button><button class="btn icon" data-l="'+i+'" title="Ссылка студенту" aria-label="Ссылка студенту">'+ico('link')+'</button><button class="btn icon" data-e="'+i+'" title="Изменить" aria-label="Изменить">'+ico('edit')+'</button></div>';}).join('')+'</div>'+
+    '<div class="list">'+R.map(function(s,i){return '<div class="item"><span class="avs" style="'+av(s.n)+'">'+esc(initials(s.n))+'</span><button type="button" class="m roster-stat" data-stat="'+i+'" aria-label="Статистика: '+esc(s.n)+'"><b>'+esc(s.n)+'</b>'+(((G.meta.credits||{})[s.id]||[]).length?'<small class="cred">перезачёт: '+esc(G.meta.credits[s.id].join(', '))+'</small>':'')+'</button><button class="btn icon" data-cr="'+i+'" title="Перезачёты" aria-label="Перезачёты">'+ico('cred')+'</button><button class="btn icon" data-l="'+i+'" title="Ссылка студенту" aria-label="Ссылка студенту">'+ico('link')+'</button><button class="btn icon" data-e="'+i+'" title="Изменить" aria-label="Изменить">'+ico('edit')+'</button></div>';}).join('')+'</div>'+
     '<h2>Предметы по выбору</h2><p class="muted" style="margin-top:-4px">'+(function(){var e=Object.keys(G.meta.elect||{});return e.length?esc(e.join(', ')):'Укажи, кто ходит на какой предмет по выбору, — в колоде на этих парах будут только они.';})()+'</p>'+
     '<button class="btn wide" id="elect" style="margin-top:8px">Кто на чём</button>'+
     (G.meta.ruz?'<p class="muted" style="margin-top:14px">Расписание: группа '+esc(G.meta.ruz.num)+' из РУЗ.</p>':'<p class="muted" style="margin-top:14px">Расписание не подключено.</p>')+
@@ -1029,6 +1139,7 @@ function groupView(){
   $$('[data-e]').forEach(function(b){b.onclick=function(){var s=R[+b.dataset.e];var n=prompt('Имя (оставь пустым, чтобы убрать из группы)',s.n);if(n===null)return;n=n.replace(/\s+/g,' ').trim();
     if(!n){if(!confirm('Убрать '+s.n+' из группы? Прошлые отметки останутся в журнале.'))return;G.meta.roster=R.filter(function(x){return x!==s;});saveMeta().then(function(){toast('Убрал из группы');groupView();},function(e){toast(e.message);});return;}
     s.n=n;studentCardItems([s]).then(function(c){return saveMeta(c);}).then(function(){toast('Имя изменено');groupView();},function(e){toast(e.message);});};});
+  $$('[data-stat]').forEach(function(b){b.onclick=function(){groupStudentSheet(group,R[+b.dataset.stat],b);};});
   $$('[data-cr]').forEach(function(b){b.onclick=function(){creditSheet(R[+b.dataset.cr]);};});
   $('#elect').onclick=electSheet;
   $('#addS').onclick=function(){var n=prompt('Имя нового студента','');if(!n)return;n=n.replace(/\s+/g,' ').trim();if(!n)return;var s={id:rnd(6,ID_ABC),n:n,t:rnd(15,CODE_ABC)};G.meta.roster.push(s);
@@ -1038,9 +1149,7 @@ function groupView(){
 }
 
 /* ---------- перезачёт по предметам ---------- */
-function ruzSubjects(ruz){if(!ruz)return Promise.resolve([]);
-  return ruzSchool(ruz.inst).then(function(d){var gi=-1;d.G.forEach(function(g,i){if(String(g[0])===String(ruz.num))gi=i;});if(gi<0)return [];
-    var out={};d.L.forEach(function(r){if(r.slice(9).indexOf(gi)>=0&&d.S[r[2]])out[d.S[r[2]]]=1;});return Object.keys(out);}).catch(function(){return [];});}
+function ruzSubjects(ruz){return ruzGroup(ruz).then(function(g){return g.subjects;}).catch(function(){return [];});}
 /* ---------- предметы по выбору (идея #17): кто ходит — только они в колоде этой пары ---------- */
 function elect(subj){var e=subj&&(G.meta.elect||{})[subj];return e&&e.length?e:null;}
 function electSheet(){
@@ -1082,16 +1191,22 @@ function creditSheet(s){
 
 /* ---------- студент: только свои отметки ---------- */
 function studentView(gid,token){
+  var opening=++routeID;G=null;
   showNav(false);setHeader('Мои отметки','посещаемость');
   app.innerHTML='<div class="stack"><div class="skeleton" style="height:300px"></div><div class="skeleton"></div></div>';
   studentKeys(gid,token).then(function(sk){
-    return api('get',{g:gid,k:'st/'+sk.tag}).then(function(r){return dec(sk.key,r.d);}).then(function(card){
-      var s=store();s.students=(s.students||[]).filter(function(x){return x.t!==token;});s.students.unshift({gid:gid,t:token,n:card.n,group:card.group});save(s);
-      setHeader(card.n,'группа '+card.group);
-      return Promise.all(monthsOfTerm().map(function(m){return api('student',{g:gid,t:sk.tag,m:m}).then(function(r){return Promise.all(Object.keys(r.items).map(function(k){return dec(sk.key,r.items[k]).catch(function(){return null;});}));});})).then(function(ms){
-        var L=[];ms.forEach(function(a){a.forEach(function(x){if(x)L.push(x);});});L.sort(function(a,b){return (a.d+a.t)<(b.d+b.t)?1:-1;});drawStudent(card,L);});
+    if(opening!==routeID)return;
+    var profile=api('get',{g:gid,k:'st/'+sk.tag}).then(function(r){return dec(sk.key,r.d);}).then(function(card){
+      if(opening!==routeID)return card;
+      var s=store();s.students=(s.students||[]).filter(function(x){return x.t!==token||x.gid!==gid;});s.students.unshift({gid:gid,t:token,n:card.n,group:card.group});save(s);
+      setHeader(card.n,'группа '+card.group);return card;
     });
-  }).catch(function(e){app.innerHTML='<div class="empty">'+(e.status===404?'Ссылка не найдена. Попроси у старосты новую.':esc(e.message||'Не получилось загрузить'))+'</div>';});
+    function marks(){return Promise.all(monthsOfTerm().map(function(m){return api('student',{g:gid,t:sk.tag,m:m}).then(function(r){return Promise.all(Object.keys(r.items).map(function(k){return dec(sk.key,r.items[k]).catch(function(){return null;});}));});}));}
+    var known=(store().students||[]).some(function(s){return s.gid===gid&&s.t===token;});
+    return Promise.all([profile,known?marks():profile.then(function(){return opening===routeID?marks():[];})]).then(function(r){
+      if(opening!==routeID)return;
+      var L=r[1].flat().filter(Boolean);L.sort(function(a,b){return (b.d+b.t).localeCompare(a.d+a.t);});drawStudent(r[0],L);});
+  }).catch(function(e){if(opening===routeID)app.innerHTML='<div class="empty">'+(e.status===404?'Ссылка не найдена. Попроси у старосты новую.':esc(e.message||'Не получилось загрузить'))+'</div>';});
 }
 function drawStudent(card,L){
   var c={p:0,a:0,e:0,l:0,r:0};L.forEach(function(x){if(c[x.m]!=null)c[x.m]++;});var cr={};L.forEach(function(x){if(x.m==='r')cr[x.subj]=1;});L=L.filter(function(x){return x.m!=='r';});var t=L.length,pct=t?Math.round((c.p+c.l+c.e)/t*100):0;
