@@ -98,13 +98,13 @@ jobs:
           name: android-parity-emulator-evidence
           path: qa-results/
 
-  arm64:
-    name: Android ARM64 signed private candidate
+  arm64-encrypted-qa:
+    name: Android ARM64 isolated QA (encrypted)
     if: github.ref == 'refs/heads/qa/android-ios-next'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     permissions:
-      contents: write
+      contents: read
     steps:
       - uses: actions/checkout@v5
         with:
@@ -114,57 +114,87 @@ jobs:
           distribution: temurin
           java-version: '21'
       - uses: gradle/actions/setup-gradle@v4
-      - name: Require controlled release signing
-        id: signing
-        env:
-          KEYSTORE_B64: ${{ secrets.SAFU_KEYSTORE_BASE64 }}
-          SAFU_KEYSTORE_PASSWORD: ${{ secrets.SAFU_KEYSTORE_PASSWORD }}
-          SAFU_KEY_ALIAS: ${{ secrets.SAFU_KEY_ALIAS }}
-          SAFU_KEY_PASSWORD: ${{ secrets.SAFU_KEY_PASSWORD }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$KEYSTORE_B64" || -z "$SAFU_KEYSTORE_PASSWORD" || -z "$SAFU_KEY_ALIAS" || -z "$SAFU_KEY_PASSWORD" ]]; then
-            echo '::notice::No controlled signing key configured. Private phone APK not built.'
-            echo "ready=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          umask 077
-          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/arktika-android-release.jks"
-          fingerprint=$(keytool -exportcert -keystore "$RUNNER_TEMP/arktika-android-release.jks" \
-            -storepass:env SAFU_KEYSTORE_PASSWORD -alias "$SAFU_KEY_ALIAS" | sha256sum | cut -d' ' -f1)
-          [[ "$fingerprint" != c117d21f58e84ecd50f5826cfb944ddce77a71b7f42f577ef46001d5c969622c ]]
-          echo "ready=true" >> "$GITHUB_OUTPUT"
-      - name: Fetch CA for GigaChat
-        if: steps.signing.outputs.ready == 'true'
-        run: bash android/scripts/fetch-ru-ca.sh
-      - name: Build ARM64 release
-        if: steps.signing.outputs.ready == 'true'
+      - name: Build a separately installable Android QA app
         working-directory: android
-        env:
-          SAFU_KEYSTORE_PASSWORD: ${{ secrets.SAFU_KEYSTORE_PASSWORD }}
-          SAFU_KEY_ALIAS: ${{ secrets.SAFU_KEY_ALIAS }}
-          SAFU_KEY_PASSWORD: ${{ secrets.SAFU_KEY_PASSWORD }}
-          YANDEX_MAPKIT_KEY: ${{ secrets.YANDEX_MAPKIT_KEY }}
         run: |
           set -euo pipefail
-          export SAFU_KEYSTORE="$RUNNER_TEMP/arktika-android-release.jks"
-          bash gradlew --no-daemon :app:assembleRelease
-          file=app/build/outputs/apk/release/app-arm64-v8a-release.apk
-          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$file"
-          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$file" | grep -F "native-code: 'arm64-v8a'"
-          mkdir -p "$RUNNER_TEMP/arktika-android-private"
-          cp "$file" "$RUNNER_TEMP/arktika-android-private/Arktika-19.11-154-arm64.apk"
-      - name: Create a private GitHub draft only
-        if: steps.signing.outputs.ready == 'true'
-        uses: softprops/action-gh-release@v2
+          umask 077
+          export QA_EPHEMERAL_STORE="$RUNNER_TEMP/arktika-android-qa.jks"
+          export QA_EPHEMERAL_PASS="$(openssl rand -hex 24)"
+          echo "::add-mask::$QA_EPHEMERAL_PASS"
+          trap 'rm -f "$QA_EPHEMERAL_STORE"' EXIT
+          keytool -genkeypair -keystore "$QA_EPHEMERAL_STORE" -storetype PKCS12 \
+            -storepass:env QA_EPHEMERAL_PASS -alias qa -keyalg RSA -keysize 3072 \
+            -validity 365 -dname "CN=Arktika isolated QA" > /dev/null 2>&1
+          python3 - <<'PY'
+          from pathlib import Path
+          gradle = Path("app/build.gradle.kts")
+          text = gradle.read_text()
+          package = 'applicationId = "ru.student.safuhub"'
+          abi = 'include("arm64-v8a", "armeabi-v7a")'
+          signing = '    signingConfigs {'
+          assert all(text.count(x) == 1 for x in (package, abi, signing))
+          text = text.replace(package, 'applicationId = "ru.student.safuhub.qa"').replace(abi, 'include("arm64-v8a")')
+          text = text.replace(signing, '''    signingConfigs {
+                  getByName("debug") {
+                      storeFile = file(requireNotNull(System.getenv("QA_EPHEMERAL_STORE")))
+                      storePassword = requireNotNull(System.getenv("QA_EPHEMERAL_PASS"))
+                      keyAlias = "qa"
+                      keyPassword = storePassword
+                  }''')
+          gradle.write_text(text)
+          strings = Path("app/src/main/res/values/strings.xml")
+          text = strings.read_text()
+          assert text.count('name="app_name">Арктика<') == 1
+          strings.write_text(text.replace('name="app_name">Арктика<', 'name="app_name">Арктика QA<'))
+          PY
+          bash gradlew --no-daemon :app:assembleDebug
+          apk=app/build/outputs/apk/debug/app-arm64-v8a-debug.apk
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" verify --print-certs "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/arktika-qa-badging.txt"
+          grep -F "package: name='ru.student.safuhub.qa' versionCode='154' versionName='19.11'" "$RUNNER_TEMP/arktika-qa-badging.txt"
+          grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/arktika-qa-badging.txt"
+          grep -F "application-label:'Арктика QA'" "$RUNNER_TEMP/arktika-qa-badging.txt"
+          cat > "$RUNNER_TEMP/arktika-qa-recipient.pem" <<'PEM'
+          -----BEGIN CERTIFICATE-----
+          MIIEHTCCAoWgAwIBAgIUXOfp9T7Ej4xIN9J7KrWqyn5kSP8wDQYJKoZIhvcNAQEL
+          BQAwHjEcMBoGA1UEAwwTQXJrdGlrYSBRQSBBcnRpZmFjdDAeFw0yNjEyMTAyMDE5
+          MzNaFw0yNjEyMTIyMDE5MzNaMB4xHDAaBgNVBAMME0Fya3Rpa2EgUUEgQXJ0aWZh
+          Y3QwggGiMA0GCSqGSIb3DQEBAQUAA4IBjwAwggGKAoIBgQCI6luaBId2tIZrC3Eg
+          YhxlRpzTV1Z7ZWNbB03cfP6f9ty/tHLnoK/ZbZPWHbfZqWPIoBeWbeTnCfICrxAs
+          7VaTTLQLZq8SWJbsVccpoIEBuHBLdvW/wlvpZUFG5aYDPoL+v4N9hFPvzer2v29j
+          iQyfy3rUSIQVeSUnaz49SDcT65XWncX3upvBmBqJIDqijIl94plK0mkSC+6QE9Oz
+          Qnql5pZY02xzsAN4tqPAerh5nMivz/faF33RrRO98qETD+BcnjjSn96ePt5r0xjO
+          cT0Onf2AUVcXnnf3rRNp2dOkZG1zXn3cNagAkBCwvlMHwa/U17aaT97s9X8dC8J2
+          21OM8oX1dtEDwRK88vopbixUZ9JA6vqY2ENSrmalQnD31l5DHXAwAAibBt3Wr5Pz
+          ZpWsc5xUE32CDabeE6vPC8zm47YaoQRRXyp9XAFiXYjH2U4WlaBejgEqDG6IK7Zc
+          aOmSjRbGaHOCqO7KfsQ8eUJ445cLca5HjkFqjS/+Fstlcn8CAwEAAaNTMFEwHQYD
+          VR0OBBYEFDPgVAPZsdBctucTIqXbgQXfrC6kMB8GA1UdIwQYMBaAFDPgVAPZsdBc
+          tucTIqXbgQXfrC6kMA8GA1UdEwEB/wQFMAMBAf8wDQYJKoZIhvcNAQELBQADggGB
+          AIAZCnViE4KIKf0LHQKoNMkKHsOzk6zQA+DVPBUBn6s+m8yPsNIWiTbayr9jC/xM
+          RSo0zuXNZNOAqSzTJ/OFmOsUYbUboINWGz/thYErYilH5W584NTolc7BCjiJqpcr
+          iJTItsYMuDI1F3BD0UlYeXxQuQv8eFkLjPFRnv+g0wyzcZ/OtAXToZrRspgkp51B
+          ydf7vSm9EpJU62lisgKptmXgaN9nigxiQWoMOmw3zIRzJr1/2XalBOl6rBc30tMp
+          bVYCN9YiF1pTpkOSy3thtbclXFBkj5KcylyTSrkqofGc+0v8FW6JObfKEL7g6dS7
+          +4EdwkI+R+F3T2XfI6/2vmuH+Id4cAEuR5DcGcNHHLRfmw8HBE2oAfCeG8FyGaKq
+          l/QbGIJiNvO93HZmCaSSOxeTnqmHcHY7+bOGUBY5EdwL4umDQ4Dim1iYJiXwd8PF
+          vDwltuP0Y4dxZ2iZpp+zwAmL0UsXgjX3wpC5sxfzCnHxWJwr02eJ/L1PXZZ4//RI
+          Jg==
+          -----END CERTIFICATE-----
+          PEM
+          openssl x509 -in "$RUNNER_TEMP/arktika-qa-recipient.pem" -noout -fingerprint -sha256 |
+            grep -q '1A:D0:01:17:59:45:34:16:69:5B:AC:F2:E2:9D:04:98:21:CA:BC:34:40:62:A7:28:B0:05:2B:99:F1:E2:E2:85'
+          mkdir -p "$RUNNER_TEMP/arktika-encrypted"
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$apk" \
+            -out "$RUNNER_TEMP/arktika-encrypted/Arktika-19.11-154-QA-arm64.apk.cms" \
+            "$RUNNER_TEMP/arktika-qa-recipient.pem"
+          sha256sum "$apk" | cut -d' ' -f1
+          rm -f "$apk"
+      - name: Save only the encrypted QA package
+        uses: actions/upload-artifact@v4
         with:
-          draft: true
-          tag_name: android-qa-19.11-154-${{ github.run_id }}
-          target_commitish: ${{ github.sha }}
-          name: Арктика Android 19.11 (сборка 154, проверка)
-          body: Закрытая кандидатная сборка. Проверка на физическом телефоне ещё нужна.
-          files: ${{ runner.temp }}/arktika-android-private/Arktika-19.11-154-arm64.apk
-          fail_on_unmatched_files: true
-      - name: Remove temporary signing material
-        if: always()
-        run: rm -f "$RUNNER_TEMP/arktika-android-release.jks"
+          name: arktika-android-19.11-154-arm64-qa-encrypted
+          path: ${{ runner.temp }}/arktika-encrypted/Arktika-19.11-154-QA-arm64.apk.cms
+          if-no-files-found: error
+          retention-days: 1

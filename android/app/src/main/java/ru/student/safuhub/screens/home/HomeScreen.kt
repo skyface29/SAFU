@@ -224,18 +224,6 @@ fun HomeScreen() {
             list.add(0, HomeSection.SESSION)
         }
     }
-    val drag = rememberDragReorder<HomeSection>()
-    fun moveSection(moved: HomeSection, target: HomeSection) {
-        val list = HomeSection.parse(homeOrder).toMutableList()
-        val from = list.indexOf(moved)
-        val to = list.indexOf(target)
-        if (moved == target || from < 0 || to < 0) return
-        list.removeAt(from)
-        list.add(to, moved)
-        homeOrder = HomeSection.join(list)
-        Haptics.success()
-    }
-
     val first = userName.split(" ").firstOrNull { it.isNotEmpty() } ?: ""
     val greeting = if (first.isEmpty()) Fmt.greeting else "${Fmt.greeting}, $first"
 
@@ -281,20 +269,14 @@ fun HomeScreen() {
             else -> null
         }
         visible.forEach { sec ->
-            val draggable = sec !in listOf(HomeSection.SITES, HomeSection.TILES, HomeSection.QUICK, HomeSection.RECENTS)
-            Box(Modifier.dragReorder(drag, sec, draggable) { a, b -> moveSection(a, b) }
-                .let { if (drag.target == sec && drag.dragging != null) it.graphicsLayer { alpha = 0.6f } else it }) {
-                Column {
-                    HomeBlock(sec, columns, onTab = { tab = it.raw }, onPhoto = { photo(it) }, onPlace = { place.value = it },
-                        onBoard = { boardOpen.value = it }, onTool = { activeTool.value = it }, onSubject = { openSubject.value = it },
-                        onTile = { openTile(it) }, onOpen = { open(it) }, onEdit = { editing.value = it },
-                        onHideCommute = {
-                            Haptics.tap()
-                            homeOrder = HomeSection.join(HomeSection.parse(homeOrder).filter { it != HomeSection.COMMUTE })
-                        })
-                }
-            }
-            // отдельным блоком — у кнопок своё перетаскивание, блок над ними двигается сам по себе
+            // Порядок блоков меняется в «Настроить главную». Обычная прокрутка без drag-обработчиков секций.
+            HomeBlock(sec, columns, onTab = { tab = it.raw }, onPhoto = { photo(it) }, onPlace = { place.value = it },
+                onBoard = { boardOpen.value = it }, onTool = { activeTool.value = it }, onSubject = { openSubject.value = it },
+                onTile = { openTile(it) }, onOpen = { open(it) }, onEdit = { editing.value = it },
+                onHideCommute = {
+                    Haptics.tap()
+                    homeOrder = HomeSection.join(HomeSection.parse(homeOrder).filter { it != HomeSection.COMMUTE })
+                })
             if (sec == anchor && ResourceStore.quick.isNotEmpty()) Box { QuickActions { open(it) } }
         }
 

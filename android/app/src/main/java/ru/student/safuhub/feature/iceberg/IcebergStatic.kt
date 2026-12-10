@@ -26,9 +26,11 @@ internal object IcebergStatic {
         "frame-src https://arktika-app.ru/antiplagiat/ blob: about:; " +
         "form-action 'none'; base-uri 'none'; object-src 'none'; frame-ancestors 'none'"
 
-    fun get(context: Context, request: WebResourceRequest): WebResourceResponse {
+    fun get(context: Context, request: WebResourceRequest, printRenderer: Boolean = false): WebResourceResponse {
         val raw = request.url.toString()
-        if (!IcebergPolicy.allow(raw, request.method, request.isForMainFrame)) return error(403, "Blocked")
+        val allowed = if (printRenderer) IcebergPolicy.allowPrint(raw, request.method, request.isForMainFrame)
+            else IcebergPolicy.allow(raw, request.method, request.isForMainFrame)
+        if (!allowed) return error(403, "Blocked")
         return try {
             val response = client(context).newCall(Request.Builder().url(raw.substringBefore('#')).build()).execute()
             val body = response.body
@@ -47,7 +49,10 @@ internal object IcebergStatic {
                 val encoding = if (mime.startsWith("text/")) ct?.charset(Charsets.UTF_8)?.name() ?: "UTF-8" else null
                 val headers = mutableMapOf("X-Content-Type-Options" to "nosniff")
                 if (request.isForMainFrame) {
-                    headers["Content-Security-Policy"] = CSP
+                    headers["Content-Security-Policy"] = if (printRenderer) {
+                        "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; " +
+                            "img-src data: blob:; font-src data: blob:; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+                    } else CSP
                     headers["Referrer-Policy"] = "no-referrer"
                 }
                 // WebView owns and closes the stream; closing it also closes the OkHttp body.

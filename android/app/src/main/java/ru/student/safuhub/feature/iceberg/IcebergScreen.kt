@@ -123,6 +123,23 @@ fun IcebergScreen() {
             } finally { state = state.copy(progress = null) }
         }
     }
+    fun printPdf() {
+        if (!state.loaded || state.progress != null || state.result == null) return
+        state = state.copy(progress = "Готовлю страницы PDF…", message = null)
+        scope.launch {
+            try {
+                if (!engine.printPdf(context)) {
+                    state = state.copy(message = "Для экспорта этого документа открой сайт Айсберга: там проверяется доступ к скачиванию.")
+                }
+            } catch (_: kotlinx.coroutines.TimeoutCancellationException) {
+                state = state.copy(message = "Подготовка PDF заняла слишком много времени. Попробуй сохранить DOCX.")
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (e: Exception) {
+                state = state.copy(message = e.message?.take(250) ?: "Не удалось открыть печать PDF.")
+            } finally { state = state.copy(progress = null) }
+        }
+    }
     DisposableEffect(engine) { onDispose { engine.close() } }
     Box(Modifier.testTag("iceberg.native")) {
         key(engine) {
@@ -162,9 +179,10 @@ fun IcebergScreen() {
                 }
             }
             state.result?.let { result ->
-                FormSection("Работа оформлена", footer = "Это текстовый предпросмотр. Для просмотра вёрстки и PDF открой расширенный режим.") {
+                FormSection("Работа оформлена", footer = "В окне печати можно выбрать «Сохранить как PDF».") {
                     if (result.preview.isNotBlank()) text(result.preview)
-                    else text("Готовый документ можно сохранить в DOCX.")
+                    else text("Готовый документ можно сохранить в DOCX или PDF.")
+                    button("Сохранить PDF / печать", "printer", enabled = state.loaded && state.progress == null) { printPdf() }
                     val saved = state.saved
                     if (saved == null) button("Сохранить DOCX", "arrow.down.doc", enabled = state.progress == null) { save() }
                     else {
@@ -176,8 +194,8 @@ fun IcebergScreen() {
                     }
                 }
             }
-            FormSection("Расширенный режим", footer = "Откроется сайт Айсберга. Для PDF, печати и расширенных настроек выбери файл на сайте повторно.") {
-                button("Вёрстка, PDF и печать", "printer", enabled = state.progress == null) { advanced() }
+            FormSection("Расширенный режим", footer = "Откроется сайт Айсберга. Для дополнительных настроек выбери файл на сайте повторно.") {
+                button("Дополнительные настройки", "gearshape", enabled = state.progress == null) { advanced() }
             }
         }
     }
