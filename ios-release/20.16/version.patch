@@ -1,0 +1,26 @@
+--- a/Sources/Developer.swift
++++ b/Sources/Developer.swift
+@@ -22,6 +22,10 @@
+     var id: String { version }
+ 
+     static let all: [ChangelogEntry] = [
++        ChangelogEntry(version: "20.16", items: [
++            "Айсберг переехал в «Инструменты» на главной.",
++            "Исправлен запуск оформления по СТО. Если движок не отвечает, приложение предлагает повторить.",
++        ]),
+         ChangelogEntry(version: "20.15", items: [
+             "Плашка над расписанием показывает, к какой паре приходить, в любой выбранный день с занятиями.",
+             "Айсберг открывается с главного экрана. Оформление по СТО получило собственный экран приложения.",
+--- a/project.yml
++++ b/project.yml
+@@ -14,8 +14,8 @@
+ settings:
+   base:
+     SWIFT_VERSION: "5.0"
+-    MARKETING_VERSION: "20.15"
+-    CURRENT_PROJECT_VERSION: "165"
++    MARKETING_VERSION: "20.16"
++    CURRENT_PROJECT_VERSION: "166"
+     TARGETED_DEVICE_FAMILY: "1"
+     # скорость и размер: весь модуль оптимизируется целиком, неиспользуемый код вырезается
+     SWIFT_COMPILATION_MODE: wholemodule
