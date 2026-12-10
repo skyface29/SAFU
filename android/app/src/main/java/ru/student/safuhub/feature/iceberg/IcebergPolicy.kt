@@ -4,6 +4,7 @@ import java.net.URI
 
 internal object IcebergPolicy {
     const val HOME = "https://arktika-app.ru/antiplagiat/#sto"
+    const val PRINT_PAGE = "https://arktika-app.ru/antiplagiat/sto-print.html"
     const val DOCX = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
     const val PDF = "application/pdf"
     const val INPUT_LIMIT = 24 * 1024 * 1024
@@ -31,6 +32,16 @@ internal object IcebergPolicy {
         val path = uri.rawPath.removePrefix(ROOT)
         if (path == "check-count.js" || path == "pulse.js") return false
         return path == "sto-print.html" || asset.matches(path) || vendor.matches(path)
+    }
+    private val printLibraries = setOf("vendor/jszip.min.js", "vendor/docx-preview.min.js", "vendor/paged.min.js")
+    fun allowPrint(raw: String, method: String, mainFrame: Boolean): Boolean {
+        if (method != "GET") return false
+        if (mainFrame) return raw == PRINT_PAGE
+        val uri = origin(raw) ?: return false
+        if (uri.rawFragment != null || !uri.rawPath.startsWith(ROOT)) return false
+        val path = uri.rawPath.removePrefix(ROOT)
+        return (path == "sto-print.js" && (uri.rawQuery == null || cacheKey.matches(uri.rawQuery))) ||
+            (path in printLibraries && uri.rawQuery == null)
     }
     fun outputName(value: String): String {
         val stem = value.substringBeforeLast('.', value).map {

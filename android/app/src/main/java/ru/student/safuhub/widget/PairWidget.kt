@@ -143,20 +143,20 @@ object WidgetData {
     }
 
     fun entry(now: Instant, data: ScheduleData): PairEntry {
-        val (cur, nxt) = ScheduleEngine.nowAndNext(now, data)
+        val (cur, nxt) = ScheduleEngine.nowAndNext(now, data, personalOnly = true)
         // какой день показывать списком: сегодня, а если пары кончились — ближайший учебный
         var showDay = now
-        var slots = ScheduleEngine.slots(now, data)
+        var slots = ScheduleEngine.activitySlots(now, data)
         if (slots.isEmpty() || slots.last().end <= now) {
             for (offset in 1 until 8) {
                 val d = Cal.addDays(Cal.startOfDay(now), offset)
-                val s = ScheduleEngine.slots(d, data)
+                val s = ScheduleEngine.activitySlots(d, data)
                 if (s.isNotEmpty()) { showDay = d; slots = s; break }
             }
         }
         var tomorrowInfo = ""
         val t = Cal.addDays(Cal.startOfDay(showDay), 1)
-        val ts = ScheduleEngine.slots(t, data)
+        val ts = ScheduleEngine.activitySlots(t, data)
         ts.firstOrNull()?.let { first ->
             tomorrowInfo = "${dayName(t, now)}: ${ts.size} ${pairsWord(ts.size)}, с ${hm(first.start)}"
         }
@@ -248,7 +248,7 @@ object Widgets {
     /** Следующая перерисовка: начало или конец пары, во время пары — каждые 5 минут (полоска), иначе не реже раза в час */
     private fun scheduleNext(ctx: Context, data: ScheduleData) {
         val now = Instant.now()
-        val (cur, _) = ScheduleEngine.nowAndNext(now, data)
+        val (cur, _) = ScheduleEngine.nowAndNext(now, data, personalOnly = true)
         var at = ScheduleEngine.boundaries(now, data).firstOrNull() ?: now.plusSeconds(3600)
         if (cur != null) at = minOf(at, now.plusSeconds(300))
         at = minOf(at, now.plusSeconds(3600)).plusSeconds(1)

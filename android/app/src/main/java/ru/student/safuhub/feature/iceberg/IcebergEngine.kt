@@ -193,6 +193,20 @@ internal class IcebergEngine(context: Context, private val changed: (Boolean, St
             throw IOException(response.optString("error").take(250).ifBlank { "Оформление не получилось." })
         return IcebergResult(response.optString("text").take(8000))
     }
+    /** Returns false when the website must authorize document export. */
+    suspend fun printPdf(context: Context): Boolean {
+        val meta = run(IcebergScript.META) as? JSONObject ?: throw IOException("Не удалось получить документ.")
+        if (meta.optBoolean("locked")) return false
+        val size = meta.optInt("size")
+        if (size !in 1..IcebergPolicy.OUTPUT_LIMIT) throw IOException("Размер готового файла не поддерживается.")
+        val name = IcebergPolicy.outputName(meta.optString("name"))
+        IcebergPdfPrint.open(context, name, size) { start, length ->
+            run(IcebergScript.EXPORT, JSONObject().put("start", start).put("length", length)) as? String
+                ?: throw IOException("Не удалось прочитать готовый файл.")
+        }
+        return true
+    }
+
     suspend fun save(): IcebergExport {
         val meta = run(IcebergScript.META) as? JSONObject ?: throw IOException("Не удалось получить документ.")
         if (meta.optBoolean("locked")) return IcebergExport.Site

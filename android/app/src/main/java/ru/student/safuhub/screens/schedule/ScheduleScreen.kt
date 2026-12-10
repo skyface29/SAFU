@@ -1,6 +1,7 @@
 package ru.student.safuhub.screens.schedule
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -33,6 +34,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -45,6 +47,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
@@ -75,6 +78,8 @@ import ru.student.safuhub.data.ScheduleData
 import ru.student.safuhub.data.ScheduleEngine
 import ru.student.safuhub.data.ScheduleQuery
 import ru.student.safuhub.data.ScheduleStore
+import ru.student.safuhub.data.ScheduleSubgroups
+import ru.student.safuhub.data.SubgroupState
 import ru.student.safuhub.data.StudyTask
 import ru.student.safuhub.data.TaskStore
 import ru.student.safuhub.data.WeekKey
@@ -105,8 +110,6 @@ import ru.student.safuhub.ui.design.SectionTitle
 import ru.student.safuhub.ui.design.SpinningIcon
 import ru.student.safuhub.ui.design.SubjectColor
 import ru.student.safuhub.ui.design.rememberNow
-import ru.student.safuhub.ui.design.scrollFX
-import ru.student.safuhub.ui.design.staggerIn
 import ru.student.safuhub.ui.design.strokeBorder
 import ru.student.safuhub.ui.kit.AlertAction
 import ru.student.safuhub.ui.kit.BarButton
@@ -254,6 +257,11 @@ fun ScheduleScreen() {
         ScreenHeader(weekCaption, "Пары") {
             IosMenu(items = {
                 if (data.usesRuz) {
+                    item(if (data.subgroupOnlyMine) "Подгруппы: показать стопки" else "Подгруппы: только моя",
+                        "square.stack") {
+                        val current = ScheduleStore.data
+                        ScheduleStore.data = current.copy(subgroupOnlyMine = !current.subgroupOnlyMine)
+                    }
                     item("Обновить из РУЗ", "arrow.clockwise") { AppScope.launch { ScheduleStore.sync(force = true) } }
                     if (data.ruzGroupID.isNotEmpty()) item("Открыть группу в РУЗ", "safari") { Share.url(ctx, RuzClient.timetableURL(data.ruzGroupID)) }
                     item("Коды корпусов и адреса", "building.2") { showBuildings.value = true }
@@ -412,7 +420,8 @@ private fun DaySelector(day: Int, weekOffset: Int, data: ScheduleData, onSelect:
 private fun DayContent(date: Instant, onDetail: (LessonSlot) -> Unit, onEdit: (Lesson) -> Unit) {
     val ctx = LocalContext.current
     val data = ScheduleStore.data
-    val slots = ScheduleEngine.slots(date, data)
+    val rows = remember(date, data) { ScheduleEngine.subgroupRows(date, data) }
+    val blocks = remember(rows, data.subgroupOnlyMine) { ScheduleSubgroups.blocks(rows, data.subgroupOnlyMine) }
     val today = Cal.startOfDay(Instant.now())
     val isPastUnknown = data.usesRuz && date < today && !ScheduleStore.hasEvents(date)
     fun openMap(address: String) {
@@ -421,9 +430,10 @@ private fun DayContent(date: Instant, onDetail: (LessonSlot) -> Unit, onEdit: (L
         Haptics.tap()
         Share.url(ctx, u)
     }
-    if (slots.isEmpty()) {
+    if (blocks.isEmpty()) {
         val busy = ScheduleStore.syncing || ScheduleStore.loadingWeek
         val text = when {
+            rows.isNotEmpty() -> "Другие подгруппы можно открыть через меню расписания."
             isPastUnknown -> {
                 val since = ScheduleStore.memorySince?.let { " Сейчас в памяти всё с ${Fmt.format(it, "d MMMM")}." } ?: ""
                 "РУЗ показывает только текущую и будущие недели, а приложение запоминает расписание с момента подключения. Каждая следующая неделя сохранится автоматически.$since"
@@ -435,10 +445,11 @@ private fun DayContent(date: Instant, onDetail: (LessonSlot) -> Unit, onEdit: (L
             else -> "В этот день свободно."
         }
         EmptyState(if (busy) "arrow.triangle.2.circlepath" else if (isPastUnknown) "clock.badge.questionmark" else "sun.max.fill",
-            if (busy) "Ищу в РУЗ…" else if (isPastUnknown) "Эта неделя не сохранена" else "Пар нет", text)
+            if (rows.isNotEmpty()) "У твоей подгруппы пар нет" else if (busy) "Ищу в РУЗ…" else if (isPastUnknown) "Эта неделя не сохранена" else "Пар нет", text)
     } else {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            slots.minByOrNull { it.start }?.let { FirstArrivalBadge(it) }
+            blocks.asSequence().map { it.primary }.filterNot { it.state == SubgroupState.OTHER }
+                .map { it.slot }.minByOrNull { it.start }?.let { FirstArrivalBadge(it) }
             if (!data.usesRuz && data.isArchived(date)) {
                 IconLabel("Расписание из архива: так было на этой неделе", "clock.arrow.circlepath", style = ft(Ts.caption, FontWeight.SemiBold),
                     color = Ios.secondaryLabel)
@@ -446,19 +457,103 @@ private fun DayContent(date: Instant, onDetail: (LessonSlot) -> Unit, onEdit: (L
             if (data.usesRuz && date < today) {
                 IconLabel("Из памяти приложения", "externaldrive.fill.badge.checkmark", style = ft(Ts.caption, FontWeight.SemiBold), color = Ios.secondaryLabel)
             }
-            slots.forEachIndexed { index, s ->
-                ContextMenuBox(items = {
-                    if (!data.usesRuz) item("Изменить", "pencil") { onEdit(s.lesson) }
-                    if (s.address.isNotEmpty()) {
-                        item("Яндекс Карты", "map") { openMap(s.address) }
-                        item("Google Карты", "map.fill") { Maps.googleURL(s.address)?.let { Share.url(ctx, it) } }
+            blocks.forEachIndexed { index, block ->
+                val row = block.primary
+                val slot = row.slot
+                key(date, slot.start, slot.lesson.subject, index) {
+                    var expanded by remember(row.state, data.subgroupOnlyMine) { mutableStateOf(false) }
+                    val selectTeacher: (String?) -> Unit = { teacher ->
+                        ScheduleStore.data = ScheduleStore.data.withSubgroupChoice(slot.lesson.subject, teacher)
+                        expanded = true
+                        Haptics.tap()
                     }
-                    if (!data.usesRuz) item("Удалить", "trash", destructive = true) { ScheduleStore.delete(s.lesson) }
-                }, modifier = Modifier.staggerIn(index), onClick = { Haptics.tap(); onDetail(s) }) {
-                    SlotRow(s, onMap = { openMap(s.address) })
+                    Column(Modifier.fillMaxWidth().animateContentSize(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (row.state in setOf(SubgroupState.UNSELECTED, SubgroupState.OTHER)) {
+                            Pressable({ expanded = !expanded }, Modifier.fillMaxWidth().testTag("schedule.subgroups.stack")) {
+                                Glass(18.dp, Modifier.fillMaxWidth(), interactive = true) {
+                                    Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        SfIcon("square.stack", size = 17.dp, tint = Ios.secondaryLabel)
+                                        Column(Modifier.weight(1f)) {
+                                            Text(slot.lesson.subject, style = ft(Ts.subheadline, FontWeight.SemiBold), color = Ios.label)
+                                            val hint = if (row.state == SubgroupState.OTHER) "Другая подгруппа" else "Выбрать подгруппу"
+                                            Text("${hm(slot.start)} · $hint", style = ft(Ts.caption), color = Ios.secondaryLabel)
+                                        }
+                                        SfIcon(if (expanded) "chevron.up" else "chevron.down", size = 13.dp, tint = Ios.secondaryLabel)
+                                    }
+                                }
+                            }
+                        } else {
+                            ScheduleDaySlot(slot, data.usesRuz, { openMap(it) }, onDetail, onEdit)
+                        }
+                        if (block.stack && row.state == SubgroupState.MINE) {
+                            Row(
+                                Modifier.fillMaxWidth().clickable { expanded = !expanded }
+                                    .testTag("schedule.subgroups.stack").padding(horizontal = 12.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp),
+                            ) {
+                                SfIcon("square.stack", size = 15.dp, tint = Ios.secondaryLabel)
+                                Text("Другие подгруппы", style = ft(Ts.caption), color = Ios.secondaryLabel, modifier = Modifier.weight(1f))
+                                SfIcon(if (expanded) "chevron.up" else "chevron.down", size = 13.dp, tint = Ios.secondaryLabel)
+                            }
+                        }
+                        if (!expanded && block.stack) {
+                            Box(Modifier.fillMaxWidth().padding(horizontal = 18.dp).height(3.dp)
+                                .background(Ios.secondaryLabel.copy(alpha = 0.18f), RoundedCornerShape(4.dp)))
+                        }
+                        if (expanded && block.stack) {
+                            block.cards.forEach { option ->
+                                ScheduleDaySlot(option.slot, data.usesRuz, { openMap(it) }, onDetail, onEdit)
+                            }
+                            if (row.choices.isNotEmpty()) {
+                                IosMenu(items = {
+                                    row.choices.forEach { teacher ->
+                                        val checked = ScheduleSubgroups.key(teacher) ==
+                                            data.subgroupChoice(slot.lesson.subject)?.let(ScheduleSubgroups::key)
+                                        item(teacher, if (checked) "checkmark" else "person") { selectTeacher(teacher) }
+                                    }
+                                    if (data.subgroupChoice(slot.lesson.subject) != null) {
+                                        item("Сбросить выбор", "arrow.uturn.backward") { selectTeacher(null) }
+                                    }
+                                }, modifier = Modifier.testTag("schedule.subgroups.choose")) {
+                                    Text("Моя подгруппа…", style = ft(Ts.subheadline, FontWeight.SemiBold), color = Brand.color,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp))
+                                }
+                            }
+                        }
+                        if (!block.stack && row.state == SubgroupState.MINE && row.choices.isNotEmpty()) {
+                            IosMenu(items = {
+                                row.choices.forEach { teacher ->
+                                    val checked = ScheduleSubgroups.key(teacher) == data.subgroupChoice(slot.lesson.subject)?.let(ScheduleSubgroups::key)
+                                    item(teacher, if (checked) "checkmark" else "person") { selectTeacher(teacher) }
+                                }
+                                item("Сбросить выбор", "arrow.uturn.backward") { selectTeacher(null) }
+                            }, modifier = Modifier.testTag("schedule.subgroups.choose")) {
+                                Text("Моя подгруппа", style = ft(Ts.caption, FontWeight.SemiBold), color = Brand.color,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp))
+                            }
+                        }
+                    }
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun ScheduleDaySlot(slot: LessonSlot, usesRuz: Boolean, onMap: (String) -> Unit,
+                            onDetail: (LessonSlot) -> Unit, onEdit: (Lesson) -> Unit) {
+    val context = LocalContext.current
+    ContextMenuBox(items = {
+        if (!usesRuz) item("Изменить", "pencil") { onEdit(slot.lesson) }
+        if (slot.address.isNotEmpty()) {
+            item("Яндекс Карты", "map") { onMap(slot.address) }
+            item("Google Карты", "map.fill") { Maps.googleURL(slot.address)?.let { Share.url(context, it) } }
+        }
+        if (!usesRuz) item("Удалить", "trash", destructive = true) { ScheduleStore.delete(slot.lesson) }
+    }, onClick = { Haptics.tap(); onDetail(slot) }) {
+        SlotRow(slot, onMap = { onMap(slot.address) })
     }
 }
 
@@ -491,7 +586,7 @@ private fun FirstArrivalBadge(slot: LessonSlot) {
 
 @Composable
 private fun BellsCard() {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.scrollFX()) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionTitle("Звонки")
         Glass(22.dp, Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

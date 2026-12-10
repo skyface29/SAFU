@@ -14,28 +14,29 @@ android {
         applicationId = "ru.student.safuhub"
         minSdk = 26
         targetSdk = 36
-        versionCode = 153
-        versionName = "19.10"
+        versionCode = 154
+        versionName = "19.11"
         val yandexKey = (project.findProperty("YANDEX_MAPKIT_KEY") as String?)
             ?: System.getenv("YANDEX_MAPKIT_KEY") ?: ""
         resValue("string", "yandex_mapkit_key", yandexKey)
     }
 
+    val privateKeystore = System.getenv("SAFU_KEYSTORE")?.takeIf { it.isNotBlank() }
     signingConfigs {
-        // Своя подпись — из секретов GitHub (SAFU_KEYSTORE и пароли). Без них — открытый ключ сборки из репозитория:
-        // обновления ставятся поверх, но подписать APK этим ключом может любой.
-        create("release") {
-            storeFile = file(System.getenv("SAFU_KEYSTORE") ?: "safu-ci.jks")
-            storePassword = System.getenv("SAFU_KEYSTORE_PASSWORD") ?: "safu-ci-public"
-            keyAlias = System.getenv("SAFU_KEY_ALIAS") ?: "safu"
-            keyPassword = System.getenv("SAFU_KEY_PASSWORD") ?: "safu-ci-public"
+        if (privateKeystore != null) {
+            create("release") {
+                storeFile = file(privateKeystore)
+                storePassword = System.getenv("SAFU_KEYSTORE_PASSWORD")
+                keyAlias = System.getenv("SAFU_KEY_ALIAS")
+                keyPassword = System.getenv("SAFU_KEY_PASSWORD")
+            }
         }
     }
 
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+            if (privateKeystore != null) signingConfig = signingConfigs.getByName("release")
         }
     }
 

@@ -158,7 +158,7 @@ object LiveLesson {
 
     fun state(data: ScheduleData): LiveState? {
         val now = Instant.now()
-        val (cur, nxt) = ScheduleEngine.nowAndNext(now, data)
+        val (cur, nxt) = ScheduleEngine.nowAndNext(now, data, personalOnly = true)
         var main: LessonSlot? = cur
         var isNow = true
         if (main == null && nxt != null && (always || nxt.start.epochSecond - now.epochSecond < 90 * 60)) {
@@ -166,7 +166,7 @@ object LiveLesson {
             isNow = false
         }
         val s = main ?: return null
-        val next = if (isNow) nxt else ScheduleEngine.nowAndNext(s.start.plusSeconds(60), data).second
+        val next = if (isNow) nxt else ScheduleEngine.nowAndNext(s.start.plusSeconds(60), data, personalOnly = true).second
         val sameDayNext = next?.takeIf { Cal.isSameDay(it.start, s.start) }
         return LiveState(s.lesson.subject, s.lesson.kind, s.lesson.room, s.address, s.lesson.teacher, s.start, s.end, isNow,
             s.lesson.pair, sameDayNext?.lesson?.subject ?: "", sameDayNext?.lesson?.room ?: "", sameDayNext?.start,

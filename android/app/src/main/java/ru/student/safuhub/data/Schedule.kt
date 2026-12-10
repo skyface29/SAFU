@@ -79,8 +79,27 @@ data class ScheduleData(
     val syncInfo: String = "",
     /** Мой преподаватель по предмету (для подгрупп): «Иностранный язык» → «Астахова» */
     val teacherPrefs: Map<String, String> = defaultTeacherPrefs,
+    val subgroupOnlyMine: Boolean = false,
+    val subgroupChoicesByGroup: Map<String, Map<String, String>> = emptyMap(),
 ) {
     val usesRuz: Boolean get() = source == 1
+
+    private val subgroupScope: String
+        get() = "$ruzInstitution:" + ScheduleSubgroups.key(ruzGroupNumber.ifBlank { ruzGroupID })
+
+    internal fun subgroupChoice(subject: String): String? =
+        subgroupChoicesByGroup[subgroupScope]?.get(ScheduleSubgroups.key(subject))
+
+    internal fun withSubgroupChoice(subject: String, teacher: String?): ScheduleData {
+        val key = ScheduleSubgroups.key(subject)
+        if (!usesRuz || key.isEmpty()) return this
+        val choices = subgroupChoicesByGroup[subgroupScope].orEmpty().toMutableMap()
+        if (teacher.isNullOrBlank() || ScheduleSubgroups.key(teacher).isEmpty()) choices.remove(key)
+        else choices[key] = teacher.trim()
+        val byGroup = subgroupChoicesByGroup.toMutableMap()
+        if (choices.isEmpty()) byGroup.remove(subgroupScope) else byGroup[subgroupScope] = choices
+        return copy(subgroupChoicesByGroup = byGroup)
+    }
 
     /** Предпочтение для предмета (совпадение по началу названия, без учёта регистра) */
     fun teacherPref(subject: String): String? {
@@ -251,10 +270,19 @@ object ScheduleEngine {
     /** Пары дня (кешируются, пока расписание не изменилось) */
     fun slots(day: Instant, data: ScheduleData): List<LessonSlot> = ScheduleCache.slots(Cal.startOfDay(day), data)
 
-    fun computeSlots(day: Instant, data: ScheduleData): List<LessonSlot> {
+    internal fun subgroupRows(day: Instant, data: ScheduleData): List<SubgroupRow> {
+        if (!data.usesRuz) return slots(day, data).map { SubgroupRow(it, SubgroupState.ORDINARY, emptyList()) }
+        val raw = ScheduleCache.rawSlots(Cal.startOfDay(day), data)
+        return ScheduleSubgroups.rows(raw, ScheduleCache.subgroupRoster(data), data::subgroupChoice)
+    }
+
+    fun activitySlots(day: Instant, data: ScheduleData): List<LessonSlot> =
+        ScheduleSubgroups.personal(subgroupRows(day, data))
+
+    fun computeSlots(day: Instant, data: ScheduleData, includeAllSubgroups: Boolean = false): List<LessonSlot> {
         if (data.usesRuz) {
             val dayStart = Cal.startOfDay(day)
-            return ScheduleCache.ruzEvents(dayStart, data)
+            val rawSlots = ScheduleCache.ruzEvents(dayStart, data)
                 .mapNotNull { raw ->
                     // старые сохранённые пары тоже чистим от «Ссылка на курс…»
                     val c = ScheduleCache.clean(raw.subject)
@@ -266,7 +294,7 @@ object ScheduleEngine {
                     // коды корпусов РУЗ («А-НСД17/1405») → аудитория + нормальный адрес
                     val loc = AddressFormat.decode(e.room, e.address, data.buildings)
                     var teacher = e.teacher
-                    if (teacher.isEmpty()) data.teacherPref(e.subject)?.let { teacher = it }
+                    if (!includeAllSubgroups && teacher.isEmpty()) data.teacherPref(e.subject)?.let { teacher = it }
                     LessonSlot(
                         lesson = Lesson(subject = e.subject, kind = e.kind, weekday = weekday(e.start), pair = Bells.pair(e.start),
                             room = loc.first, building = loc.second, teacher = teacher),
@@ -274,7 +302,7 @@ object ScheduleEngine {
                         displayPair = if (ScheduleMirror.mirrorOnly(data.ruzInstitution)) null else Bells.confirmedPair(e.start),
                     )
                 }
-                .filterMySubgroup(data)
+            return if (includeAllSubgroups) rawSlots else rawSlots.filterMySubgroup(data)
         }
         val wd = weekday(day)
         if (wd > 6) return emptyList()
@@ -293,12 +321,12 @@ object ScheduleEngine {
         }.sortedBy { it.start }
     }
 
-    fun nowAndNext(date: Instant, data: ScheduleData): Pair<LessonSlot?, LessonSlot?> {
+    fun nowAndNext(date: Instant, data: ScheduleData, personalOnly: Boolean = false): Pair<LessonSlot?, LessonSlot?> {
         var current: LessonSlot? = null
         var next: LessonSlot? = null
         for (offset in 0 until 8) {
             val day = Cal.addDays(Cal.startOfDay(date), offset)
-            for (s in slots(day, data)) {
+            for (s in if (personalOnly) activitySlots(day, data) else slots(day, data)) {
                 if (s.start <= date && date < s.end) current = s
                 else if (s.start > date && next == null) next = s
             }
@@ -365,6 +393,8 @@ object ScheduleCache {
     private var token: Int? = null
     private var lastRef: ScheduleData? = null
     private val days = HashMap<Instant, List<LessonSlot>>()
+    private val rawDays = HashMap<Instant, List<LessonSlot>>()
+    private var subgroupRoster: Map<String, Map<String, String>>? = null
     private val ranges = HashMap<String, List<LessonSlot>>()
     private var dayIndex: Map<Instant, List<RuzEvent>>? = null
     private val teachMemo = HashMap<String, Boolean>()
@@ -373,7 +403,7 @@ object ScheduleCache {
     private fun fingerprint(d: ScheduleData): Int {
         var h = 17
         fun mix(x: Any?) { h = h * 31 + (x?.hashCode() ?: 0) }
-        mix(d.source); mix(d.ruzInstitution); mix(d.semesterStart); mix(d.lastSync); mix(d.ruzGroupID); mix(d.teacherPrefs)
+        mix(d.source); mix(d.ruzInstitution); mix(d.semesterStart); mix(d.lastSync); mix(d.ruzGroupID); mix(d.ruzGroupNumber); mix(d.teacherPrefs)
         mix(d.buildings); mix(d.lessons); mix(d.history.size)
         val ev = d.ruzEvents
         mix(ev.size)
@@ -394,6 +424,8 @@ object ScheduleCache {
         if (t != token) {
             token = t
             days.clear()
+            rawDays.clear()
+            subgroupRoster = null
             ranges.clear()
             dayIndex = null
             teachMemo.clear()
@@ -421,6 +453,17 @@ object ScheduleCache {
         if (days.size > 800) days.clear()
         days[dayStart] = result
         result
+    }
+
+    internal fun rawSlots(day: Instant, data: ScheduleData): List<LessonSlot> = synchronized(lock) {
+        sync(data)
+        if (rawDays.size > 800) rawDays.clear()
+        rawDays.getOrPut(day) { ScheduleEngine.computeSlots(day, data, includeAllSubgroups = true) }
+    }
+
+    internal fun subgroupRoster(data: ScheduleData): Map<String, Map<String, String>> = synchronized(lock) {
+        sync(data)
+        subgroupRoster ?: ScheduleSubgroups.roster(data.ruzEvents).also { subgroupRoster = it }
     }
 
     fun ruzEvents(dayStart: Instant, data: ScheduleData): List<RuzEvent> = synchronized(lock) {
