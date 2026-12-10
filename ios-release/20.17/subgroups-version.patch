@@ -1,0 +1,26 @@
+--- a/Sources/Developer.swift
++++ b/Sources/Developer.swift
+@@ -22,6 +22,10 @@
+     var id: String { version }
+ 
+     static let all: [ChangelogEntry] = [
++        ChangelogEntry(version: "20.17", items: [
++            "Выбирай свою подгруппу прямо в «Парах»: можно скрыть остальные или оставить их без выделения.",
++            "Live Activity показывает только твою подгруппу и общие пары.",
++        ]),
+         ChangelogEntry(version: "20.16", items: [
+             "Айсберг переехал в «Инструменты» на главной.",
+             "Исправлен запуск оформления по СТО. Если движок не отвечает, приложение предлагает повторить.",
+--- a/project.yml
++++ b/project.yml
+@@ -14,8 +14,8 @@
+ settings:
+   base:
+     SWIFT_VERSION: "5.0"
+-    MARKETING_VERSION: "20.16"
+-    CURRENT_PROJECT_VERSION: "166"
++    MARKETING_VERSION: "20.17"
++    CURRENT_PROJECT_VERSION: "167"
+     TARGETED_DEVICE_FAMILY: "1"
+     # скорость и размер: весь модуль оптимизируется целиком, неиспользуемый код вырезается
+     SWIFT_COMPILATION_MODE: wholemodule
