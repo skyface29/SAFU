@@ -1,0 +1,197 @@
+--- a/Sources/Extras.swift
++++ b/Sources/Extras.swift
+@@ -5,61 +5,94 @@
+ 
+ // MARK: - Live Activity: текущая/следующая пара на экране блокировки и в Dynamic Island
+ 
++/// Pure selection over already validated subgroup slots; both slots are drawn
++/// from the same feed so an unresolved subgroup never reaches the widget fallback.
++private enum LivePairSelection {
++    static func select(at now: Date, always: Bool, calendar: Calendar,
++                       slots: (Date) -> [LessonSlot]) -> (main: LessonSlot, isNow: Bool, next: LessonSlot?)? {
++        let today = calendar.startOfDay(for: now)
++        for offset in 0..<8 {
++            guard let day = calendar.date(byAdding: .day, value: offset, to: today) else { continue }
++            let sorted = slots(day).sorted { $0.start < $1.start }
++            if offset == 0, let current = sorted.last(where: { $0.start <= now && now < $0.end }) {
++                return (current, true, sorted.first(where: { $0.start >= current.end }))
++            }
++            if let upcoming = sorted.first(where: { $0.start > now }) {
++                guard always || upcoming.start.timeIntervalSince(now) < 90 * 60 else { return nil }
++                return (upcoming, false, sorted.first(where: { $0.start >= upcoming.end }))
++            }
++        }
++        return nil
++    }
++}
++
+ enum LiveActivityManager {
+     static var enabled: Bool { UserDefaults.standard.object(forKey: "live.enabled") as? Bool ?? true }
+     /// Висеть всегда: даже когда сегодня пар нет — показывать следующую (хоть в понедельник)
+     static var always: Bool { UserDefaults.standard.object(forKey: "live.always") as? Bool ?? true }
+ 
+     static func update(data: ScheduleData) {
+-        guard ActivityAuthorizationInfo().areActivitiesEnabled else { return }
+-        let now = Date()
+-        let r = ScheduleEngine.nowAndNext(at: now, data: data)
++        DispatchQueue.main.async { PairActivityDelivery.shared.enqueue(data) }
++    }
++}
+ 
+-        var main: LessonSlot? = r.current
+-        var isNow = true
+-        if main == nil, let n = r.next, always || n.start.timeIntervalSince(now) < 90 * 60 {
+-            main = n
+-            isNow = false
++/// ActivityKit writes are async. Keep a single writer so a slow previous
++/// subgroup update cannot finish after a newer selection and replace it.
++@MainActor
++private final class PairActivityDelivery {
++    static let shared = PairActivityDelivery()
++    private var pending: ScheduleData?
++    private var worker: Task<Void, Never>?
++
++    func enqueue(_ data: ScheduleData) {
++        pending = data
++        guard worker == nil else { return }
++        worker = Task {
++            while let data = pending {
++                pending = nil
++                await deliver(data)
++            }
++            worker = nil
+         }
++    }
+ 
+-        guard enabled, let s = main else {
+-            endAll()
++    private func deliver(_ data: ScheduleData) async {
++        let existing = Activity<PairActivityAttributes>.activities
++        let now = Date()
++        guard LiveActivityManager.enabled, ActivityAuthorizationInfo().areActivitiesEnabled,
++              let selected = LivePairSelection.select(at: now, always: LiveActivityManager.always,
++                                                       calendar: .current, slots: {
++                  ScheduleEngine.activitySlots(on: $0, data: data)
++              }) else {
++            for activity in existing { await activity.end(nil, dismissalPolicy: .immediate) }
+             return
+         }
+ 
+-        let next: LessonSlot? = isNow
+-            ? r.next
+-            : ScheduleEngine.nowAndNext(at: s.start.addingTimeInterval(60), data: data).next
+-        let sameDayNext = next.flatMap { Calendar.current.isDate($0.start, inSameDayAs: s.start) ? $0 : nil }
+-
++        let s = selected.main
++        let next = selected.next
+         let state = PairActivityAttributes.ContentState(
+             subject: s.lesson.subject, kind: s.lesson.kind, room: s.lesson.room, address: s.address,
+-            teacher: s.lesson.teacher, start: s.start, end: s.end, isNow: isNow, pair: s.lesson.pair,
+-            nextSubject: sameDayNext?.lesson.subject ?? "", nextRoom: sameDayNext?.lesson.room ?? "",
+-            nextStart: sameDayNext?.start,
++            teacher: s.lesson.teacher, start: s.start, end: s.end, isNow: selected.isNow, pair: s.displayPair ?? 0,
++            nextSubject: next?.lesson.subject ?? "", nextRoom: next?.lesson.room ?? "",
++            nextStart: next?.start,
++            nextAddress: next?.address, nextTeacher: next?.lesson.teacher, nextKind: next?.lesson.kind,
++            nextEnd: next?.end, nextPair: next?.displayPair,
+             theme: UserDefaults.standard.string(forKey: "live.theme") ?? LiveTheme.night.rawValue,
+             layout: UserDefaults.standard.string(forKey: "live.layout") ?? LiveLayout.full.rawValue,
+             island: UserDefaults.standard.string(forKey: "live.island") ?? "timer")
+-        let content = ActivityContent(state: state, staleDate: isNow ? s.end : s.start,
+-                                      relevanceScore: isNow ? 100 : 50)
+-
+-        let existing = Activity<PairActivityAttributes>.activities
+-        Task {
+-            if let a = existing.first {
+-                await a.update(content)
+-                for extra in existing.dropFirst() { await extra.end(nil, dismissalPolicy: .immediate) }
+-            } else {
+-                _ = try? Activity.request(attributes: PairActivityAttributes(group: data.ruzGroupNumber),
+-                                          content: content, pushType: nil)
+-            }
++        let content = ActivityContent(state: state, staleDate: selected.isNow ? s.end : s.start,
++                                      relevanceScore: selected.isNow ? 100 : 50)
++        let group = data.ruzGroupNumber
++        // Attributes are immutable. Recreate an activity when the group changes.
++        let matching = existing.first { $0.attributes.group == group }
++        for activity in existing where activity.id != matching?.id {
++            await activity.end(nil, dismissalPolicy: .immediate)
+         }
+-    }
+-
+-    static func endAll() {
+-        let all = Activity<PairActivityAttributes>.activities
+-        guard !all.isEmpty else { return }
+-        Task {
+-            for a in all { await a.end(nil, dismissalPolicy: .immediate) }
++        guard pending == nil else { return }
++        if let matching {
++            if matching.content.state != state { await matching.update(content) }
++        } else {
++            _ = try? Activity.request(attributes: PairActivityAttributes(group: group), content: content, pushType: nil)
+         }
+     }
+ }
+--- a/Shared/PairActivity.swift
++++ b/Shared/PairActivity.swift
+@@ -17,6 +17,11 @@
+         var nextSubject: String
+         var nextRoom: String
+         var nextStart: Date?
++        var nextAddress: String? = nil
++        var nextTeacher: String? = nil
++        var nextKind: String? = nil
++        var nextEnd: Date? = nil
++        var nextPair: Int? = nil
+         /// Оформление: тема и размер (выбираются в Профиле)
+         var theme: String = "night"
+         var layout: String = "full"
+@@ -31,6 +36,7 @@
+ extension PairActivityAttributes.ContentState {
+     private enum K: String, CodingKey {
+         case subject, kind, room, address, teacher, start, end, isNow, pair, nextSubject, nextRoom, nextStart, theme, layout, island
++        case nextAddress, nextTeacher, nextKind, nextEnd, nextPair
+     }
+ 
+     public init(from decoder: Decoder) throws {
+@@ -47,6 +53,11 @@
+         nextSubject = try c.decodeIfPresent(String.self, forKey: .nextSubject) ?? ""
+         nextRoom = try c.decodeIfPresent(String.self, forKey: .nextRoom) ?? ""
+         nextStart = try c.decodeIfPresent(Date.self, forKey: .nextStart)
++        nextAddress = try c.decodeIfPresent(String.self, forKey: .nextAddress)
++        nextTeacher = try c.decodeIfPresent(String.self, forKey: .nextTeacher)
++        nextKind = try c.decodeIfPresent(String.self, forKey: .nextKind)
++        nextEnd = try c.decodeIfPresent(Date.self, forKey: .nextEnd)
++        nextPair = try c.decodeIfPresent(Int.self, forKey: .nextPair)
+         theme = try c.decodeIfPresent(String.self, forKey: .theme) ?? "night"
+         layout = try c.decodeIfPresent(String.self, forKey: .layout) ?? "full"
+         island = try c.decodeIfPresent(String.self, forKey: .island) ?? "timer"
+@@ -66,15 +77,23 @@
+         if now >= s.end, let next = s.nextStart, !s.nextSubject.isEmpty {
+             s.subject = s.nextSubject
+             s.room = s.nextRoom
+-            s.kind = ""
+-            s.teacher = ""
++            s.address = s.nextAddress ?? ""
++            s.kind = s.nextKind ?? ""
++            s.teacher = s.nextTeacher ?? ""
+             s.start = next
+-            s.end = next.addingTimeInterval(95 * 60)
+-            s.isNow = now >= next
+-            s.pair = s.pair > 0 ? s.pair + 1 : 0
++            // Old activities did not carry an end time. Keep their timer readable,
++            // but never reuse the previous lesson's address or guess its successor's number.
++            s.end = s.nextEnd ?? next.addingTimeInterval(95 * 60)
++            s.isNow = now >= next && now < s.end
++            s.pair = s.nextPair ?? 0
+             s.nextSubject = ""
+             s.nextRoom = ""
+             s.nextStart = nil
++            s.nextAddress = nil
++            s.nextTeacher = nil
++            s.nextKind = nil
++            s.nextEnd = nil
++            s.nextPair = nil
+         }
+         return s
+     }
