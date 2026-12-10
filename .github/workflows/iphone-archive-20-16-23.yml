@@ -163,7 +163,7 @@ jobs:
                   assert 'Payload/SAFU.app/_CodeSignature/CodeResources' not in ipa.namelist()
                   assert 'Payload/SAFU.app/embedded.mobileprovision' not in ipa.namelist()
           
-          existing = {r['tag_name']:r for r in json.loads(run('gh','api','--paginate','--slurp',f'repos/{repo}/releases?per_page=100'))[0]}
+          existing = {r['tag_name']:r for page in json.loads(run('gh','api','--paginate','--slurp',f'repos/{repo}/releases?per_page=100')) for r in page}
           with tempfile.TemporaryDirectory() as d:
               pending = []
               for a in data:
