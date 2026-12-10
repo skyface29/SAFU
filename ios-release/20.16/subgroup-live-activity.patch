@@ -114,7 +114,7 @@
 +        let group = data.ruzGroupNumber
 +        // Attributes are immutable. Recreate an activity when the group changes.
 +        let matching = existing.first { $0.attributes.group == group }
-+        for activity in existing where activity.id != matching?.id {
++        for activity in existing where activity !== matching {
 +            await activity.end(nil, dismissalPolicy: .immediate)
          }
 -    }
