@@ -76,12 +76,27 @@ function takeCheckIngress(now) {
 const parseDay = v => { try { const o = JSON.parse(v || '{}'); return { n: +o.n || 0, f: +o.f || 0, k: o.k && typeof o.k === 'object' ? o.k : {} }; } catch (e) { return { n: 0, f: 0, k: {} }; } };
 /** Статистика СТО для админки: всего, сегодня и по дням за две недели. */
 async function stoStats(db, now) {
-  const days = [];
-  for (let d = 13; d >= 0; d--) { const key = new Date(now + MSK - d * 864e5).toISOString().slice(0, 10); days.push({ day: key, ...parseDay(await db.getKv('sto.d.' + key)) }); }
-  const kinds = {}; for (const d of days) for (const [k, v] of Object.entries(d.k)) kinds[k] = (kinds[k] || 0) + v;
-  return { total: +(await db.getKv('sto.count')) || 0, fixed: +(await db.getKv('sto.fixed')) || 0, today: days[days.length - 1], days, kinds };
+  const dates = Array.from({length:14}, (_,i)=>new Date(now + MSK - (13-i) * 864e5).toISOString().slice(0,10));
+  const keys=['sto.count','sto.fixed',...dates.map(d=>'sto.d.'+d)];
+  const values=await db.getKvMany(keys);
+  const days=dates.map(day=>({day,...parseDay(values.get('sto.d.'+day))}));
+  const kinds=Object.create(null);
+  for(const d of days)for(const [k,v] of Object.entries(d.k)){
+    if(/^[a-z]{2,12}$/.test(k)&&Number.isSafeInteger(v)&&v>0)kinds[k]=(kinds[k]||0)+v;
+  }
+  return {total:+values.get('sto.count')||0,fixed:+values.get('sto.fixed')||0,today:days.at(-1),days,kinds};
 }
-let stoCache = null;
+let stoCache = null, stoPending = null;
+async function getStoStats(db, now) {
+  if(stoCache && now >= stoCache.at && now-stoCache.at < 120e3)return stoCache.v;
+  if(!stoPending){
+    stoPending=stoStats(db,now).then(v=>{
+      stoCache={at:now,v};
+      return v;
+    }).catch(()=>stoCache?.v ?? null).finally(()=>{stoPending=null;});
+  }
+  return stoPending;
+}
 const HOUR = 3600e3, MSK = 3 * HOUR, KEEP_HOURS = 24 * 35;
 
 function cors(origin) {
@@ -401,6 +416,7 @@ async function handle(method, body, headers, db, now = Date.now(), context = nul
   if (method === 'GET') {
     if (!isAdmin(headers)) return [403, { error: 'Нужен пароль администратора.' }];
     const c = clock(now);
+    const stoP = getStoStats(db, now);
     const res = await db.stats(c);
     if (Math.random() < 0.05) db.purge(c.h - KEEP_HOURS).catch(() => {});   // изредка чистим старое
     let usage = null, usageError = null, usageStatus = 'not_configured';
@@ -414,9 +430,8 @@ async function handle(method, body, headers, db, now = Date.now(), context = nul
       }
     }
     const cfg = await getConfig(db, now);
-    // статистику СТО пересчитываем не чаще раза в 2 минуты: это 16 чтений из базы
-    if (!stoCache || now - stoCache.at > 120e3) { try { stoCache = { at: now, v: await stoStats(db, now) }; } catch (e) { stoCache = { at: now, v: null }; } }
-    return [200, { now, ...res, usage, usageError, usageStatus, banner: liveBanner(cfg, now), sto: stoCache.v,
+    const sto = await stoP;
+    return [200, { now, ...res, usage, usageError, usageStatus, banner: liveBanner(cfg, now), sto,
       can: { dispatch: !!process.env.GH_TOKEN, billing: !!(process.env.BILLING_BUCKET || '').trim() } }];
   }
   return [405, { error: 'Метод не поддерживается.' }];
@@ -457,6 +472,7 @@ function memoryDb() {
       }
       return { n, recorded: true };
     },
+    async getKvMany(keys) { return new Map(keys.map(k=>[k,kv.get(k)])); },
     async getKv(k) { return kv.get(k) || null; },
     async setKv(k, v) { kv.set(k, v); },
   };
@@ -592,6 +608,14 @@ function ydbDb(context) {
       }
       return { n: value, recorded: rows[0].recorded };
     },
+    async getKvMany(keys) {
+      if(!keys.length || keys.length>32)throw new Error('Invalid statistics key batch size');
+      const names=keys.map((_,i)=>'$k'+i);
+      const declarations=names.map(name=>'DECLARE '+name+' AS Utf8;').join(' ');
+      const [rows]=await q(declarations+' SELECT k, v FROM admin_kv WHERE k IN ('+names.join(', ')+');',
+        Object.fromEntries(names.map((name,i)=>[name,U(keys[i])])));
+      return new Map((rows||[]).map(r=>[r.k,r.v]));
+    },
     async getKv(k) { const [rows] = await q('DECLARE $k AS Utf8; SELECT v FROM admin_kv WHERE k = $k;', { $k: U(k) }); return rows && rows[0] ? rows[0].v : null; },
     async setKv(k, v) { await q('DECLARE $k AS Utf8; DECLARE $v AS Utf8; UPSERT INTO admin_kv (k, v) VALUES ($k, $v);', { $k: U(k), $v: U(v) }); },
   };
@@ -626,4 +650,4 @@ module.exports.handler = async (event, context) => {
     return reply(500, { error: 'Статистика сейчас недоступна.' }, head);
   }
 };
-module.exports._test = { CHECK_TOTAL, CHECK_GLOBAL_DAY, CHECK_BROWSER_DAY, checkKeys, handle, memoryDb, clock, parseCsv, billingUsage, device, netPrint, resetSto: () => { stoCache = null; stoDay = ''; stoPer.clear(); } };
+module.exports._test = { CHECK_TOTAL, CHECK_GLOBAL_DAY, CHECK_BROWSER_DAY, checkKeys, handle, memoryDb, clock, parseCsv, billingUsage, device, netPrint, resetSto: () => { stoCache = null; stoPending = null; stoDay = ''; stoPer.clear(); } };
