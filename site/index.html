@@ -271,10 +271,11 @@ body { margin: 0; }
   const glyph = id => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${G[id]}</svg>`;
   const TEST = { passed: "Стресс-тест пройден", running: "Стресс-тест идёт" };
   // public — вышла, можно скачать; work — черновик новее всего вышедшего; test — черновик, который так и не вышел
-  const STATUS = { work: "В работе", test: "Тестовая сборка" };
+  const STATUS = { work: "В работе", test: "Тестовая сборка", archive: "Архивная сборка" };
   const HINT = {
     work: "собрана и проходит проверку — скачать можно будет, когда выйдет для всех",
-    test: "не выходила для всех — её изменения вошли в следующие версии"
+    test: "не выходила для всех — её изменения вошли в следующие версии",
+    archive: "предыдущая тестовая версия в открытом архиве, не последний стабильный релиз"
   };
   const PAGE = 30, GROUP = 3;
 
@@ -403,7 +404,7 @@ body { margin: 0; }
     const p = byKey(r.platform), items = r.items || [];
     const open = st.open.has(r.platform + r.version) || !!st.q, shown = open ? items : items.slice(0, 3);
     const file = (r.downloads || [])[0];
-    const chips = chipStatus(r.status) + chipTest(r.test) + (file ? `<a class="chip dim" href="${esc(file.url)}" rel="noopener">Скачать ${esc(r.version)} ↓</a>` : r.page ? `<a class="chip dim" href="${esc(r.page)}" target="_blank" rel="noopener">Релиз ↗</a>` : "");
+    const chips = chipStatus(r.status) + chipTest(r.test) + (file ? `<a class="chip dim" href="${esc(file.url)}" rel="noopener">Скачать ${esc(r.version)} ↓</a>` : r.page ? `<a class="chip dim" href="${esc(r.page)}" target="_blank" rel="noopener">Релиз ↗</a>` : "") + (r.pullRequest ? `<a class="chip dim" href="${esc(r.pullRequest)}" target="_blank" rel="noopener">PR ↗</a>` : "");
     return `<article class="entry" style="--pc: var(${p.c})">
       <div class="badge"><span class="vtag">${esc(r.version)}</span>${st.sel === "all" ? `<span class="os">${p.name}</span>` : ""}<span class="when">${when(r) || "&nbsp;"}</span></div>
       <div class="body">
@@ -443,6 +444,7 @@ body { margin: 0; }
       <div><span class="chip public">Вышла</span><span>можно скачать</span></div>
       <div>${chipStatus("work")}<span>${HINT.work}</span></div>
       <div>${chipStatus("test")}<span>${HINT.test}</span></div>
+      <div>${chipStatus("archive")}<span>${HINT.archive}</span></div>
     </section>`;
   }
 
