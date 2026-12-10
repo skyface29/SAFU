@@ -1,0 +1,699 @@
+--- a/Sources/WebScreen.swift
++++ b/Sources/WebScreen.swift
+@@ -2,7 +2,7 @@
+ import WebKit
+ import UIKit
+ 
+-final class WebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate, WKScriptMessageHandler {
++final class WebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+     let webView: WKWebView
+     @Published var canGoBack = false
+     @Published var canGoForward = false
+@@ -13,9 +13,6 @@
+     @Published var errorText: String?
+     @Published var toast: String?
+     /// Предложение сохранить пароль (показываем после успешного входа)
+-    @Published var pendingCredential: SiteCredential?
+-    private var candidate: SiteCredential?
+-    private var autoAttempts: [String: [Date]] = [:]
+ 
+     /// Главная страница ресурса — на неё откатываемся, если сохранённая страница не открылась
+     var homeURL: URL?
+@@ -26,9 +23,6 @@
+     private var navObs: [NSKeyValueObservation] = []
+     /// В истории страницы есть куда вернуться (history.length > 1), даже если сам браузер этого не видит
+     @Published var jsHistory = false
+-    /// На странице форма входа, и для сайта есть сохранённый пароль — показываем кнопку «Вставить пароль»
+-    @Published var loginUser: String?
+-    private var loginFrame: WKFrameInfo?
+     /// Сайты, которые уже один раз обновили после первой загрузки
+     private var reloadedOnce = Set<String>()
+     private var downloadNames: [ObjectIdentifier: URL] = [:]
+@@ -59,10 +53,6 @@
+         config.allowsInlineMediaPlayback = true
+         config.defaultWebpagePreferences.allowsContentJavaScript = true
+         config.preferences.javaScriptCanOpenWindowsAutomatically = true
+-        // Скрипт логинов живёт в отдельном мире WebKit: скрипты самой страницы его не видят,
+-        // не могут вызвать подстановку пароля и не могут слать сообщения от его имени
+-        config.userContentController.addUserScript(
+-            WKUserScript(source: LoginScript.source, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: .defaultClient))
+         // «Всегда светлый сайт» (включено по умолчанию): сайт получает светлую схему и в CSS тоже,
+         // иначе часть сайтов (почта) рисует светлый текст для тёмной темы на своём белом фоне
+         if UserDefaults.standard.object(forKey: "web.light") as? Bool ?? true {
+@@ -75,7 +65,6 @@
+             WKUserScript(source: ContrastFix.source, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: .defaultClient))
+         webView = WKWebView(frame: .zero, configuration: config)
+         super.init()
+-        webView.configuration.userContentController.add(WeakScriptHandler(self), contentWorld: .defaultClient, name: "safuLogin")
+         webView.navigationDelegate = self
+         webView.uiDelegate = self
+         webView.allowsBackForwardNavigationGestures = true
+@@ -91,10 +80,9 @@
+         refresh.addTarget(self, action: #selector(pullToRefresh(_:)), for: .valueChanged)
+         webView.scrollView.refreshControl = refresh
+ 
+-        // сохраняем вход каждые 20 секунд, даже если приложение потом закроют смахиванием
++        // Запоминаем положение прокрутки, пока открыт сайт.
+         saveTimer = Timer.scheduledTimer(withTimeInterval: 20, repeats: true) { [weak self] _ in
+             guard let self = self else { return }
+-            SessionKeeper.save(from: self.webView.configuration.websiteDataStore.httpCookieStore)
+             self.notePlace()
+         }
+         // ушли из приложения — запоминаем, где были на странице: в фоне iOS может выгрузить её
+@@ -234,8 +222,6 @@
+     func applyPlain(_ on: Bool) {
+         let ucc = webView.configuration.userContentController
+         ucc.removeAllUserScripts()
+-        // пароли работают в обоих режимах: скрипт входа ничего не меняет на странице, только подставляет пароль
+-        ucc.addUserScript(WKUserScript(source: LoginScript.source, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: .defaultClient))
+         webView.customUserAgent = Self.mobileUA
+         if on {
+             // набранный текст в почте не должен сливаться с фоном: только поля ввода + светлая тема сайта
+@@ -321,8 +307,6 @@
+ 
+     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+         errorText = nil
+-        loginUser = nil
+-        loginFrame = nil
+         update()
+     }
+     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { update() }
+@@ -340,94 +324,8 @@
+             courseTitle = t
+         }
+         applyRestore()
+-        // сохраняем вход, чтобы он пережил перезапуск приложения
+-        SessionKeeper.save(from: webView.configuration.websiteDataStore.httpCookieStore)
+-        offerToSaveIfLoggedIn()
+-    }
+-
+-    // MARK: логины и пароли
+-
+-    private func jsString(_ s: String) -> String {
+-        (try? JSONEncoder().encode(s)).flatMap { String(data: $0, encoding: .utf8) } ?? "\"\""
+-    }
+-
+-    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+-        // Адрес берём у WebKit, а не из сообщения страницы — подделать его нельзя.
+-        // Пароли подставляем и запоминаем только на защищённых (https) страницах.
+-        let origin = message.frameInfo.securityOrigin
+-        let host = origin.host.lowercased()
+-        guard let body = message.body as? [String: Any],
+-              let kind = body["kind"] as? String,
+-              !host.isEmpty, origin.protocol == "https" else { return }
+-        if kind == "form" {
+-            if CredentialStore.enabled, let c = CredentialStore.get(host) {
+-                loginFrame = message.frameInfo
+-                loginUser = c.user.isEmpty ? "" : c.user
+-            }
+-            autofill(host: host, frame: message.frameInfo)
+-        } else if kind == "gone" {
+-            loginUser = nil
+-            loginFrame = nil
+-            // форма входа исчезла без перезагрузки страницы — вход удался (почта и другие «одностраничные» сайты)
+-            SessionKeeper.save(from: webView.configuration.websiteDataStore.httpCookieStore)
+-            if let c = candidate, CredentialStore.get(c.host) != c {
+-                candidate = nil
+-                pendingCredential = c
+-            }
+-        } else if kind == "creds", CredentialStore.enabled {
+-            let pass = body["pass"] as? String ?? ""
+-            guard !pass.isEmpty else { return }
+-            candidate = SiteCredential(host: host, user: body["user"] as? String ?? "", pass: pass)
+-        }
+-    }
+-
+-    /// Кнопка «Вставить пароль»: подставить сохранённые логин и пароль на текущей странице
+-    func fillPasswordNow() {
+-        guard let host = webView.url?.host else { return }
+-        guard let c = CredentialStore.get(host) else {
+-            showToast("Для этого сайта пароль ещё не сохранён — войди один раз вручную")
+-            return
+-        }
+-        let js = "window.__safuFill ? window.__safuFill(\(jsString(c.user)), \(jsString(c.pass)), false) : false"
+-        webView.evaluateJavaScript(js, in: loginFrame, in: .defaultClient) { [weak self] result in
+-            if case .success(let v) = result, (v as? Bool) == true {
+-                Haptics.success()
+-            } else {
+-                DispatchQueue.main.async { self?.showToast("На этой странице нет поля для пароля") }
+-            }
+-        }
+-    }
+-
+-    private func autofill(host: String, frame: WKFrameInfo) {
+-        guard CredentialStore.enabled, let c = CredentialStore.get(host) else { return }
+-        // автонажатие «Войти» — не чаще 2 раз за 5 минут, чтобы не зациклиться при неверном пароле
+-        let recent = (autoAttempts[host] ?? []).filter { Date().timeIntervalSince($0) < 300 }
+-        let submit = CredentialStore.autoLogin && recent.count < 2
+-        if submit { autoAttempts[host] = recent + [Date()] }
+-        let js = "window.__safuFill && window.__safuFill(\(jsString(c.user)), \(jsString(c.pass)), \(submit ? "true" : "false"))"
+-        webView.evaluateJavaScript(js, in: frame, in: .defaultClient) { _ in }
+-        if submit { showToast("Вход выполняется автоматически…") }
+     }
+ 
+-    /// Если после ввода пароля страница больше не просит пароль — вход удался, предлагаем сохранить
+-    private func offerToSaveIfLoggedIn() {
+-        guard let c = candidate else { return }
+-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+-            guard let self = self else { return }
+-            self.webView.evaluateJavaScript("!!document.querySelector('input[type=\"password\"]')") { result, _ in
+-                let stillLogin = (result as? Bool) ?? false
+-                guard !stillLogin else { return }
+-                self.candidate = nil
+-                if CredentialStore.get(c.host) != c { self.pendingCredential = c }
+-            }
+-        }
+-    }
+-
+-    func saveCredential(_ c: SiteCredential) {
+-        CredentialStore.save(c)
+-        pendingCredential = nil
+-        showToast("Пароль сохранён")
+-    }
+     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+         handle(error)
+     }
+@@ -770,30 +668,17 @@
+             model.subjects = ScheduleQuery.subjects(schedule.data)
+             // Многие сайты вуза плохо поддерживают тёмную тему: текст сливается с фоном
+             model.webView.overrideUserInterfaceStyle = forceLight ? .light : .unspecified
++            WebSession.retireLegacyBackup()
+             // развернули свёрнутый сайт — страница уже открыта, ничего не перезагружаем
+             guard model.webView.url == nil else { return }
+-            // Сначала возвращаем сохранённый вход, потом открываем страницу
+             let start = model.startOverride ?? store.lastURL(for: resource) ?? homeURL
+             if WebModel.isPlain(start?.host) { model.applyPlain(true) }
+-            SessionKeeper.restore(into: model.webView.configuration.websiteDataStore.httpCookieStore) {
+-                if let u = start { model.load(u) }
+-            }
++            if let u = start { model.load(u) }
+         }
+         .onDisappear(perform: remember)
+         .sheet(item: $model.fileList) { list in
+             PageFilesSheet(list: list, model: model)
+         }
+-        .alert("Сохранить пароль?", isPresented: Binding(get: { model.pendingCredential != nil },
+-                                                         set: { if !$0 { model.pendingCredential = nil } })) {
+-            Button("Сохранить") {
+-                if let c = model.pendingCredential { model.saveCredential(c) }
+-            }
+-            Button("Не сейчас", role: .cancel) { model.pendingCredential = nil }
+-        } message: {
+-            if let c = model.pendingCredential {
+-                Text("Для \(c.host)\(c.user.isEmpty ? "" : " (\(c.user))"). В следующий раз вход будет автоматическим. Пароль хранится зашифрованно только на этом iPhone.")
+-            }
+-        }
+     }
+ 
+     private var page: some View {
+@@ -807,22 +692,6 @@
+             .overlay { if let err = model.errorText { errorView(err) } }
+             .overlay(alignment: .bottom) {
+                 VStack(spacing: 10) {
+-                    // есть форма входа и сохранённый пароль — кнопка сразу под рукой
+-                    if let user = model.loginUser {
+-                        Button {
+-                            model.fillPasswordNow()
+-                        } label: {
+-                            Label(user.isEmpty ? "Вставить пароль" : "Вставить пароль · \(user)", systemImage: "key.fill")
+-                                .font(.subheadline.weight(.semibold))
+-                                .lineLimit(1)
+-                                .foregroundStyle(.white)
+-                                .padding(.horizontal, 18)
+-                                .padding(.vertical, 12)
+-                                .background(Color.brand, in: Capsule())
+-                        }
+-                        .buttonStyle(PressableStyle())
+-                        .transition(.move(edge: .bottom).combined(with: .opacity))
+-                    }
+                     // открытый на странице файл (учебник, лекция) больше не предлагаем большой кнопкой каждый раз:
+                     // «Скачать» — в «Загрузках» на нижней панели, ещё — в меню «⋯»
+                     if let t = model.toast {
+@@ -850,7 +719,6 @@
+                 .padding(.horizontal, 16)
+                 .padding(.bottom, 14)
+             }
+-            .animation(.spring(response: 0.35, dampingFraction: 0.86), value: model.loginUser)
+             .animation(.spring(response: 0.35, dampingFraction: 0.86), value: ruzCandidate)
+             .animation(.spring(response: 0.35, dampingFraction: 0.86), value: model.errorText)
+             .animation(.spring(response: 0.35, dampingFraction: 0.86), value: model.toast)
+@@ -939,7 +807,6 @@
+ 
+     private func remember() {
+         if let u = model.webView.url { store.saveLastURL(u, for: resource) }
+-        SessionKeeper.save(from: model.webView.configuration.websiteDataStore.httpCookieStore)
+     }
+ 
+     private func close() {
+@@ -1050,11 +917,6 @@
+             }
+         }
+         Section {
+-            Button {
+-                model.fillPasswordNow()
+-            } label: {
+-                Label("Вставить пароль", systemImage: "key.fill")
+-            }
+             if let host = currentURL?.host {
+                 let plain = WebModel.isPlain(host)
+                 Button {
+--- a/Sources/ProfileView.swift
++++ b/Sources/ProfileView.swift
+@@ -33,8 +33,6 @@
+         default: return "Студент САФУ"
+         }
+     }
+-    @AppStorage("web.savePasswords") private var savePasswords = true
+-    @AppStorage("web.autoLogin") private var autoLogin = true
+     @AppStorage("notify.pairs") private var notifyPairs = true
+     @AppStorage("notify.pairMinutes") private var notifyMinutes = 10
+     @AppStorage("notify.changes") private var notifyChanges = true
+@@ -364,9 +362,6 @@
+                 }
+ 
+                 Section {
+-                    Toggle(isOn: $savePasswords) { Label("Запоминать пароли", systemImage: "key.fill") }
+-                    Toggle(isOn: $autoLogin) { Label("Входить автоматически", systemImage: "bolt.fill") }
+-                        .disabled(!savePasswords)
+                     NavigationLink {
+                         // открываются только по Face ID или код-паролю
+                         LockGate(always: true, title: "Пароли защищены", reason: "Доступ к сохранённым паролям") {
+@@ -378,7 +373,7 @@
+                 } header: {
+                     Text("Пароли и вход")
+                 } footer: {
+-                    Text("Вход на сайты сохраняется даже после перезапуска приложения, пароль на сайте подставляется сам. Список сохранённых паролей открывается только по Face ID. Пароли лежат в связке ключей iPhone, зашифрованно.")
++                    Text("На сайтах используй системное автозаполнение. Приложение не считывает пароли со страниц. Сессии сохраняются по правилам сайта.")
+                 }
+ 
+                 Section("Полезно знать") {
+@@ -711,7 +706,7 @@
+         List {
+             Section {
+                 if list.isEmpty {
+-                    Text("Пока нет. Войди на сайт внутри приложения, и оно предложит сохранить пароль.")
++                    Text("Нет паролей, сохранённых в Арктике. Для сайтов используй автозаполнение iOS.")
+                         .foregroundStyle(.secondary)
+                 }
+                 ForEach(list) { c in
+@@ -764,7 +759,7 @@
+                             isPresented: $confirmLogout, titleVisibility: .visible) {
+             Button("Выйти и удалить", role: .destructive) {
+                 CredentialStore.deleteAll()
+-                SessionKeeper.clearAll { list = [] }
++                WebSession.clearAll { list = [] }
+                 Haptics.success()
+             }
+         }
+--- a/Sources/Passwords.swift
++++ b/Sources/Passwords.swift
+@@ -23,49 +23,57 @@
+         #endif
+     }
+ 
+-    static func set(_ data: Data, for key: String) {
+-        delete(key)
+-        lock.lock(); cache[key] = data; lock.unlock()
+-        let q: [String: Any] = [
++    private static func item(_ key: String) -> [String: Any] {
++        q([
+             kSecClass as String: kSecClassGenericPassword,
+             kSecAttrService as String: service,
+-            kSecAttrAccount as String: key,
+-            kSecValueData as String: data,
+-            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+-        ]
+-        SecItemAdd(Self.q(q) as CFDictionary, nil)
++            kSecAttrAccount as String: key
++        ])
+     }
+ 
+-    static func get(_ key: String) -> Data? {
++    @discardableResult
++    static func set(_ data: Data, for key: String) -> Bool {
+         lock.lock()
+-        if let hit = cache[key] { lock.unlock(); return hit }
+-        lock.unlock()
+-        let value = read(key)
+-        lock.lock(); cache[key] = .some(value); lock.unlock()
+-        return value
++        defer { lock.unlock() }
++        let query = item(key)
++        var values: [String: Any] = [kSecValueData as String: data]
++        #if !targetEnvironment(macCatalyst)
++        values[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
++        #endif
++        // Updating in place preserves the previous credential if the write fails.
++        var status = SecItemUpdate(query as CFDictionary, values as CFDictionary)
++        if status == errSecItemNotFound {
++            status = SecItemAdd(query.merging(values) { _, value in value } as CFDictionary, nil)
++        }
++        guard status == errSecSuccess else { return false }
++        cache[key] = data
++        return true
+     }
+ 
+-    private static func read(_ key: String) -> Data? {
+-        let q: [String: Any] = [
+-            kSecClass as String: kSecClassGenericPassword,
+-            kSecAttrService as String: service,
+-            kSecAttrAccount as String: key,
++    static func get(_ key: String) -> Data? {
++        lock.lock()
++        defer { lock.unlock() }
++        if let hit = cache[key] { return hit }
++        let query = item(key).merging([
+             kSecReturnData as String: true,
+             kSecMatchLimit as String: kSecMatchLimitOne
+-        ]
+-        var out: AnyObject?
+-        guard SecItemCopyMatching(Self.q(q) as CFDictionary, &out) == errSecSuccess else { return nil }
+-        return out as? Data
++        ]) { _, value in value }
++        var result: AnyObject?
++        let status = SecItemCopyMatching(query as CFDictionary, &result)
++        if status == errSecItemNotFound { cache[key] = .some(nil) }
++        guard status == errSecSuccess, let value = result as? Data else { return nil }
++        cache[key] = value
++        return value
+     }
+ 
+-    static func delete(_ key: String) {
+-        lock.lock(); cache[key] = .some(nil); lock.unlock()
+-        let q: [String: Any] = [
+-            kSecClass as String: kSecClassGenericPassword,
+-            kSecAttrService as String: service,
+-            kSecAttrAccount as String: key
+-        ]
+-        SecItemDelete(Self.q(q) as CFDictionary)
++    @discardableResult
++    static func delete(_ key: String) -> Bool {
++        lock.lock()
++        defer { lock.unlock() }
++        let status = SecItemDelete(item(key) as CFDictionary)
++        guard status == errSecSuccess || status == errSecItemNotFound else { return false }
++        cache[key] = .some(nil)
++        return true
+     }
+ 
+     static func accounts() -> [String] {
+@@ -94,9 +102,6 @@
+ enum CredentialStore {
+     private static let prefix = "cred:"
+ 
+-    static var enabled: Bool { UserDefaults.standard.object(forKey: "web.savePasswords") as? Bool ?? true }
+-    static var autoLogin: Bool { UserDefaults.standard.object(forKey: "web.autoLogin") as? Bool ?? true }
+-
+     static func get(_ host: String) -> SiteCredential? {
+         guard let d = Keychain.get(prefix + host.lowercased()) else { return nil }
+         return try? JSONDecoder().decode(SiteCredential.self, from: d)
+@@ -124,168 +129,27 @@
+     }
+ }
+ 
+-// MARK: - Сохранение входа между перезапусками
+-// Сайты вуза хранят вход в «сессионных» cookie, которые iOS стирает при закрытии приложения.
+-// Мы сохраняем их в связку ключей и возвращаем при следующем открытии.
+-
+-enum SessionKeeper {
+-    private struct StoredCookie: Codable {
+-        var name: String
+-        var value: String
+-        var domain: String
+-        var path: String
+-        var secure: Bool
+-        var httpOnly: Bool
+-    }
+-
+-    private static let key = "cookies"
+-    private static var restored = false
+-    /// Запись в связку ключей — не на главном потоке, по очереди
+-    private static let queue = DispatchQueue(label: "safu.cookies.save", qos: .utility)
+-    /// Что уже лежит в связке ключей (трогается только из queue)
+-    private static var saved: Data?
+-
+-    /// Каждый открытый сайт зовёт это раз в 20 секунд. Раньше разбор всех куки и две записи в связку ключей
+-    /// шли на главном потоке, даже когда ничего не поменялось, — прокрутка в это время спотыкалась.
+-    /// Теперь — в фоне и только если вход правда поменялся
+-    static func save(from store: WKHTTPCookieStore) {
+-        store.getAllCookies { cookies in
+-            queue.async {
+-                let list = cookies.map {
+-                    StoredCookie(name: $0.name, value: $0.value, domain: $0.domain, path: $0.path,
+-                                 secure: $0.isSecure, httpOnly: $0.isHTTPOnly)
+-                }
+-                .sorted { ($0.domain, $0.path, $0.name) < ($1.domain, $1.path, $1.name) }
+-                let enc = JSONEncoder()
+-                enc.outputFormatting = [.sortedKeys]
+-                guard let d = try? enc.encode(list) else { return }
+-                if saved == nil { saved = Keychain.get(key) }
+-                guard d != saved else { return }
+-                saved = d
+-                Keychain.set(d, for: key)
+-            }
+-        }
+-    }
+-
+-    /// Возвращаем сохранённый вход (один раз за запуск приложения)
+-    static func restore(into store: WKHTTPCookieStore, done: @escaping () -> Void) {
+-        guard !restored, let d = Keychain.get(key),
+-              let list = try? JSONDecoder().decode([StoredCookie].self, from: d) else {
+-            done()
+-            return
+-        }
+-        restored = true
+-        let group = DispatchGroup()
+-        for c in list {
+-            var props: [HTTPCookiePropertyKey: Any] = [
+-                .name: c.name, .value: c.value, .domain: c.domain, .path: c.path,
+-                .expires: Date().addingTimeInterval(30 * 86_400)
+-            ]
+-            if c.secure { props[.secure] = "TRUE" }
+-            if c.httpOnly { props[HTTPCookiePropertyKey("HttpOnly")] = "TRUE" }
+-            if let cookie = HTTPCookie(properties: props) {
+-                group.enter()
+-                store.setCookie(cookie) { group.leave() }
+-            }
++// MARK: - Очистка данных сайтов
++// WebKit сам управляет сроком жизни сессий; приложение не копирует cookie в Keychain.
++enum WebSession {
++    private static let cleanupQueue = DispatchQueue(label: "safu.cookies.cleanup", qos: .utility)
++
++    @MainActor
++    static func retireLegacyBackup() {
++        // Retry on a subsequent web open if protected storage is temporarily unavailable.
++        guard !UserDefaults.standard.bool(forKey: "web.legacyCookieBackupRemoved") else { return }
++        cleanupQueue.async {
++            guard Keychain.delete("cookies") else { return }
++            DispatchQueue.main.async { UserDefaults.standard.set(true, forKey: "web.legacyCookieBackupRemoved") }
+         }
+-        group.notify(queue: .main) { done() }
+     }
+ 
+-    /// Выйти со всех сайтов
++    @MainActor
+     static func clearAll(completion: @escaping () -> Void) {
+-        Keychain.delete(key)
+-        queue.async { saved = nil }
+-        restored = true
++        retireLegacyBackup()
+         let types = WKWebsiteDataStore.allWebsiteDataTypes()
+         WKWebsiteDataStore.default().removeData(ofTypes: types, modifiedSince: .distantPast) {
+             completion()
+         }
+     }
+ }
+-
+-// MARK: - Скрипт: находит поля логина/пароля, подставляет сохранённые, ловит ввод
+-
+-enum LoginScript {
+-    static let source = """
+-    (function(){
+-      if (window.__safuHooked) return; window.__safuHooked = true;
+-      function visible(el){ return !!(el && (el.offsetWidth || el.offsetHeight || el.getClientRects().length)); }
+-      function fields(){
+-        var ps = Array.prototype.slice.call(document.querySelectorAll('input[type="password"]')).filter(visible);
+-        if (!ps.length) return null;
+-        var p = ps[0];
+-        var scope = p.form || document;
+-        var all = Array.prototype.slice.call(scope.querySelectorAll('input')).filter(function(i){
+-          var t = (i.getAttribute('type') || 'text').toLowerCase();
+-          return (t === 'text' || t === 'email' || t === 'tel') && visible(i);
+-        });
+-        var u = null;
+-        for (var k = 0; k < all.length; k++) {
+-          if (all[k].compareDocumentPosition(p) & Node.DOCUMENT_POSITION_FOLLOWING) u = all[k];
+-        }
+-        if (!u && all.length) u = all[0];
+-        return { u: u, p: p, form: p.form };
+-      }
+-      function post(msg){ try { window.webkit.messageHandlers.safuLogin.postMessage(msg); } catch(e) {} }
+-      function setVal(el, v){
+-        if (!el) return;
+-        var setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+-        setter.call(el, v);
+-        el.dispatchEvent(new Event('input', { bubbles: true }));
+-        el.dispatchEvent(new Event('change', { bubbles: true }));
+-        el.dispatchEvent(new KeyboardEvent('keyup', { bubbles: true }));
+-      }
+-      window.__safuFill = function(user, pass, submit){
+-        var f = fields(); if (!f) return false;
+-        if (f.u && user) setVal(f.u, user);
+-        setVal(f.p, pass);
+-        if (submit) {
+-          setTimeout(function(){
+-            var scope = f.form || document;
+-            var b = scope.querySelector('#submitButton, button[type="submit"], input[type="submit"], button:not([type]), [role="button"], .login-button, .btn-login');
+-            if (b) { b.click(); }
+-            else if (f.form) { f.form.submit(); }
+-            else { f.p.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', keyCode: 13, which: 13, bubbles: true })); }
+-          }, 400);
+-        }
+-        return true;
+-      };
+-      // Запоминаем то, что вводит пользователь (в том числе на сайтах без обычной формы, как почта)
+-      function capture(){
+-        var f = fields(); if (!f || !f.p.value) return;
+-        post({ kind: 'creds', host: location.host, user: f.u ? f.u.value : '', pass: f.p.value });
+-      }
+-      document.addEventListener('submit', capture, true);
+-      document.addEventListener('change', function(e){ if (e.target && e.target.type === 'password') capture(); }, true);
+-      document.addEventListener('input', function(e){ if (e.target && e.target.type === 'password') capture(); }, true);
+-      document.addEventListener('click', function(){ if (fields()) capture(); }, true);
+-      document.addEventListener('keydown', function(e){ if (e.key === 'Enter' && fields()) capture(); }, true);
+-
+-      // Следим за появлением и исчезновением формы входа (одностраничные сайты не перезагружают страницу)
+-      var hadForm = false;
+-      function check(){
+-        var has = !!fields();
+-        if (has && !hadForm) { post({ kind: 'form', host: location.host }); }
+-        if (!has && hadForm) { post({ kind: 'gone', host: location.host }); }
+-        hadForm = has;
+-      }
+-      check();
+-      var timer = null;
+-      new MutationObserver(function(){
+-        if (timer) return;
+-        timer = setTimeout(function(){ timer = null; check(); }, 400);
+-      }).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class', 'hidden'] });
+-      window.addEventListener('load', check);
+-      setTimeout(check, 1500); setTimeout(check, 4000);
+-    })();
+-    """
+-}
+-
+-/// Прокладка, чтобы WKUserContentController не держал WebModel в памяти вечно
+-final class WeakScriptHandler: NSObject, WKScriptMessageHandler {
+-    weak var target: WKScriptMessageHandler?
+-    init(_ target: WKScriptMessageHandler) { self.target = target }
+-    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+-        target?.userContentController(controller, didReceive: message)
+-    }
+-}
+--- a/Sources/GradeSync.swift
++++ b/Sources/GradeSync.swift
+@@ -88,11 +88,6 @@
+     private static let sakaiBase = "https://sakai.narfu.ru"
+ 
+     private static func sakaiHeaders() async -> [String: String] {
+-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+-            DispatchQueue.main.async {
+-                SessionKeeper.restore(into: WKWebsiteDataStore.default().httpCookieStore) { cont.resume() }
+-            }
+-        }
+         return await withCheckedContinuation { (cont: CheckedContinuation<[String: String], Never>) in
+             DispatchQueue.main.async {
+                 WKWebsiteDataStore.default().httpCookieStore.getAllCookies { cookies in
+@@ -206,9 +201,6 @@
+     }
+ 
+     private func makeWeb() async -> WKWebView? {
+-        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+-            SessionKeeper.restore(into: WKWebsiteDataStore.default().httpCookieStore) { c.resume() }
+-        }
+         let config = WKWebViewConfiguration()
+         config.websiteDataStore = .default()
+         let wv = WKWebView(frame: CGRect(x: 0, y: 0, width: 390, height: 800), configuration: config)
+@@ -425,9 +417,6 @@
+         web = wv
+         defer { web = nil }
+ 
+-        await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in
+-            SessionKeeper.restore(into: WKWebsiteDataStore.default().httpCookieStore) { c.resume() }
+-        }
+ 
+         var pages = [URL(string: "https://lk.narfu.ru")!]
+         var visited = Set<String>()
+--- a/Sources/Sakai.swift
++++ b/Sources/Sakai.swift
+@@ -26,14 +26,6 @@
+         }
+     }
+ 
+-    private static func restoreSession() async {
+-        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+-            DispatchQueue.main.async {
+-                SessionKeeper.restore(into: WKWebsiteDataStore.default().httpCookieStore) { cont.resume() }
+-            }
+-        }
+-    }
+-
+     private static func cookieHeaders() async -> [String: String] {
+         await withCheckedContinuation { (cont: CheckedContinuation<[String: String], Never>) in
+             DispatchQueue.main.async {
+@@ -74,7 +66,6 @@
+     }
+ 
+     static func fetch() async throws -> [SakaiAssignment] {
+-        await restoreSession()
+         let headers = await cookieHeaders()
+         guard !headers.isEmpty else { throw SyncError.notLoggedIn }
+         let obj = try await getJSON("/direct/assignment/my.json", headers: headers)
+--- a/Sources/MailWatch.swift
++++ b/Sources/MailWatch.swift
+@@ -95,28 +95,14 @@
+ 
+     // MARK: Логин и пароль
+ 
+-    /// Логин и пароль от почты. Своих нет — берём от Sakai или личного кабинета: у САФУ это одна учётная запись
++    /// Для фонового получения почты используются только явно введённые данные почты.
+     struct Account { let user: String; let pass: String; let source: String }
+ 
+     static var account: Account? {
+-        func usable(_ c: SiteCredential) -> Bool {
+-            !c.user.trimmingCharacters(in: .whitespaces).isEmpty && !c.pass.isEmpty
+-        }
+-        func make(_ c: SiteCredential, _ source: String) -> Account {
+-            Account(user: c.user.trimmingCharacters(in: .whitespaces), pass: c.pass, source: source)
+-        }
+-        if let c = CredentialStore.get(webHost), usable(c) { return make(c, "почты") }
+-        // вход на других сайтах САФУ (Sakai, личный кабинет, единый вход) — та же учётная запись
+-        let others = CredentialStore.all().filter { $0.host.hasSuffix("narfu.ru") && usable($0) }
+-        let ranked = others.sorted { rank($0.host) < rank($1.host) }
+-        guard let c = ranked.first else { return nil }
+-        return make(c, c.host.contains("sakai") ? "Sakai" : c.host.hasPrefix("lk.") ? "личного кабинета" : c.host)
+-    }
+-
+-    private static func rank(_ host: String) -> Int {
+-        if host.contains("sakai") { return 0 }
+-        if host.hasPrefix("lk.") { return 1 }
+-        return 2
++        guard let c = credential else { return nil }
++        let user = c.user.trimmingCharacters(in: .whitespaces)
++        guard !user.isEmpty, !c.pass.isEmpty else { return nil }
++        return Account(user: user, pass: c.pass, source: "почты")
+     }
+ 
+     static var credential: SiteCredential? { CredentialStore.get(webHost) }
+@@ -1019,11 +1005,6 @@
+                     .textContentType(.username)
+                 SecureField(MailWatch.account == nil ? "Пароль" : "Пароль сохранён — можно не вводить", text: $password)
+                     .textContentType(.password)
+-                if let acc = MailWatch.account, MailWatch.credential == nil {
+-                    Text("Используется пароль от \(acc.source) — у САФУ это одна учётная запись.")
+-                        .font(.caption)
+-                        .foregroundStyle(.secondary)
+-                }
+                 Button {
+                     saveCredential()
+                     test()
