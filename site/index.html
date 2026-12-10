@@ -351,8 +351,8 @@ body { margin: 0; }
         <div class="bigver">${esc(w.version)}</div>
         <div class="chips">${chipStatus("work")}${chipTest(w.test)}</div>
         ${when(w) ? `<div class="meta">${when(w)}</div>` : ""}
-        <div class="actions-row"><span class="btn off" aria-disabled="true">Скачать — скоро</span></div>
-        <div class="explain">Версия для ${p.name} собрана и проходит проверку. Как только она выйдет для всех, здесь появится кнопка «Скачать».</div>
+        ${w.preview ? "" : `<div class="actions-row"><span class="btn off" aria-disabled="true">Скачать — скоро</span></div>
+        <div class="explain">Версия для ${p.name} собрана и проходит проверку. Как только она выйдет для всех, здесь появится кнопка «Скачать».</div>`}
         ${w.testNote ? `<div class="explain">${esc(w.testNote)}</div>` : ""}
       </div>
       <div class="main"><h2>Что будет в ${esc(w.version)}</h2>${changes(w)}</div>

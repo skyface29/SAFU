@@ -141,10 +141,22 @@ for r in releases:
         "downloads": [{"name": a["name"], "url": a["browser_download_url"], "size": a.get("size", 0)} for a in assets],
     }
 
+# Проверочные сборки без GitHub Release: только сведения для дневника, никаких файлов.
+previews = json.loads(open(os.path.join(HERE, "preview-builds.json"), encoding="utf-8").read())
+for entry in previews:
+    key = (entry["platform"], norm(entry["version"]))
+    if key in best and not best[key]["draft"]:
+        continue
+    plat, v = key
+    best[key] = {"platform": plat, "version": v, "build": entry["build"],
+                 "date": entry["date"], "draft": True, "preview": True,
+                 "page": "", "downloads": []}
+    extra_notes[key] = entry
+
 rows = []
 for (plat, v), rel in best.items():
     items, note = notes[plat].get(v), ""
-    if items is None and (plat, v) in extra_notes:
+    if (rel.get("preview") or items is None) and (plat, v) in extra_notes:
         items, note = extra_notes[(plat, v)]["items"], extra_notes[(plat, v)].get("note", "")
     if items is None and plat == "Mac" and v in notes["iPhone"]:
         items, note = notes["iPhone"][v], "Mac собирается из того же кода, что и iPhone этой версии"
@@ -170,7 +182,7 @@ WHAT = {"iPhone": "симулятор iPhone", "Android": "эмулятор Andr
         "Windows": "тот же код на Linux"}
 for plat, wf in STRESS.items():
     latest = newest.get(plat)
-    if not latest:
+    if not latest or latest.get("preview"):
         continue
     try:
         runs = api(f"actions/workflows/{wf}/runs?per_page=15").get("workflow_runs", [])
