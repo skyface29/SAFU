@@ -623,10 +623,15 @@ const jcOf = p => attr(kid(kid(p, 'pPr'), 'jc'), 'val') || '';
 const boldOf = p => { let b = 0, all = 0; for (const r of ownRuns(p)) { const n = kids(r, 't').reduce((s, t) => s + t.textContent.length, 0); all += n; const rp = kid(r, 'rPr'); if (rp && kid(rp, 'b') && !['0', 'false'].includes(attr(kid(rp, 'b'), 'val'))) b += n; } return all ? b / all : 0; };
 // Move only a plainly worded caption whose only adjacent object is unclaimed.
 const PICTURE_LABEL = /^(?:рисунок|рис\.)\s*\S[\s\S]*$/iu;
+// Small, unambiguous section titles. Do not promote arbitrary lower-case numbered prose.
+const SHORT_SECTION = /^(?:цель работы|задание|ход работы|материалы и методы|методика(?: исследования)?|результаты(?: эксперимента| исследования| работы| измерений)?|обсуждение(?: результатов)?|теоретическая часть|практическая часть|контрольные вопросы)$/iu;
 const TABLE_LABEL = /^(?:таблица|табл\.)\s*\S[\s\S]*$/iu;
 const CAPTION_DELIMITER = /^(?:рисунок|рис\.|таблица|табл\.)\s*(?:№\s*)?(?:[А-ЯЁA-Z]\s*\.\s*)?\d+(?:[.\-]\d+)*\s*[.:–—-]\s*(?=[^\d\s])\S/iu;
 const annotation = p => p && [...p.childNodes].some(n => n.nodeType===1 &&
   (n.namespaceURI!==W || !['pPr','r','proofErr'].includes(n.localName)));
+const semanticRun = r => kids(r).some(x => x.namespaceURI!==W ||
+  !['rPr','t','tab','br','cr','noBreakHyphen','softHyphen','lastRenderedPageBreak'].includes(x.localName));
+const canRewriteLabel = p => !annotation(p) && !ownRuns(p).some(semanticRun);
 const drawingBlock = p => p?.localName==='p' && hasDrawing(p) && paraText(p).trim().length<4;
 function adjacentVisual(B,index,step) {
   const block=B[index];
@@ -642,8 +647,7 @@ function repairCaptionOrder(body) {
   const B=blocks(body), claims=new Map(), fixed={figures:0,tables:0};
   for(let i=0;i<B.length;i++){
     const p=B[i];
-    if(!plainPara(p)||annotation(p)||ownRuns(p).some(r=>kids(r).some(x=>
-      x.namespaceURI!==W || !['rPr','t','tab','br','noBreakHyphen','lastRenderedPageBreak'].includes(x.localName)))) continue;
+    if(!plainPara(p)||!canRewriteLabel(p)) continue;
     const text=paraText(p).replace(/\s+/gu,' ').trim();
     if(text.length>260 || !CAPTION_DELIMITER.test(text)) continue;
     const shape=PICTURE_LABEL.test(text)&&FIG.test(text)?drawingBlock:TABLE_LABEL.test(text)&&TAB.test(text)?b=>b?.localName==='tbl':null;
@@ -810,8 +814,22 @@ async function formatOnce(buf, opts) {
 
   /* ---------- 0. строки из PDF и шапка работы ---------- */
   if (opts.unwrap !== false) stats.unwrap = unwrapPdf(body);
-  // титульный лист собран сайтом из шапки «Практическая работа №10 / тема» — сама шапка в тексте больше не нужна
-  if (opts.titleXml && opts.dropHeader) { const hp = headerParas(blocks(body)); for (const p of hp) p.parentNode.removeChild(p); stats.headerDropped = hp.length; }
+  // Replace a plain two-line header only when the second line is explicitly labelled
+  // as the topic. readTitle treats a labelled topic as a title, so dropHeader may
+  // otherwise be false even though this metadata is now on the generated cover.
+  if (opts.titleXml) {
+    const front = blocks(body);
+    const hp = headerParas(front);
+    const nonEmpty = hp.map(p => paraText(p).replace(/\s+/gu,' ').trim()).filter(Boolean);
+    const explicitTopic = prof.id==='safu' && nonEmpty.length===2 &&
+      /^(?:курсовая работа|курсовой проект|практическая работа|лабораторная работа|контрольная работа|реферат|эссе|доклад)(?:\s*№\s*\d{1,3})?$/iu.test(nonEmpty[0]) &&
+      /^(?:тема(?: работы)?\s*:|на тему(?:\s*:|\s+))\s*\S/iu.test(nonEmpty[1]) &&
+      hp.every(p=>p.parentNode===body && plainPara(p) && canRewriteLabel(p));
+    if (opts.dropHeader || explicitTopic) {
+      for (const p of hp) p.remove();
+      stats.headerDropped = hp.length;
+    }
+  }
 
   if(prof.id==='safu') {
     const repaired=repairCaptionOrder(body);
@@ -873,11 +891,15 @@ async function formatOnce(buf, opts) {
     else {
       const lvl = styleLevel(b), m = HEAD_NUM.exec(text), bold = boldShare(b);
       const short = text.length <= 160 && !/[;:,]$/.test(text) && text.split(' ').length <= 22;
+      const knownNumbered = prof.id==='safu' && m && (SHORT_SECTION.test(m[4].replace(/\.$/u,'')) ||
+        (/^[а-яёa-z]/u.test(m[4]) && bold>.6 && m[4].split(' ').length<=10 && !/[.!?]$/u.test(text)));
+      const numberedContext = /^\d+(?:\.\d+)*$/u.test(m?.[2]||'') && !kid(kid(b,'pPr'),'numPr') &&
+        !/\t|\.{3,}|…/u.test(raw);
       if (lvl && lvl >= 1 && short) { x.kind = 'head'; x.level = Math.min(lvl, 4); }
       // «6 Федеральный закон от … № 152-ФЗ», «7 OWASP Top 10. – URL: …» — запись списка источников, а не заголовок главы
       // (иначе она попадала в автоматическое оглавление, если сам заголовок списка не распознан — фазз 15.11)
       // «8.1 Каково различие между dpkg и apt?» — вопрос (контрольные вопросы, билеты), а не подраздел: заголовок вопросом не кончается
-      else if (m && short && /^[А-ЯЁA-Z]/.test(m[4]) && !BIBLIKE.test(text) && !/\?$/.test(text) && (bold > .6 || lvl || (!/[.!?]$/.test(text) && text.length < 120) )) { x.kind = 'head'; x.level = m[1] ? 1 : m[2].split('.').length; x.num = m; }
+      else if (m && short && !BIBLIKE.test(text) && !/\?$/.test(text) && (numberedContext && knownNumbered || /^[А-ЯЁA-Z]/.test(m[4]) && (bold > .6 || lvl || (!/[.!?]$/.test(text) && text.length < 120)))) { x.kind = 'head'; x.level = m[1] ? 1 : m[2].split('.').length; x.num = m; }
       else if (short && !/[.!?]$/.test(text) && text.length < 90 && (bold > .8 && isAllCaps(text))) { x.kind = 'head'; x.level = 1; }
       else if (prof.id==='safu' && short && !kid(kid(b,'pPr'),'numPr') && !hasDrawing(b) &&
         /^(?:ход работы|материалы и методы|методика исследования|результаты (?:эксперимента|исследования|работы)|теоретическая часть|практическая часть)$/iu.test(text) &&
@@ -893,6 +915,12 @@ async function formatOnce(buf, opts) {
         // «8.5 Сравнение пакетных менеджеров» внутри главы «3 Ответы на контрольные вопросы»: номер пункта задания, а не подраздел
         // (у подраздела первая цифра — номер своей главы)
         if (px && (/:$/.test(px.text) || px.listItem === major) || chapterNum != null && major !== chapterNum) { x.kind = 'body'; x.listItem = major; delete x.level; delete x.num; }
+      }
+      if (x.kind === 'head' && knownNumbered && !lvl && !/^[А-ЯЁA-Z]/.test(m[4])) {
+        let k = i - 1; while (k >= 0 && B[k].localName === 'p' && !info.get(B[k]).text) k--;
+        if (k >= 0 && /:$/.test(info.get(B[k]).text||'')) {
+          x.kind='body'; delete x.level; delete x.num;
+        } else stats.recoveredHeads=(stats.recoveredHeads||0)+1;
       }
       if (x.kind === 'head' && m && m[2] && !m[2].includes('.')) chapterNum = m[2];
     }
@@ -1045,7 +1073,9 @@ async function formatOnce(buf, opts) {
         if (x.zone === 'title') return;
         const keep = kid(pPr, 'sectPr') || p.getElementsByTagNameNS(W, 'fldChar').length || p.getElementsByTagNameNS(W, 'bookmarkStart').length && ![...p.getElementsByTagNameNS(W, 'bookmarkStart')].every(e => /^_GoBack$/.test(attr(e, 'name') || ''));
         const brk = [...p.getElementsByTagNameNS(W, 'br')].some(e => attr(e, 'type') === 'page') || kid(pPr, 'pageBreakBefore');
-        if (keep) return;
+        if (keep || [...p.getElementsByTagNameNS(W,'r')].some(semanticRun) ||
+          ['commentRangeStart','commentRangeEnd','bookmarkEnd','del','ins','moveFrom','moveTo','fldSimple','sdt','hyperlink'].some(
+            name=>p.getElementsByTagNameNS(W,name).length)) return;
         if (brk) { x.kind = 'break'; return; }
         toRemove.push(p); stats.empty++; return;
       }
@@ -1065,12 +1095,12 @@ async function formatOnce(buf, opts) {
         {
           let t = paraText(p).replace(/^\s*\d+\s+/, '').replace(/\.\s*$/, '');
           t = prof.struct.case === 'upper' ? t.toUpperCase() : t.toLowerCase().replace(/^\s*[а-яёa-z]/, c => c.toUpperCase()).replace(/\(ии\)/, '(ИИ)');
-          if (t !== paraText(p)) setParaText(p, t);
+          if (t !== paraText(p) && canRewriteLabel(p)) setParaText(p, t);
         }
         if (opts.typography) fixTypography(p, stats);
-        if (prof.bibTitle && isBibName(x.name) && norm(paraText(p)) !== norm(prof.bibTitle)) { setParaText(p, prof.struct.case === 'upper' ? prof.bibTitle.toUpperCase() : prof.bibTitle); stats.renamed = true; }
+        if (prof.bibTitle && isBibName(x.name) && norm(paraText(p)) !== norm(prof.bibTitle) && canRewriteLabel(p)) { setParaText(p, prof.struct.case === 'upper' ? prof.bibTitle.toUpperCase() : prof.bibTitle); stats.renamed = true; }
         // п. 3.3.1 СТО САФУ: у работы на одну тему — «Оглавление»
-        if (isToc && prof.tocTitle && norm(paraText(p)) !== norm(prof.tocTitle)) { setParaText(p, prof.struct.case === 'upper' ? prof.tocTitle.toUpperCase() : prof.tocTitle); stats.tocRenamed = true; }
+        if (isToc && prof.tocTitle && norm(paraText(p)) !== norm(prof.tocTitle) && canRewriteLabel(p)) { setParaText(p, prof.struct.case === 'upper' ? prof.tocTitle.toUpperCase() : prof.tocTitle); stats.tocRenamed = true; }
         if (isToc) ensure(pPr, 'outlineLvl', { val: 9 });
         if (prof.struct.newPage) pageStart.add(p);
         return;
@@ -1122,7 +1152,9 @@ async function formatOnce(buf, opts) {
             stats.chapterWord = (stats.chapterWord || 0) + 1;
           }
           if (isAllCaps(x.text)) t = sentence(t);
-          if (t !== paraText(p)) setParaText(p, t);
+          else if (prof.id==='safu') t = t.replace(/^((?:(?:глава|раздел|часть)\s+)?\d+(?:\.\d+)*\s+)?([а-яёa-z])/iu,
+            (_, prefix, c) => (prefix || '') + c.toUpperCase());
+          if (t !== paraText(p) && canRewriteLabel(p)) setParaText(p, t);
         }
         if (opts.typography) fixTypography(p, stats);
         if (lvl === 1 && prof.head.chapterNewPage) pageStart.add(p);
@@ -1142,7 +1174,7 @@ async function formatOnce(buf, opts) {
         const m = FIG.exec(x.text);
         let num = m[2].replace(/\s/g, '').replace(/-/g, '.'), title = (m[3] || '').replace(/\.\s*$/, '').trim();
         if (title) title = title[0].toUpperCase() + title.slice(1);
-        setParaText(p, prof.fig.word + ' ' + num + (title ? prof.fig.sep + title : ''));
+        if (canRewriteLabel(p)) setParaText(p, prof.fig.word + ' ' + num + (title ? prof.fig.sep + title : ''));
         setSpacing(pPr, 0, prof.fig.around, 1); setIndent(pPr, 0, 0); setJc(pPr, 'center'); drop(pPr, 'keepNext');
         runsOf(p, r => setRun(r, prof, capSize, { bold: false, italic: false, underline: false }));
         return;
@@ -1153,7 +1185,7 @@ async function formatOnce(buf, opts) {
         const m = TAB.exec(x.text);
         let num = m[2].replace(/\s/g, '').replace(/-/g, '.'), title = (m[3] || '').replace(/\.\s*$/, '').trim();
         if (title) title = title[0].toUpperCase() + title.slice(1);
-        setParaText(p, prof.tab.word + ' ' + num + (title ? prof.tab.sep + title : ''));
+        if (canRewriteLabel(p)) setParaText(p, prof.tab.word + ' ' + num + (title ? prof.tab.sep + title : ''));
         setSpacing(pPr, x.afterTable && prof.id !== 'safu' ? prof.tab.afterTable : prof.tab.before, prof.tab.after, 1); setIndent(pPr, 0, 0); setJc(pPr, 'left');
         ensure(pPr, 'keepNext'); ensure(pPr, 'keepLines');
         runsOf(p, r => setRun(r, prof, size, { bold: false, italic: false, underline: false }));
@@ -1234,6 +1266,21 @@ async function formatOnce(buf, opts) {
   };
   for (const p of toRemove) if (p.parentNode) p.parentNode.removeChild(p);
   B = blocks(body);
+  if (prof.id === 'safu') {
+    // Drop duplicate manual breaks only when they form adjacent, otherwise empty
+    // paragraphs. Never merge across a section, a bookmark, or real content.
+    let prev = null;
+    const onlyPageBreak = p => p.localName === 'p' && canRewriteLabel(p) &&
+      !kid(kid(p, 'pPr'), 'sectPr') && !paraText(p).trim() &&
+      [...p.getElementsByTagNameNS(W, 'br')].some(el => attr(el, 'type') === 'page') &&
+      [...p.getElementsByTagNameNS(W, 'br')].every(el => attr(el, 'type') === 'page');
+    for (const p of B) {
+      if (!onlyPageBreak(p)) { prev = null; continue; }
+      if (prev?.nextElementSibling === p) { p.remove(); stats.breaks++; }
+      else prev = p;
+    }
+    B = blocks(body);
+  }
   for (let i = 0; i < B.length; i++) {
     const b = B[i]; if (!pageStart.has(b)) continue;
     // ручные разрывы перед заголовком больше не нужны — Word начнёт с новой страницы сам
