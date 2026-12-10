@@ -78,7 +78,12 @@ jobs:
           done
           xcrun swiftc -frontend -parse SAFU/Sources/SAFUApp.swift SAFU/Sources/ResourcesView.swift SAFU/Sources/ScheduleView.swift SAFU/Sources/STOStudioView.swift SAFU/Sources/SiteOverlay.swift
           cp -R SAFU/. .
-      - run: brew install xcodegen
+      - name: Install XcodeGen if missing
+        timeout-minutes: 5
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: command -v xcodegen || brew install xcodegen
       - run: xcodegen generate
       - name: Build
         shell: bash
