@@ -64,11 +64,12 @@ jobs:
             patch --batch --forward -d SAFU -p1 < "ios-release/20.22/$p.patch"
           done
           bash ios-release/20.22/test-attendance-dashboard.sh SAFU
-          for p in startup home-scroll version; do
+          for p in startup home-scroll subgroup-edge version; do
             patch --batch --forward -d SAFU -p1 < "ios-release/20.23/$p.patch"
           done
           bash ios-release/20.23/test-startup-scroll.sh SAFU
-          xcrun swiftc -frontend -parse SAFU/Sources/SAFUApp.swift SAFU/Sources/ResourcesView.swift
+          bash ios-release/20.23/test-subgroup-edge.sh SAFU
+          xcrun swiftc -frontend -parse SAFU/Sources/SAFUApp.swift SAFU/Sources/ResourcesView.swift SAFU/Sources/ScheduleView.swift
           cp -R SAFU/. .
       - run: brew install xcodegen
       - run: xcodegen generate
