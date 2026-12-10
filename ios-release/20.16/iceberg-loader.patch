@@ -166,7 +166,7 @@
 -            web.load(URLRequest(url: STOFormatterWeb.start, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 35))
 +        private func navigate(_ web: WKWebView, token: UUID) {
 +            guard attempt == token else { return }
-+            initialNavigation = web.load(URLRequest(url: STOFormatterWeb.start, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 12))
++            initialNavigation = web.load(URLRequest(url: STOFormatterWeb.start, cachePolicy: seenRetry == 0 ? .useProtocolCachePolicy : .reloadIgnoringLocalCacheData, timeoutInterval: 12))
 +            if initialNavigation == nil {
 +                fail(web, token: token, message: "Не удалось открыть Айсберг. Проверь интернет.")
 +            }
