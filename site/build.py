@@ -101,6 +101,7 @@ for e in extra:
 TAGS = [("mac-build-", "Mac"), ("build-", "iPhone"), ("android-", "Android"), ("win-", "Windows"), ("linux-", "Linux")]
 MAIN_ASSET = {"iPhone": r"-v[\d.]+-build\d+\.ipa$|\.ipa$", "Mac": r"\.dmg$", "Android": r"\.apk$", "Windows": r"\.exe$",
               "Linux": r"\.(AppImage|deb|rpm)$"}
+archive_notes = json.loads(open(os.path.join(HERE, "iphone-archive.json"), encoding="utf-8").read())
 releases = []
 page = 1
 while True:
@@ -122,9 +123,14 @@ for r in releases:
     build = int(b.group(1)) if b else 0
     draft = bool(r.get("draft"))
     key = (plat, v)
-    # вышедшая сборка версии важнее черновика той же версии, среди равных — с бо́льшим номером
-    if key in best and (best[key]["draft"], -best[key]["build"]) <= (draft, -build):
-        continue
+    archive = plat == "iPhone" and not draft and bool(r.get("prerelease")) and tag == f"build-archive-{v}" and v in archive_notes
+    rank = 2 if draft else 1 if archive else 0
+    # Стабильный релиз важнее архива, архив важнее приватного черновика той же версии.
+    if key in best:
+        previous = best[key]
+        previous_rank = 2 if previous["draft"] else 1 if previous.get("archive") else 0
+        if (previous_rank, -previous["build"]) <= (rank, -build):
+            continue
     # файлы и страница черновика видны только участникам репозитория — на сайт их не выносим
     assets = [] if draft else [a for a in r.get("assets", []) if re.search(MAIN_ASSET[plat], a["name"], re.I)]
     # у iPhone два одинаковых файла: с номером версии и SAFU.ipa — оставляем первый
@@ -132,7 +138,7 @@ for r in releases:
         assets = sorted(assets, key=lambda a: a["name"] == "SAFU.ipa")[:1]
     when = (r.get("created_at") if draft else r.get("published_at")) or ""
     best[key] = {
-        "platform": plat, "version": v, "build": build, "draft": draft,
+        "platform": plat, "version": v, "build": build, "draft": draft, "archive": archive,
         "date": (dt.datetime.strptime(when, "%Y-%m-%dT%H:%M:%SZ") + dt.timedelta(hours=3)).strftime("%Y-%m-%d") if when else "",
         "published": when,
         # из какого коммита собрано: у черновиков из веток тут SHA, у сборок main — просто «main»
@@ -158,6 +164,10 @@ for (plat, v), rel in best.items():
     items, note = notes[plat].get(v), ""
     if (rel.get("preview") or items is None) and (plat, v) in extra_notes:
         items, note = extra_notes[(plat, v)]["items"], extra_notes[(plat, v)].get("note", "")
+    if rel.get("archive"):
+        entry = archive_notes[v]
+        items, note = entry["items"], entry["note"]
+        rel["pullRequest"] = f"https://github.com/{REPO}/pull/{entry['pr']}"
     if items is None and plat == "Mac" and v in notes["iPhone"]:
         items, note = notes["iPhone"][v], "Mac собирается из того же кода, что и iPhone этой версии"
     rel.update({"items": items or [], "note": note if items else "Список изменений этой сборки не сохранился"})
@@ -169,11 +179,12 @@ newest = {}
 for plat in PLATFORMS:
     mine = sorted((r for r in rows if r["platform"] == plat), key=lambda r: [int(x) for x in r["version"].split(".")], reverse=True)
     for r in mine:
-        r["status"] = "test" if r["draft"] else "public"
-    if mine:
-        newest[plat] = mine[0]
-        if mine[0]["draft"]:
-            mine[0]["status"] = "work"
+        r["status"] = "archive" if r.pop("archive", False) else "test" if r["draft"] else "public"
+    active = next((r for r in mine if r["status"] != "archive"), None)
+    if active:
+        newest[plat] = active
+        if active["draft"]:
+            active["status"] = "work"
 
 
 # ---------- стресс-тесты: прогон после выпуска (или сборки черновика) самой новой версии ----------
