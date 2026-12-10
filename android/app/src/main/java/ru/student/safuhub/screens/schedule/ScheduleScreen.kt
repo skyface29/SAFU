@@ -105,8 +105,6 @@ import ru.student.safuhub.ui.design.SectionTitle
 import ru.student.safuhub.ui.design.SpinningIcon
 import ru.student.safuhub.ui.design.SubjectColor
 import ru.student.safuhub.ui.design.rememberNow
-import ru.student.safuhub.ui.design.scrollFX
-import ru.student.safuhub.ui.design.staggerIn
 import ru.student.safuhub.ui.design.strokeBorder
 import ru.student.safuhub.ui.kit.AlertAction
 import ru.student.safuhub.ui.kit.BarButton
@@ -446,7 +444,7 @@ private fun DayContent(date: Instant, onDetail: (LessonSlot) -> Unit, onEdit: (L
             if (data.usesRuz && date < today) {
                 IconLabel("Из памяти приложения", "externaldrive.fill.badge.checkmark", style = ft(Ts.caption, FontWeight.SemiBold), color = Ios.secondaryLabel)
             }
-            slots.forEachIndexed { index, s ->
+            slots.forEach { s ->
                 ContextMenuBox(items = {
                     if (!data.usesRuz) item("Изменить", "pencil") { onEdit(s.lesson) }
                     if (s.address.isNotEmpty()) {
@@ -454,7 +452,7 @@ private fun DayContent(date: Instant, onDetail: (LessonSlot) -> Unit, onEdit: (L
                         item("Google Карты", "map.fill") { Maps.googleURL(s.address)?.let { Share.url(ctx, it) } }
                     }
                     if (!data.usesRuz) item("Удалить", "trash", destructive = true) { ScheduleStore.delete(s.lesson) }
-                }, modifier = Modifier.staggerIn(index), onClick = { Haptics.tap(); onDetail(s) }) {
+                }, onClick = { Haptics.tap(); onDetail(s) }) {
                     SlotRow(s, onMap = { openMap(s.address) })
                 }
             }
@@ -491,7 +489,7 @@ private fun FirstArrivalBadge(slot: LessonSlot) {
 
 @Composable
 private fun BellsCard() {
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp), modifier = Modifier.scrollFX()) {
+    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         SectionTitle("Звонки")
         Glass(22.dp, Modifier.fillMaxWidth()) {
             Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {

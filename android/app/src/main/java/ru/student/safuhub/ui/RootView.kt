@@ -1,5 +1,6 @@
 package ru.student.safuhub.ui
 
+import android.animation.ValueAnimator
 import android.app.Activity
 import android.os.Build
 import ru.student.safuhub.feature.backup.BackupManager
@@ -8,6 +9,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Spring
+import androidx.compose.animation.core.LinearEasing
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
@@ -214,7 +219,8 @@ fun RootView() {
         AppLock.lock()
         NotifyHooks.onForegroundFxEnd = { AppScope.launch { Celebrations.checkOnOpen(ScheduleStore.data) } }
         launch { delay(400); AppLock.authenticate(auto = true) }
-        delay(900)
+        // Keep the existing logo visible briefly without the old 900 ms hold.
+        delay(if (ValueAnimator.areAnimatorsEnabled()) 380 else 0)
         showSplash = false
     }
 
@@ -446,7 +452,7 @@ fun RootView() {
             SheetsLayer(sheets)
             ru.student.safuhub.feature.nuke.NukeLayer()
             CelebrationOverlay(bottomPadding = 58.dp + WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding())
-            AnimatedVisibility(showSplash, enter = fadeIn(tween(0)), exit = fadeOut(tween(500))) { SplashView() }
+            AnimatedVisibility(showSplash, enter = fadeIn(tween(0)), exit = fadeOut(tween(150))) { SplashView() }
             if (privacyShield && !active && !showSplash && Build.VERSION.SDK_INT < 33) PrivacyShield()
             AppLockLayer()
             Dialogs.Layer()
@@ -561,25 +567,24 @@ fun PrivacyShield() {
 
 @Composable
 fun SplashView() {
-    var pop by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) { pop = true }
-    val k by animateFloatAsState(if (pop) 1f else 0f, spring(dampingRatio = 0.6f, stiffness = 60f), label = "pop")
+    val spin = if (ValueAnimator.areAnimatorsEnabled()) {
+        rememberInfiniteTransition(label = "launch-snowflake").animateFloat(
+            initialValue = 0f, targetValue = 360f,
+            animationSpec = infiniteRepeatable(tween(durationMillis = 1400, easing = LinearEasing)),
+            label = "launch-snowflake-rotation",
+        )
+    } else null
     Box(Modifier.fillMaxSize().background(Ios.background).clickable(remember { MutableInteractionSource() }, null) {},
         contentAlignment = Alignment.Center) {
         AmbientBackground()
         Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(18.dp)) {
             SfIcon("snowflake", size = 72.dp, tint = Color.White, modifier = Modifier.graphicsLayer {
-                val s = 0.4f + 0.6f * k
-                scaleX = s; scaleY = s; rotationZ = -120f * (1f - k)
+                rotationZ = spin?.value ?: 0f
             }.gradientTint(Brand.gradient))
-            Text("Арктика", style = ft(36f, FontWeight.ExtraBold, Design.ROUNDED), color = Ios.label,
-                modifier = Modifier.graphicsLayer { alpha = k.coerceIn(0f, 1f) }.offset(y = (12 * (1 - k)).dp))
-            Text("всё для учёбы в одном месте", style = ft(Ts.subheadline), color = Ios.secondaryLabel,
-                modifier = Modifier.graphicsLayer { alpha = k.coerceIn(0f, 1f) })
-            Text("by @${Developer.telegram}", style = ft(Ts.caption2, FontWeight.Bold), color = Brand.color,
-                modifier = Modifier.graphicsLayer { alpha = (k * 0.9f).coerceIn(0f, 1f) })
-            Text("версия ${App.version}", style = ft(Ts.caption, FontWeight.SemiBold), color = Ios.secondaryLabel,
-                modifier = Modifier.graphicsLayer { alpha = k.coerceIn(0f, 1f) })
+            Text("Арктика", style = ft(36f, FontWeight.ExtraBold, Design.ROUNDED), color = Ios.label)
+            Text("всё для учёбы в одном месте", style = ft(Ts.subheadline), color = Ios.secondaryLabel)
+            Text("by @${Developer.telegram}", style = ft(Ts.caption2, FontWeight.Bold), color = Brand.color)
+            Text("версия ${App.version}", style = ft(Ts.caption, FontWeight.SemiBold), color = Ios.secondaryLabel)
         }
     }
 }

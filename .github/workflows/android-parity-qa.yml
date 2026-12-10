@@ -97,3 +97,74 @@ jobs:
         with:
           name: android-parity-emulator-evidence
           path: qa-results/
+
+  arm64:
+    name: Android ARM64 signed private candidate
+    if: github.ref == 'refs/heads/qa/android-ios-next'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Require controlled release signing
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.SAFU_KEYSTORE_BASE64 }}
+          SAFU_KEYSTORE_PASSWORD: ${{ secrets.SAFU_KEYSTORE_PASSWORD }}
+          SAFU_KEY_ALIAS: ${{ secrets.SAFU_KEY_ALIAS }}
+          SAFU_KEY_PASSWORD: ${{ secrets.SAFU_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$KEYSTORE_B64" || -z "$SAFU_KEYSTORE_PASSWORD" || -z "$SAFU_KEY_ALIAS" || -z "$SAFU_KEY_PASSWORD" ]]; then
+            echo '::notice::No controlled signing key configured. Private phone APK not built.'
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          umask 077
+          printf '%s' "$KEYSTORE_B64" | base64 -d > "$RUNNER_TEMP/arktika-android-release.jks"
+          fingerprint=$(keytool -exportcert -keystore "$RUNNER_TEMP/arktika-android-release.jks" \
+            -storepass:env SAFU_KEYSTORE_PASSWORD -alias "$SAFU_KEY_ALIAS" | sha256sum | cut -d' ' -f1)
+          [[ "$fingerprint" != c117d21f58e84ecd50f5826cfb944ddce77a71b7f42f577ef46001d5c969622c ]]
+          echo "ready=true" >> "$GITHUB_OUTPUT"
+      - name: Fetch CA for GigaChat
+        if: steps.signing.outputs.ready == 'true'
+        run: bash android/scripts/fetch-ru-ca.sh
+      - name: Build ARM64 release
+        if: steps.signing.outputs.ready == 'true'
+        working-directory: android
+        env:
+          SAFU_KEYSTORE_PASSWORD: ${{ secrets.SAFU_KEYSTORE_PASSWORD }}
+          SAFU_KEY_ALIAS: ${{ secrets.SAFU_KEY_ALIAS }}
+          SAFU_KEY_PASSWORD: ${{ secrets.SAFU_KEY_PASSWORD }}
+          YANDEX_MAPKIT_KEY: ${{ secrets.YANDEX_MAPKIT_KEY }}
+        run: |
+          set -euo pipefail
+          export SAFU_KEYSTORE="$RUNNER_TEMP/arktika-android-release.jks"
+          bash gradlew --no-daemon :app:assembleRelease
+          file=app/build/outputs/apk/release/app-arm64-v8a-release.apk
+          "$ANDROID_HOME/build-tools/36.0.0/apksigner" verify --print-certs "$file"
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$file" | grep -F "native-code: 'arm64-v8a'"
+          mkdir -p "$RUNNER_TEMP/arktika-android-private"
+          cp "$file" "$RUNNER_TEMP/arktika-android-private/Arktika-19.11-154-arm64.apk"
+      - name: Create a private GitHub draft only
+        if: steps.signing.outputs.ready == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          draft: true
+          tag_name: android-qa-19.11-154-${{ github.run_id }}
+          target_commitish: ${{ github.sha }}
+          name: Арктика Android 19.11 (сборка 154, проверка)
+          body: Закрытая кандидатная сборка. Проверка на физическом телефоне ещё нужна.
+          files: ${{ runner.temp }}/arktika-android-private/Arktika-19.11-154-arm64.apk
+          fail_on_unmatched_files: true
+      - name: Remove temporary signing material
+        if: always()
+        run: rm -f "$RUNNER_TEMP/arktika-android-release.jks"

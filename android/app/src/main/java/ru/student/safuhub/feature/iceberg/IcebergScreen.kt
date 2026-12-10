@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -23,6 +24,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import ru.student.safuhub.ui.kit.FormScreen
 import ru.student.safuhub.ui.kit.FormSection
@@ -43,25 +45,45 @@ fun IcebergScreen() {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var state by remember { mutableStateOf(IcebergUi()) }
+    var pendingDocument by remember { mutableStateOf<Uri?>(null) }
+    var chooserOpen by remember { mutableStateOf(false) }
     var generation by remember { mutableIntStateOf(0) }
     val engine = remember(generation, context) {
         val current = generation
         IcebergEngine(context) { ready, error ->
-            if (current == generation) state = state.copy(loaded = ready, progress = null, message = error)
+            if (current == generation && (!state.loaded || !ready)) {
+                state = state.copy(loaded = ready, progress = null, message = error)
+            }
         }
     }
     val filePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        if (uri != null && state.loaded && state.progress == null) {
-            state = state.copy(source = null, progress = "Читаю документ…", message = null, result = null, saved = null)
-            scope.launch {
-                try {
-                    state = state.copy(source = engine.pick(uri))
-                } catch (cancelled: CancellationException) {
-                    throw cancelled
-                } catch (e: Exception) {
-                    state = state.copy(message = e.message?.take(250) ?: "Не удалось открыть документ.")
-                } finally { state = state.copy(progress = null) }
-            }
+        chooserOpen = false
+        if (uri != null) {
+            // Some document providers return while the web engine is still starting.
+            // Retain the picked URI and import once ready instead of silently dropping it.
+            pendingDocument = uri
+            state = state.copy(source = null, result = null, saved = null)
+        }
+    }
+    LaunchedEffect(engine) {
+        delay(30_000)
+        if (!state.loaded && state.progress != null) {
+            state = state.copy(progress = null, message = "Не удалось подготовить Айсберг. Нажми «Повторить».")
+        }
+    }
+    LaunchedEffect(engine, state.loaded, pendingDocument) {
+        val uri = pendingDocument ?: return@LaunchedEffect
+        if (!state.loaded) return@LaunchedEffect
+        state = state.copy(progress = "Читаю документ…", message = null)
+        try {
+            state = state.copy(source = engine.pick(uri))
+        } catch (cancelled: CancellationException) {
+            throw cancelled
+        } catch (e: Exception) {
+            state = state.copy(message = e.message?.take(250) ?: "Не удалось открыть документ.")
+        } finally {
+            pendingDocument = null
+            state = state.copy(progress = null)
         }
     }
     fun advanced() {
@@ -109,8 +131,19 @@ fun IcebergScreen() {
         FormScreen("Айсберг") {
             FormSection("Оформление по СТО", footer = "Работа обрабатывается на телефоне. Поддерживаются DOCX и PDF до 24 МБ.") {
                 button(if (state.source == null) "Выбрать документ" else "Выбрать другой документ", "doc.badge.plus",
-                    enabled = state.loaded && state.progress == null) {
-                    filePicker.launch(arrayOf(IcebergPolicy.DOCX, IcebergPolicy.PDF))
+                    enabled = !chooserOpen && !(state.loaded && (state.progress != null || pendingDocument != null))) {
+                    try {
+                        chooserOpen = true
+                        // Generic providers sometimes label DOCX as octet-stream. The engine
+                        // still validates extension/MIME, file signatures and the size cap.
+                        filePicker.launch(arrayOf("*/*"))
+                    } catch (_: ActivityNotFoundException) {
+                        chooserOpen = false
+                        state = state.copy(message = "На устройстве нет приложения для выбора файлов.")
+                    }
+                }
+                if (!state.loaded && pendingDocument != null) {
+                    text(if (state.progress != null) "Документ выбран. Жду готовности Айсберга…" else "Документ выбран. Повтори загрузку Айсберга.")
                 }
                 state.source?.let { source ->
                     label(source.name, "doc.text")

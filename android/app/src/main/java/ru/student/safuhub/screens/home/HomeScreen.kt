@@ -1,7 +1,6 @@
 package ru.student.safuhub.screens.home
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
@@ -97,7 +96,6 @@ import ru.student.safuhub.ui.design.ScreenHeader
 import ru.student.safuhub.ui.design.SectionTitle
 import ru.student.safuhub.ui.design.dragReorder
 import ru.student.safuhub.ui.design.rememberDragReorder
-import ru.student.safuhub.ui.design.scrollFX
 import ru.student.safuhub.ui.design.staggerIn
 import ru.student.safuhub.ui.kit.BarButton
 import ru.student.safuhub.ui.kit.ContextMenuBox
@@ -282,11 +280,11 @@ fun HomeScreen() {
                 ?: visible.firstOrNull { it == HomeSection.HOMEWORK } ?: visible.firstOrNull { it == HomeSection.NOW } ?: visible.firstOrNull()
             else -> null
         }
-        visible.forEachIndexed { i, sec ->
+        visible.forEach { sec ->
             val draggable = sec !in listOf(HomeSection.SITES, HomeSection.TILES, HomeSection.QUICK, HomeSection.RECENTS)
-            Box(Modifier.staggerIn(minOf(i, 8)).scrollFX().dragReorder(drag, sec, draggable) { a, b -> moveSection(a, b) }
+            Box(Modifier.dragReorder(drag, sec, draggable) { a, b -> moveSection(a, b) }
                 .let { if (drag.target == sec && drag.dragging != null) it.graphicsLayer { alpha = 0.6f } else it }) {
-                Column(Modifier.animateContentSize()) {
+                Column {
                     HomeBlock(sec, columns, onTab = { tab = it.raw }, onPhoto = { photo(it) }, onPlace = { place.value = it },
                         onBoard = { boardOpen.value = it }, onTool = { activeTool.value = it }, onSubject = { openSubject.value = it },
                         onTile = { openTile(it) }, onOpen = { open(it) }, onEdit = { editing.value = it },
@@ -297,7 +295,7 @@ fun HomeScreen() {
                 }
             }
             // отдельным блоком — у кнопок своё перетаскивание, блок над ними двигается сам по себе
-            if (sec == anchor && ResourceStore.quick.isNotEmpty()) Box(Modifier.scrollFX()) { QuickActions { open(it) } }
+            if (sec == anchor && ResourceStore.quick.isNotEmpty()) Box { QuickActions { open(it) } }
         }
 
         if (HomeSection.parse(homeOrder).isEmpty()) {

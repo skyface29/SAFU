@@ -182,7 +182,11 @@ def iceberg():
     tap("Главная")
     tap("Айсберг",exact=False)
     try:
-        wait("Движок Айсберга не загрузился",exact=False)
+        tap("Выбрать документ")
+        chooser = ui()
+        assert any("documentsui" in n.get("package", "").lower() for n in chooser.iter("node")), "Tap did not open Android DocumentsUI"
+        screenshot("04-iceberg-system-file-picker")
+        back()
         wait("Повторить",exact=False)
         screenshot("04-iceberg-native-offline")
     finally:
