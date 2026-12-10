@@ -1,0 +1,413 @@
+--- a/Sources/ScheduleView.swift
++++ b/Sources/ScheduleView.swift
+@@ -141,6 +141,7 @@
+     @ObservedObject private var jump = ScheduleJump.shared
+     /// Куда прокрутить после перехода из домашки
+     @State private var scrollTo: Date?
++    @State private var expandedSubgroups: Set<String> = []
+ 
+     /// Сегодняшний день 1…6 (в воскресенье показываем понедельник следующей недели)
+     static var todayIndex: Int {
+@@ -629,19 +630,20 @@
+             if allRows.contains(where: { !$0.choices.isEmpty }) {
+                 subgroupMenu(allRows)
+             }
+-            subgroupDayContent(visibleSubgroupRows(allRows), hasUnfilteredRows: !allRows.isEmpty)
++            subgroupDayContent(Subgroups.scheduleBlocks(allRows, mode: schedule.data.subgroupMode),
++                               hasUnfilteredRows: !allRows.isEmpty)
+         }
+     }
+ 
+-    @ViewBuilder private func subgroupDayContent(_ rows: [SubgroupRow], hasUnfilteredRows: Bool) -> some View {
+-        if rows.isEmpty {
++    @ViewBuilder private func subgroupDayContent(_ blocks: [SubgroupScheduleBlock], hasUnfilteredRows: Bool) -> some View {
++        if blocks.isEmpty {
+             let busy = schedule.syncing || schedule.loadingWeek
+             EmptyState(icon: busy ? "arrow.triangle.2.circlepath" : (isPastUnknown ? "clock.badge.questionmark" : "sun.max.fill"),
+                        title: hasUnfilteredRows ? "У твоей подгруппы пар нет" : (busy ? "Ищу в РУЗ…" : (isPastUnknown ? "Эта неделя не сохранена" : "Пар нет")),
+                        text: hasUnfilteredRows ? "Можно показать все подгруппы." : emptyText)
+         } else {
+             VStack(spacing: 10) {
+-                if let first = rows.filter({ $0.state != .other }).map(\.slot).min(by: { $0.start < $1.start }) {
++                if let first = blocks.map(\.primary).filter({ $0.state != .other }).map(\.slot).min(by: { $0.start < $1.start }) {
+                     firstPairBadge(first)
+                 }
+                 if !schedule.data.usesRuz && schedule.data.isArchived(selectedDate) {
+@@ -656,49 +658,50 @@
+                         .foregroundStyle(.secondary)
+                         .frame(maxWidth: .infinity, alignment: .leading)
+                 }
+-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+-                    let s = row.slot
+-                    subgroupScheduleRow(row)
+-                        .overlay {
+-                            if jump.isHighlighted(s) {
+-                                PairHighlight(color: SubjectColor.color(for: s.lesson.subject))
+-                                    .transition(.opacity)
+-                            }
+-                        }
+-                        .id("slot-\(Int(s.start.timeIntervalSince1970))")
+-                        .onTapGesture {
+-                            Haptics.tap()
+-                            detail = s
+-                        }
+-                        .contextMenu {
+-                            if !schedule.data.usesRuz {
+-                                Button { editing = s.lesson } label: { Label("Изменить", systemImage: "pencil") }
+-                            }
+-                            if !s.address.isEmpty {
+-                                Button { openMap(s.address) } label: { Label("Яндекс Карты", systemImage: "map") }
+-                                Button {
+-                                    if let u = Maps.appleURL(for: s.address) { openURL(u) }
+-                                } label: { Label("Apple Карты", systemImage: "map.fill") }
+-                            }
+-                            if !schedule.data.usesRuz {
+-                                Button(role: .destructive) {
+-                                    withAnimation { schedule.delete(s.lesson) }
+-                                } label: { Label("Удалить", systemImage: "trash") }
+-                            }
+-                        }
++                ForEach(blocks) { block in
++                    subgroupScheduleBlock(block)
++                        .id(block.scrollID)
+                 }
+             }
+         }
+     }
+ 
+-    private func visibleSubgroupRows(_ rows: [SubgroupRow]) -> [SubgroupRow] {
+-        schedule.data.subgroupMode == .onlyMine ? rows.filter { $0.state != .other } : rows
++    private func scheduleCard(_ slot: LessonSlot) -> some View {
++        SlotRow(slot: slot, onMap: { openMap(slot.address) })
++            .overlay {
++                if jump.isHighlighted(slot) {
++                    PairHighlight(color: SubjectColor.color(for: slot.lesson.subject))
++                        .transition(.opacity)
++                        .allowsHitTesting(false)
++                }
++            }
++            .onTapGesture {
++                Haptics.tap()
++                detail = slot
++            }
++            .contextMenu {
++                if !schedule.data.usesRuz {
++                    Button { editing = slot.lesson } label: { Label("Изменить", systemImage: "pencil") }
++                }
++                if !slot.address.isEmpty {
++                    Button { openMap(slot.address) } label: { Label("Яндекс Карты", systemImage: "map") }
++                    Button {
++                        if let u = Maps.appleURL(for: slot.address) { openURL(u) }
++                    } label: { Label("Apple Карты", systemImage: "map.fill") }
++                }
++                if !schedule.data.usesRuz {
++                    Button(role: .destructive) {
++                        withAnimation { schedule.delete(slot.lesson) }
++                    } label: { Label("Удалить", systemImage: "trash") }
++                }
++            }
+     }
+ 
+     private func saveSubgroup(_ teacher: String?, subject: String) {
+         var updated = schedule.data
+         updated.setSubgroupChoice(teacher, for: subject)
+         schedule.data = updated
++        expandedSubgroups.removeAll()
+         Haptics.tap()
+     }
+ 
+@@ -707,6 +710,7 @@
+         var updated = schedule.data
+         updated.subgroupMode = mode
+         schedule.data = updated
++        expandedSubgroups.removeAll()
+         Haptics.tap()
+     }
+ 
+@@ -719,7 +723,7 @@
+                     if onlyMine { Label("Только моя", systemImage: "checkmark") } else { Text("Только моя") }
+                 }
+                 Button { setSubgroupMode(.showAll) } label: {
+-                    if onlyMine { Text("Все, моя выделена") } else { Label("Все, моя выделена", systemImage: "checkmark") }
++                    if onlyMine { Text("Другие в стопке") } else { Label("Другие в стопке", systemImage: "checkmark") }
+                 }
+             }
+             ForEach(options.keys.sorted(), id: \.self) { subject in
+@@ -728,7 +732,11 @@
+                 Menu(subject) {
+                     ForEach(choices, id: \.self) { teacher in
+                         Button { saveSubgroup(teacher, subject: subject) } label: {
+-                            if teacher == selected { Label(teacher, systemImage: "checkmark") } else { Text(teacher) }
++                            if selected.map(Subgroups.key) == Subgroups.key(teacher) {
++                                Label(teacher, systemImage: "checkmark")
++                            } else {
++                                Text(teacher)
++                            }
+                         }
+                     }
+                     if selected != nil {
+@@ -743,7 +751,7 @@
+                 Image(systemName: "person.2").foregroundStyle(Color.brand)
+                 Text("Подгруппы").foregroundStyle(.primary)
+                 Spacer(minLength: 4)
+-                Text(onlyMine ? "Только моя" : "Все, моя выделена")
++                Text(onlyMine ? "Только моя" : "Другие в стопке")
+                     .foregroundStyle(.secondary)
+                 Image(systemName: "chevron.down")
+                     .font(.caption2.weight(.bold)).foregroundStyle(.secondary)
+@@ -756,45 +764,149 @@
+         .accessibilityIdentifier("schedule.subgroups.menu")
+     }
+ 
+-    @ViewBuilder private func subgroupScheduleRow(_ row: SubgroupRow) -> some View {
+-        let s = row.slot
+-        if row.choices.isEmpty {
+-            SlotRow(slot: s, onMap: { openMap(s.address) })
++    @ViewBuilder private func subgroupScheduleBlock(_ block: SubgroupScheduleBlock) -> some View {
++        let slot = block.primary.slot
++        if !block.isSubgroup {
++            scheduleCard(slot)
+         } else {
+-            VStack(alignment: .leading, spacing: 6) {
+-                SlotRow(slot: s, onMap: { openMap(s.address) })
+-                    .saturation(row.state == .other ? 0.35 : 1)
+-                HStack(spacing: 8) {
+-                    if row.state == .mine {
+-                        Label("Моя подгруппа", systemImage: "checkmark.circle.fill")
+-                            .foregroundStyle(Color.brand)
+-                            .accessibilityIdentifier("schedule.subgroups.mine")
+-                    } else if row.state == .other {
+-                        Label("Другая подгруппа", systemImage: "person.2")
+-                            .foregroundStyle(.secondary)
+-                    }
+-                    if row.state != .mine,
+-                       let teacher = row.choices.first(where: {
+-                           $0.compare(s.lesson.teacher.trimmingCharacters(in: .whitespacesAndNewlines),
+-                                      options: [.caseInsensitive, .diacriticInsensitive]) == .orderedSame
+-                       }) {
+-                        Spacer(minLength: 4)
+-                        Button {
+-                            saveSubgroup(teacher, subject: s.lesson.subject)
+-                        } label: {
+-                            Text("Это моя")
+-                                .padding(.horizontal, 9)
+-                                .frame(minHeight: 34)
++            VStack(alignment: .leading, spacing: 4) {
++                if block.primary.state == .mine {
++                    scheduleCard(slot)
++                    Label("Моя подгруппа", systemImage: "checkmark")
++                        .font(.caption.weight(.medium))
++                        .foregroundStyle(.secondary)
++                        .padding(.horizontal, 12)
++                        .accessibilityIdentifier("schedule.subgroups.mine")
++                    if !block.alternatives.isEmpty {
++                        subgroupDisclosure(block.alternatives, in: block)
++                    }
++                } else {
++                    subgroupSelector(block)
++                    if block.primary.state == .other {
++                        subgroupDisclosure(block.allRows, in: block)
++                    }
++                }
++            }
++        }
++    }
++
++    private func subgroupSelector(_ block: SubgroupScheduleBlock) -> some View {
++        let slot = block.primary.slot
++        return HStack(spacing: 8) {
++            VStack(alignment: .leading, spacing: 3) {
++                Text(slot.lesson.subject).font(.subheadline.weight(.semibold))
++                Text(hm(slot.start)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
++            }
++            Spacer(minLength: 4)
++            subgroupPicker(block, title: "Выбрать")
++        }
++        .padding(.horizontal, 12)
++        .padding(.vertical, 5)
++        .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 14))
++    }
++
++    @ViewBuilder private func subgroupPicker(_ block: SubgroupScheduleBlock, title: String) -> some View {
++        let slot = block.primary.slot
++        let choices = Set(block.allRows.flatMap(\.choices)).sorted {
++            $0.localizedStandardCompare($1) == .orderedAscending
++        }
++        let selected = schedule.data.subgroupChoice(for: slot.lesson.subject)
++        if !choices.isEmpty {
++            Menu {
++                ForEach(choices, id: \.self) { teacher in
++                    let candidate = block.allRows.first {
++                        Subgroups.selectionLabel(for: $0.slot.lesson.teacher, among: [teacher]) != nil
++                    }
++                    Button {
++                        saveSubgroup(teacher, subject: slot.lesson.subject)
++                    } label: {
++                        let room = candidate?.slot.lesson.room ?? ""
++                        let name = room.isEmpty ? teacher : "\(teacher) · ауд. \(room)"
++                        if selected.map(Subgroups.key) == Subgroups.key(teacher) {
++                            Label(name, systemImage: "checkmark")
++                        } else {
++                            Text(name)
+                         }
+-                        .buttonStyle(.bordered)
+-                        .accessibilityLabel("Это моя подгруппа: \(teacher)")
+-                        .accessibilityIdentifier("schedule.subgroups.choose")
+                     }
+                 }
+-                .font(.caption.weight(.semibold))
++            } label: {
++                Label(title, systemImage: "person.crop.circle.badge.checkmark")
++                    .font(.caption.weight(.semibold))
++                    .foregroundStyle(.secondary)
++                    .padding(.horizontal, 8)
++                    .frame(minHeight: 44)
++                    .contentShape(Rectangle())
++            }
++            .accessibilityLabel("\(title) подгруппу: \(slot.lesson.subject)")
++            .accessibilityIdentifier(title == "Сменить" ? "schedule.subgroups.change" : "schedule.subgroups.choose")
++        }
++    }
++
++    private func subgroupDisclosure(_ rows: [SubgroupRow], in block: SubgroupScheduleBlock) -> some View {
++        let slot = block.primary.slot
++        let key = "\(slot.start.timeIntervalSince1970):" + Subgroups.key(slot.lesson.subject)
++        let expanded = expandedSubgroups.contains(key)
++        return VStack(alignment: .leading, spacing: 0) {
++            Button {
++                if expanded { expandedSubgroups.remove(key) }
++                else { expandedSubgroups.insert(key) }
++            } label: {
++                HStack(spacing: 8) {
++                    Image(systemName: "square.stack").accessibilityHidden(true)
++                    Text("Другие подгруппы")
++                    Text(rows.count.formatted()).monospacedDigit()
++                    Spacer(minLength: 4)
++                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
++                        .font(.caption2.weight(.semibold))
++                        .accessibilityHidden(true)
++                }
++                .font(.caption.weight(.medium))
++                .foregroundStyle(.secondary)
+                 .padding(.horizontal, 12)
++                .frame(minHeight: 44)
++                .contentShape(Rectangle())
+             }
++            .buttonStyle(.plain)
++            .accessibilityValue(expanded ? "Развёрнуто" : "Свёрнуто")
++            .accessibilityIdentifier("schedule.subgroups.stack")
++
++            if expanded {
++                ForEach(rows.map { CompactAlternative(slot: $0.slot) }) { row in
++                    subgroupAlternative(row.slot)
++                }
++                if block.primary.state == .mine {
++                    subgroupPicker(block, title: "Сменить")
++                        .padding(.horizontal, 4)
++                }
++            }
++        }
++        .background(Color.primary.opacity(0.045), in: RoundedRectangle(cornerRadius: 12))
++    }
++
++    private struct CompactAlternative: Identifiable {
++        let slot: LessonSlot
++        var id: String { Subgroups.displaySlotID(slot) }
++    }
++
++    private func subgroupAlternative(_ slot: LessonSlot) -> some View {
++        Button {
++            Haptics.tap()
++            detail = slot
++        } label: {
++            HStack(alignment: .firstTextBaseline, spacing: 8) {
++                Text(slot.lesson.teacher.isEmpty ? "Преподаватель не указан" : slot.lesson.teacher)
++                    .font(.subheadline)
++                Spacer(minLength: 8)
++                if !slot.lesson.room.isEmpty {
++                    Text("ауд. \(slot.lesson.room)").font(.caption)
++                }
++            }
++            .foregroundStyle(.secondary)
++            .padding(.horizontal, 12)
++            .frame(minHeight: 44)
++            .contentShape(Rectangle())
+         }
++        .buttonStyle(.plain)
+     }
+ 
+     /// Прошлая неделя, которую приложение не успело запомнить
+--- a/Shared/Subgroups.swift
++++ b/Shared/Subgroups.swift
+@@ -11,6 +11,16 @@
+     let choices: [String]
+ }
+ 
++struct SubgroupScheduleBlock: Identifiable {
++    let primary: SubgroupRow
++    let alternatives: [SubgroupRow]
++    let isSubgroup: Bool
++    let id: String
++    let scrollID: String
++
++    var allRows: [SubgroupRow] { [primary] + alternatives }
++}
++
+ enum Subgroups {
+     private struct SlotKey: Hashable {
+         let subject: String
+@@ -70,6 +80,54 @@
+         }
+     }
+ 
++    static func scheduleBlocks(_ rows: [SubgroupRow], mode: SubgroupDisplayMode) -> [SubgroupScheduleBlock] {
++        func slotKey(_ row: SubgroupRow) -> SlotKey {
++            SlotKey(subject: key(row.slot.lesson.subject), start: row.slot.start)
++        }
++        let grouped = Dictionary(grouping: rows.filter { $0.state != .ordinary }, by: slotKey)
++        var emitted = Set<SlotKey>()
++        var startAnchors = Set<Int>()
++        var ordinaryOccurrences: [String: Int] = [:]
++        func block(_ primary: SubgroupRow, _ alternatives: [SubgroupRow], _ isSubgroup: Bool,
++                   _ id: String) -> SubgroupScheduleBlock {
++            let time = Int(primary.slot.start.timeIntervalSince1970)
++            let anchor = startAnchors.insert(time).inserted ? "slot-\(time)" : id
++            return SubgroupScheduleBlock(primary: primary, alternatives: alternatives, isSubgroup: isSubgroup,
++                                         id: id, scrollID: anchor)
++        }
++        return rows.compactMap { row -> SubgroupScheduleBlock? in
++            if row.state == .ordinary {
++                let key = "ordinary:" + displaySlotID(row.slot)
++                let occurrence = ordinaryOccurrences[key, default: 0]
++                ordinaryOccurrences[key] = occurrence + 1
++                return block(row, [], false, key + ":\(occurrence)")
++            }
++            let id = slotKey(row)
++            guard emitted.insert(id).inserted, let group = grouped[id] else { return nil }
++            let mine = group.filter { $0.state == .mine }
++            if mine.isEmpty && mode == .onlyMine && row.state == .other { return nil }
++            let primary = mine.first ?? row
++            let primaryID = displaySlotID(primary.slot)
++            var seen: Set<String> = [primaryID]
++            let remaining = mode == .onlyMine && !mine.isEmpty ? mine : group
++            let alternatives = remaining.filter { seen.insert(displaySlotID($0.slot)).inserted }
++            return block(primary, alternatives, true, "subgroup:\(id.start.timeIntervalSince1970):" + id.subject)
++        }
++    }
++
++    static func displaySlotID(_ slot: LessonSlot) -> String {
++        let lesson = slot.lesson
++        return [String(slot.start.timeIntervalSince1970), String(slot.end.timeIntervalSince1970),
++                lesson.subject, lesson.kind, lesson.teacher, lesson.room, slot.address, slot.note]
++            .map { "\($0.utf8.count):" + $0 }.joined()
++    }
++
++    static func selectionLabel(for teacher: String, among choices: [String]) -> String? {
++        let candidate = key(teacher)
++        guard !candidate.isEmpty else { return nil }
++        return choices.first { key($0) == candidate }
++    }
++
+     static func personal(_ rows: [SubgroupRow]) -> [LessonSlot] {
+         // If a confirmed teacher still has two different rooms for the same pair,
+         // never guess which room belongs to the student.
