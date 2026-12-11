@@ -24,7 +24,7 @@ jobs:
           node-version: 24
       - name: Check full response deadline and fallback
         run: node otmetki-api/tests/journal-timeout.cjs
-      - name: Check recovery on synthetic data at mobile size
+      - name: Check recovery and journal speed at mobile and desktop sizes
         run: |
           npm install --prefix "$RUNNER_TEMP/otmetki-qa" --no-audit --no-fund --save-exact playwright@1.58.2
           export NODE_PATH="$RUNNER_TEMP/otmetki-qa/node_modules"
@@ -35,3 +35,4 @@ jobs:
           trap 'kill "$server" 2>/dev/null || true' EXIT
           curl --retry 5 --retry-connrefused --retry-delay 1 -fsS http://localhost:8790/otmetki/ >/dev/null
           CHROMIUM_EXECUTABLE="$browser" node otmetki-api/tests/journal-recovery.cjs
+          DESKTOP=1 CHROMIUM_EXECUTABLE="$browser" node otmetki-api/tests/journal-recovery.cjs

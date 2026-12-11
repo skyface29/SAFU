@@ -13,18 +13,24 @@ assert.match(origin, /^http:\/\/(localhost|127\.0\.0\.1):\d+$/);
 (async () => {
   const b = await chromium.launch({executablePath: process.env.CHROMIUM_EXECUTABLE});
   try {
-    const page = await b.newPage({viewport:{width:390,height:844},isMobile:true,hasTouch:true});
+    const page = await b.newPage(process.env.DESKTOP ? {viewport:{width:1280,height:800}} : {viewport:{width:390,height:844},isMobile:true,hasTouch:true});
     page.setDefaultTimeout(7500);
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
     const reads = [];
-    let fault=null, groupBarrier=null, ruzDown=false;
+    let fault=null, groupBarrier=null, ruzDown=false, scheduleBarrier=null, withTimetable=false;
     await page.route('**/*', async route => {
       const u=new URL(route.request().url()), read=route.request().method()==='GET';
       const remote=['functions.yandexcloud.net','otmetki-api.zarubin-kirillcka.workers.dev'].includes(u.hostname);
       if(u.origin!==origin&&!remote)return route.abort();
       if(u.pathname.endsWith('/web/m.json'))return route.fulfill(ruzDown?{status:503,body:'{}'}:{json:{s:{123:'school.json'}}});
-      if(u.pathname.endsWith('/web/school.json'))return route.fulfill({json:{G:[['TEST']],S:[],L:[]}});
+      if(u.pathname.endsWith('/web/school.json')){
+        if(scheduleBarrier)await scheduleBarrier;
+        const day=new Date(Date.now()+3*3600e3).toISOString().slice(0,10);
+        const base=Date.parse(day+'T11:30:00+03:00')/60000;
+        const L=withTimetable?[[0,90,0,1,2,2,0,0,2,0]]:[];
+        return route.fulfill({json:{base,G:[['TEST']],S:['Новая пара','Практика',''],L}});
+      }
       if(read&&(u.pathname==='/api'||remote)){
         reads.push([u.searchParams.get('op'),u.searchParams.get('m'),u.hostname]);
         if(groupBarrier&&u.searchParams.get('op')==='get'&&u.searchParams.get('k')==='meta')await groupBarrier;
@@ -100,6 +106,25 @@ assert.match(origin, /^http:\/\/(localhost|127\.0\.0\.1):\d+$/);
     assert.equal(await page.locator('#les .lc').count(),43);
     assert.equal(reads.filter(r=>r[0]==='month'&&r[1]===fixture.month).length,1);
 
+    let releaseSchedule;
+    scheduleBarrier=new Promise(r=>releaseSchedule=r);
+    withTimetable=true;
+    const start=Date.now();
+    try {
+      await page.reload({waitUntil:'domcontentloaded'});
+      await page.locator('#les [data-schedule-pending]').waitFor();
+      assert.equal(await page.locator('#les .lc').count(),43);
+      assert.equal(await page.locator('#les .lc:not(.done)').count(),0);
+      assert.equal(await page.locator('#rep').count(),0);
+      console.log('Saved marks visible before timetable: '+(Date.now()-start)+'ms');
+    } finally { releaseSchedule();scheduleBarrier=null; }
+    await page.locator('#rep').waitFor();
+    assert.equal(await page.locator('#les [data-schedule-pending]').count(),0);
+    assert.equal(await page.locator('#les .lc.done').count(),43);
+    assert.equal(await page.locator('#les .lc:not(.done)').count(),1);
+    assert.match(await page.locator('#les .lc:not(.done)').innerText(),/Новая пара/);
+    withTimetable=false;
+
     ruzDown=true;
     await page.reload();
     await page.locator('#les [data-retry]').waitFor();
@@ -125,15 +150,17 @@ assert.match(origin, /^http:\/\/(localhost|127\.0\.0\.1):\d+$/);
     await page.locator('#app [data-retry]').click();
     await page.locator('#les .lc').first().waitFor();
 
-    // Simulate a bad primary and a healthy mirror; neither real host is contacted.
+    // Simulate a bad direct route and a healthy fallback; neither real host is contacted.
     reads.length=0;
-    fault={op:'get',host:'functions.yandexcloud.net',status:503,body:'{}'};
-    await page.evaluate(()=>{localStorage.removeItem('otmetki.api');sessionStorage.removeItem('otmetki.apiI');});
+    fault={op:'get',host:'otmetki-api.zarubin-kirillcka.workers.dev',status:503,body:'{}'};
+    await page.evaluate(()=>{localStorage.removeItem('otmetki.api');sessionStorage.removeItem('otmetki.apiI');sessionStorage.removeItem('otmetki.readApiI');});
     await page.reload();
     await page.locator('#les .lc').first().waitFor();
     assert.deepEqual(reads.filter(x=>x[0]==='get').map(x=>x[2]),
-      ['functions.yandexcloud.net','otmetki-api.zarubin-kirillcka.workers.dev']);
+      ['otmetki-api.zarubin-kirillcka.workers.dev','functions.yandexcloud.net']);
 
+    assert.equal(await page.evaluate(()=>sessionStorage.getItem('otmetki.apiI')),null);
+    assert.equal(await page.evaluate(()=>sessionStorage.getItem('otmetki.readApiI')),'0');
     fault=null;
     reads.length=0;
     await page.goto(origin+'/otmetki/#s='+fixture.personal);
