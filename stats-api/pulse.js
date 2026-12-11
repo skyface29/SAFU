@@ -17,6 +17,8 @@
 // (можно ту же, что у «Отметок»; таблица pulse создаётся сама). Нужен сервисный аккаунт с ролью ydb.editor.
 'use strict';
 const crypto = require('crypto');
+const { isIP } = require('node:net');
+const MAX_BODY_BYTES = 2000;
 
 const ORIGINS = ['https://arktika-app.ru', 'https://www.arktika-app.ru', 'http://localhost:8790'];
 const ONLINE_MS = 390e3;                       // «сейчас» — был на сайте за последние 6,5 минуты
@@ -334,9 +336,10 @@ function device(ua, touch) {
   return kind + '|' + os + '|' + br;
 }
 function netPrint(ip, now) {
-  if (!ip) return '';
+  const secret = process.env.PULSE_NETWORK_KEY || process.env.ADMIN_TOKEN;
+  if (!secret || typeof ip !== 'string' || !isIP(ip)) return '';
   const day = new Date(now + MSK).toISOString().slice(0, 10);   // соль меняется в полночь по Москве
-  const salt = crypto.createHmac('sha256', process.env.ADMIN_TOKEN || 'arktika-pulse').update('net|' + day).digest();
+  const salt = crypto.createHmac('sha256', secret).update('net|' + day).digest();
   return crypto.createHmac('sha256', salt).update(String(ip)).digest('hex').slice(0, 16);
 }
 
@@ -604,10 +607,20 @@ module.exports.handler = async (event, context) => {
   const head = cors(h.Origin || h.origin || '');
   const method = event.httpMethod || 'GET';
   if (method === 'OPTIONS') return { statusCode: 204, headers: head, body: '' };
-  let body = event.body || '';
-  if (event.isBase64Encoded) body = Buffer.from(body, 'base64').toString('utf8');
-  if (body.length > 2000) return reply(413, { error: 'big' }, head);
+  if (method !== 'GET' && method !== 'POST') return reply(405, { error: 'method' }, { ...head, Allow: 'GET, POST, OPTIONS' });
+  if (method === 'GET' && !isAdmin(h)) return reply(403, { error: 'Нужен пароль администратора.' }, head);
+  let body = event.body ?? '';
+  if (typeof body !== 'string') return reply(400, { error: 'bad' }, head);
+  if (event.isBase64Encoded) {
+    if (body.length > 4 * Math.ceil(MAX_BODY_BYTES / 3)) return reply(413, { error: 'big' }, head);
+    const decoded = Buffer.from(body, 'base64');
+    if (decoded.length > MAX_BODY_BYTES) return reply(413, { error: 'big' }, head);
+    body = decoded.toString('utf8');
+  } else if (Buffer.byteLength(body) > MAX_BODY_BYTES) return reply(413, { error: 'big' }, head);
   try { body = body ? JSON.parse(body) : {}; } catch (e) { return reply(400, { error: 'bad' }, head); }
+  if (method === 'POST' && body?.action && !isCheck(body) && !isAdmin(h)) {
+    return reply(403, { error: 'Нужен пароль администратора.' }, head);
+  }
   try {
     const now = Date.now();
     const browserOrigin = h.Origin || h.origin || '';
@@ -617,8 +630,8 @@ module.exports.handler = async (event, context) => {
       if (!takeCheckIngress(now)) return reply(429, { error: 'Слишком много запросов.' }, head);
     }
     const db = process.env.YDB_DATABASE ? ydbDb(context) : (mem = mem || memoryDb());
-    const ip = (event.requestContext && event.requestContext.identity && event.requestContext.identity.sourceIp)
-      || String(h['X-Forwarded-For'] || h['x-forwarded-for'] || '').split(',')[0].trim();
+    // Yandex supplies verified request identity; do not hash a client-controlled proxy header.
+    const ip = event.requestContext?.identity?.sourceIp || '';
     const [status, obj] = await handle(method, body, h, db, now, context, ip);
     return reply(status, obj || {}, head);
   } catch (e) {

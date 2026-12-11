@@ -1,0 +1,30 @@
+name: Backend defensive regression
+
+on:
+  pull_request:
+    paths:
+      - 'stats-api/**'
+      - 'antiplagiat-api/**'
+      - '.github/workflows/backend-regression.yml'
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  backend-node22:
+    name: Backend regression (Node 22)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 8
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout without retaining credentials
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          persist-credentials: false
+      - name: Use Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '22.x'
+      - name: Run existing offline regression scenarios
+        run: node --test stats-api/tests/*.test.* antiplagiat-api/tests/*.test.*
