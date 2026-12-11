@@ -110,6 +110,7 @@ try {
   await waitFor(() => js("!!window.safu?.kv?.set && !!document.querySelector('.shell')"), 'native preload and shell')
   const kv = {
     onboarded: true,
+    'tour.seen': true,
     'user.role': 1,
     'tabs.order': 'home,schedule,homework,tasks,files,subjects,attendance,profile',
     'otmetki.link': { code, who: 'Староста' },
@@ -120,7 +121,19 @@ try {
   await rpc('Page.addScriptToEvaluateOnNewDocument', { source })
   await rpc('Page.reload', { ignoreCache: true })
   await waitFor(() => js("!!window.__journalFixture && !!document.querySelector('.shell')"), 'fixture after reload')
-  const clickText = (selector, label) => js('Boolean([...document.querySelectorAll(' + JSON.stringify(selector) + ')].find(el => el.textContent.trim() === ' + JSON.stringify(label) + ')?.click() ?? [...document.querySelectorAll(' + JSON.stringify(selector) + ')].some(el => el.textContent.trim() === ' + JSON.stringify(label) + '))')
+  async function clickText(selector, label) {
+    const point = await js('(' + function pick(selector, label) {
+      const el = [...document.querySelectorAll(selector)].find(e => e.textContent.trim() === label)
+      if (!el) return null
+      const r = el.getBoundingClientRect()
+      const x = r.x + r.width / 2, y = r.y + r.height / 2
+      return el.contains(document.elementFromPoint(x, y)) ? { x, y } : null
+    } + ')(' + JSON.stringify(selector) + ',' + JSON.stringify(label) + ')')
+    if (!point) return false
+    await rpc('Input.dispatchMouseEvent', { ...point, type: 'mousePressed', button: 'left', clickCount: 1 })
+    await rpc('Input.dispatchMouseEvent', { ...point, type: 'mouseReleased', button: 'left', clickCount: 1 })
+    return true
+  }
   const screenHas = value => js('document.body?.innerText.includes(' + JSON.stringify(value) + ')')
   await waitFor(() => clickText('.side-item', 'Посещаемость'), 'attendance entry point')
   await waitFor(() => screenHas('Не удалось загрузить журнал'), 'journal error shown, not false empty')
@@ -131,11 +144,11 @@ try {
   assert.equal(await screenHas(groupName), true)
   assert.ok(await js('window.__journalFixture.monthCalls >= 2'))
   await waitFor(() => clickText('button', 'Журнал за месяц'), 'monthly journal')
-  await waitFor(() => screenHas('Учебный студент') , 'student row in monthly journal')
+  await waitFor(() => screenHas('Учебный студент'), 'student row in monthly journal')
   await waitFor(() => screenHas('Отмечено пар: 1'), 'month journal populated')
   const png = await rpc('Page.captureScreenshot', { format: 'png' })
   await writeFile('release/journal-smoke.png', Buffer.from(png.data, 'base64'))
-  console.log('Windows Electron smoke: fixture timeout response, retry, fallback, saved lesson, monthly journal, screenshot passed')
+  console.log('Windows Electron smoke: fixture 503 response, retry, fallback, saved lesson, monthly journal, screenshot passed')
 } finally {
   ws?.close()
   child.kill()
