@@ -7,7 +7,7 @@ permissions:
   contents: read
 jobs:
   verify:
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
@@ -79,13 +79,18 @@ jobs:
           xcrun swiftc -frontend -parse SAFU/Sources/SAFUApp.swift SAFU/Sources/ResourcesView.swift SAFU/Sources/ScheduleView.swift SAFU/Sources/STOStudioView.swift SAFU/Sources/SiteOverlay.swift
           cp -R SAFU/. .
       - name: Install XcodeGen if missing
-        timeout-minutes: 5
+        timeout-minutes: 15
         env:
           HOMEBREW_NO_AUTO_UPDATE: '1'
           HOMEBREW_NO_INSTALL_CLEANUP: '1'
-        run: command -v xcodegen || brew install xcodegen
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          command -v xcodegen || brew install --force-bottle xcodegen
+          xcodegen --version
       - run: xcodegen generate
       - name: Build
+        id: build
         shell: bash
         env:
           YANDEX_MAPKIT_KEY: ${{ secrets.YANDEX_MAPKIT_KEY }}
@@ -98,9 +103,10 @@ jobs:
             CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" \
             YANDEX_MAPKIT_KEY="$YANDEX_MAPKIT_KEY" build 2>&1 | tee build.log
       - name: Show compile errors
-        if: failure()
+        if: ${{ failure() && steps.build.outcome == 'failure' }}
         shell: bash
         run: |
+          test -f build.log || exit 0
           # ошибки компиляции видны прямо на странице запуска (Annotations)
           grep -E "error:" build.log | sort -u | head -20 | while IFS= read -r L; do
             F=$(echo "$L" | sed -E 's#^.*/(Sources|Shared|Widget)/#\1/#' | cut -c1-300)
