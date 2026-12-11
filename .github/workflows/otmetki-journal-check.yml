@@ -5,11 +5,13 @@ on:
     paths:
       - site/otmetki/index.html
       - otmetki-api/tests/journal-*.cjs
+      - otmetki-api/dev-server.js
       - .github/workflows/otmetki-journal-check.yml
   pull_request:
     paths:
       - site/otmetki/index.html
       - otmetki-api/tests/journal-*.cjs
+      - otmetki-api/dev-server.js
       - .github/workflows/otmetki-journal-check.yml
 permissions:
   contents: read

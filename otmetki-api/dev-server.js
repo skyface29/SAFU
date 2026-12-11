@@ -17,7 +17,7 @@ http.createServer(async (req, res) => {
   }
   let p = decodeURIComponent(u.pathname);
   let f = RUZ && p.startsWith('/raspisanie/data/') ? path.join(RUZ, p.slice('/raspisanie/data/'.length)) : path.join(SITE, p);
-  if (f.endsWith('/')) f += 'index.html';
+  if (p.endsWith('/')) f = path.join(f, 'index.html');
   fs.readFile(f, (e, d) => {
     if (e) { res.writeHead(404); return res.end('not found'); }
     res.writeHead(200, { 'Content-Type': TYPES[path.extname(f)] || 'application/octet-stream' }); res.end(d);
