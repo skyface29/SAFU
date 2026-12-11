@@ -5,6 +5,8 @@
 'use strict';
 const dns = require('dns').promises;
 const net = require('net');
+const http = require('node:http');
+const https = require('node:https');
 
 const ORIGINS = ['https://arktika-app.ru', 'https://www.arktika-app.ru', 'http://localhost:8790'];
 const POST_OK = ['https://cyberleninka.ru/api/search'];   // POST — только поиск КиберЛенинки
@@ -23,60 +25,138 @@ const json = (status, obj, head) => ({ statusCode: status, headers: { ...head, '
 
 function privateIp(ip) {
   if (net.isIPv4(ip)) {
-    const [a, b] = ip.split('.').map(Number);
+    const [a, b, c] = ip.split('.').map(Number);
     return a === 0 || a === 10 || a === 127 || a >= 224 || (a === 169 && b === 254) || (a === 172 && b >= 16 && b <= 31) ||
-      (a === 192 && b === 168) || (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19));
+      (a === 192 && (b === 168 || (b === 0 && (c === 0 || c === 2)) || (b === 88 && c === 99))) ||
+      (a === 100 && b >= 64 && b <= 127) || (a === 198 && (b === 18 || b === 19 || (b === 51 && c === 100))) ||
+      (a === 203 && b === 0 && c === 113);
   }
-  const v = ip.toLowerCase();
-  if (v.startsWith('::ffff:')) return privateIp(v.slice(7));
-  return v === '::' || v === '::1' || v.startsWith('fc') || v.startsWith('fd') || v.startsWith('fe8') || v.startsWith('fe9') ||
-    v.startsWith('fea') || v.startsWith('feb') || v.startsWith('64:ff9b') || v.startsWith('ff');
+  if (!net.isIPv6(ip) || ip.includes('%')) return true;
+  const host = new URL('http://[' + ip + ']/').hostname.slice(1, -1);
+  // Only global unicast; exclude special-purpose, documentation and transition ranges.
+  const [a, b] = host.split(':').map(part => parseInt(part || '0', 16));
+  return a < 0x2000 || a >= 0x4000 || a === 0x2002 || a === 0x3fff ||
+    (a === 0x2001 && (b < 0x0200 || b === 0x0db8));
+}
+const errorWithStatus = (message, status) => Object.assign(new Error(message), { status });
+const timeExpired = () => errorWithStatus('страница не ответила вовремя', 504);
+
+// dns.lookup has no AbortSignal support; stop awaiting it at the request deadline.
+async function untilAbort(promise, signal) {
+  signal.throwIfAborted();
+  let onAbort;
+  try {
+    return await Promise.race([promise, new Promise((_, reject) => {
+      onAbort = () => reject(signal.reason);
+      signal.addEventListener('abort', onAbort, { once: true });
+    })]);
+  } finally {
+    signal.removeEventListener('abort', onAbort);
+  }
 }
 
-/** Разрешён ли адрес: обычный веб-адрес, имя ведёт только на адреса открытого интернета. */
-async function checkUrl(raw) {
+async function checkUrl(raw, lookup, signal) {
   let u;
-  try { u = new URL(raw); } catch (e) { return null; }
+  try { u = new URL(raw); } catch { return null; }
   if (!/^https?:$/.test(u.protocol) || u.port || u.username || u.password) return null;
   const host = u.hostname;
   if (!host.includes('.') || net.isIP(host.replace(/^\[|\]$/g, ''))) return null;
   let addrs;
-  try { addrs = await dns.lookup(host, { all: true }); } catch (e) { return null; }
-  if (!addrs.length || addrs.some(a => privateIp(a.address))) return null;
-  return u;
+  try { addrs = await untilAbort(lookup(host, { all: true }), signal); }
+  catch { signal.throwIfAborted(); return null; }
+  if (!Array.isArray(addrs) || !addrs.length || addrs.some(a => !a || !a.family || net.isIP(a.address) !== a.family || privateIp(a.address))) return null;
+  // Respect resolver order and reuse these exact vetted addresses for connection fallback.
+  return { u, addrs };
 }
 
-/** Запрос с ручным переходом по переадресациям: каждый новый адрес тоже проверяется. */
-async function grab(url, init) {
-  let current = url;
-  for (let hop = 0; hop < 6; hop++) {
-    const u = await checkUrl(current);
-    if (!u) throw Object.assign(new Error('адрес не разрешён'), { code: 400 });
-    const r = await fetch(u, { ...init, redirect: 'manual', signal: AbortSignal.timeout(12000) });
-    const loc = r.headers.get('location');
-    if ([301, 302, 303, 307, 308].includes(r.status) && loc) {
-      current = new URL(loc, u).href;
-      if (r.status === 303 || (init.method === 'POST' && (r.status === 301 || r.status === 302))) init = { ...init, method: 'GET', body: undefined };
-      continue;
-    }
-    return { r, url: u.href };
-  }
-  throw Object.assign(new Error('слишком много переадресаций'), { code: 502 });
+function requestPinned(u, addr, init, signal, request) {
+  return new Promise((resolve, reject) => {
+    const req = request(u, {
+      method: init.method, headers: { ...init.headers, 'Accept-Encoding': 'identity' },
+      // A fresh socket per hop; URL hostname is preserved for Host, TLS SNI and certificate validation.
+      agent: false, signal, family: addr.family, autoSelectFamily: false, maxHeaderSize: 16384,
+      lookup(host, options, done) {
+        if (host !== u.hostname) return done(new Error('неожиданное имя узла'));
+        if (options.all) return done(null, [addr]);
+        done(null, addr.address, addr.family);
+      },
+    }, resolve);
+    req.once('error', reject);
+    req.end(init.body);
+  });
 }
 
-async function readCapped(r) {
-  if (!r.body) return Buffer.alloc(0);
-  const reader = r.body.getReader(), chunks = [];
+async function readCapped(response, max, signal) {
+  const chunks = [];
   let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(Buffer.from(value));
-    size += value.length;
-    if (size >= MAX) { try { await reader.cancel(); } catch (e) { /* уже закрыто */ } break; }
+  try {
+    const encoding = String(response.headers['content-encoding'] || 'identity').trim().toLowerCase();
+    // Built-in HTTP transport asks for identity and does not inflate untrusted responses.
+    if (encoding !== 'identity') throw errorWithStatus('неподдерживаемое сжатие ответа', 502);
+    for await (const chunk of response) {
+      signal.throwIfAborted();
+      const part = chunk.subarray(0, max - size);
+      chunks.push(part);
+      size += part.length;
+      if (size >= max) break;
+    }
+    return Buffer.concat(chunks, size);
+  } finally {
+    response.destroy();
   }
-  return Buffer.concat(chunks).subarray(0, MAX);
 }
+
+function createGrab({
+  lookup = dns.lookup,
+  request = (url, opts, cb) => (url.protocol === 'https:' ? https : http).request(url, opts, cb),
+  deadline = () => AbortSignal.timeout(12000),
+  maxBytes = MAX,
+} = {}) {
+  return async function grab(raw, init) {
+    const signal = deadline();
+    let current = raw;
+    try {
+      for (let hop = 0; hop < 6; hop++) {
+        signal.throwIfAborted();
+        const target = await checkUrl(current, lookup, signal);
+        if (!target) throw errorWithStatus('адрес не разрешён', 400);
+        const { u, addrs } = target;
+        let response;
+        // Limit attempts without tying compatibility to one family.
+        for (const addr of addrs.slice(0, 3)) {
+          try { response = await requestPinned(u, addr, init, signal, request); break; }
+          catch (error) {
+            signal.throwIfAborted();
+            // POST may already have reached the upstream; never retry it.
+            if (init.method === 'POST') throw error;
+          }
+        }
+        if (!response) throw errorWithStatus('страница не ответила', 502);
+        const status = response.statusCode;
+        const loc = response.headers.location;
+        if ([301, 302, 303, 307, 308].includes(status) && loc) {
+          response.destroy();
+          current = new URL(loc, u).href;
+          if (status === 303 || (init.method === 'POST' && (status === 301 || status === 302))) {
+            const headers = { ...init.headers };
+            delete headers['Content-Type'];
+            init = { ...init, headers, method: 'GET', body: undefined };
+          }
+          if (init.method === 'POST' && !POST_OK.includes(current)) throw errorWithStatus('сюда отправлять нельзя', 403);
+          continue;
+        }
+        const body = await readCapped(response, maxBytes, signal);
+        return { status, contentType: response.headers['content-type'], url: u.href, body };
+      }
+      throw errorWithStatus('слишком много переадресаций', 502);
+    } catch (error) {
+      if (signal.aborted) throw timeExpired();
+      throw error;
+    }
+  };
+}
+
+const grab = createGrab();
 
 /* ---------- поиск Яндекса (Yandex Search API v2, отложенный режим) ----------
    Включается переменной YSEARCH=on; нужен сервисный аккаунт функции с ролью search-api.webSearch.user
@@ -176,17 +256,19 @@ module.exports.handler = async (event, context) => {
   if (method === 'POST') {
     if (!POST_OK.includes(url)) return json(403, { error: 'сюда отправлять нельзя' }, head);
     let body = event.body || '';
+    if (typeof body !== 'string' || (event.isBase64Encoded && body.length > 13336)) return json(413, { error: 'слишком большой запрос' }, head);
     if (event.isBase64Encoded) body = Buffer.from(body, 'base64').toString('utf8');
-    if (body.length > 10000) return json(413, { error: 'слишком большой запрос' }, head);
+    if (Buffer.byteLength(body, 'utf8') > 10000) return json(413, { error: 'слишком большой запрос' }, head);
     init = { method: 'POST', body, headers: { ...init.headers, 'Content-Type': 'application/json' } };
   } else if (method !== 'GET') return json(405, { error: 'метод не поддерживается' }, head);
   try {
-    const { r, url: finalUrl } = await grab(url, init);
-    const buf = await readCapped(r);
-    return { statusCode: 200, isBase64Encoded: true, body: buf.toString('base64'),
-      headers: { ...head, 'Content-Type': r.headers.get('content-type') || 'application/octet-stream', 'X-Status': String(r.status),
+    const { status, contentType, url: finalUrl, body } = await grab(url, init);
+    return { statusCode: 200, isBase64Encoded: true, body: body.toString('base64'),
+      headers: { ...head, 'Content-Type': contentType || 'application/octet-stream', 'X-Status': String(status),
         'X-Final-Url': finalUrl, 'Cache-Control': 'no-store' } };
   } catch (e) {
-    return json(e.code || 502, { error: e.code ? e.message : 'страница не ответила' }, head);
+    return json(e.status || 502, { error: e.status ? e.message : 'страница не ответила' }, head);
   }
 };
+
+module.exports.createGrab = createGrab;
