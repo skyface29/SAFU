@@ -205,6 +205,7 @@ ul.items li::marker { color: var(--pc); }
 .group h3 { margin: 0 auto 0 0; font-size: 15px; font-weight: 600; }
 .empty { padding: 32px 18px; text-align: center; color: var(--muted); background: var(--surface); border: 1px dashed var(--line); border-radius: 16px; }
 .empty strong { display: block; color: var(--ink); margin-bottom: 4px; }
+.empty button { margin: 12px auto 0; }
 .pager { display: flex; justify-content: center; }
 
 /* пояснения */
@@ -455,7 +456,7 @@ body { margin: 0; }
     const upd = generated ? new Date(generated).toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) : "";
     app.innerHTML = `<div class="wrap">
       <header class="top"><div><h1>Арктика</h1><p class="lede">Неофициальное приложение для студентов САФУ: пары, домашка, файлы, почта и сайты вуза. Выбери свою систему — увидишь последнюю версию, что в ней нового, где скачать и что сейчас в работе.</p></div></header>
-      ${st.failed ? `<div class="empty"><strong>Не получилось загрузить список версий</strong>Обнови страницу через минуту.</div>` : !rows.length ? `<div class="empty"><strong>Загружаю версии…</strong></div>` : picker() + hero() + nextIPhoneBuild() + history() + legend()}
+      ${st.failed ? `<div class="empty"><strong role="status">Не получилось загрузить список версий</strong><button class="btn ghost" type="button" data-retry>Повторить</button></div>` : !rows.length ? `<div class="empty" role="status"><strong>Загружаю версии…</strong></div>` : picker() + hero() + nextIPhoneBuild() + history() + legend()}
       <footer class="foot">Список обновляется сам при каждом выпуске${upd ? ` · обновлён ${upd}` : ""} · <a href="https://github.com/skyface29/SAFU" target="_blank" rel="noopener">исходный код на GitHub</a></footer>
     </div>`;
     if (focusId) { const el = document.getElementById(focusId); if (el) { el.focus(); if (caret != null) try { el.setSelectionRange(caret, caret); } catch {} } }
@@ -468,8 +469,9 @@ body { margin: 0; }
     if (focus) document.getElementById("t-" + id)?.focus();
   }
   app.addEventListener("click", e => {
-    const t = e.target.closest("[data-sel],[data-toggle],[data-more]");
+    const t = e.target.closest("[data-sel],[data-toggle],[data-more],[data-retry]");
     if (!t) return;
+    if (t.hasAttribute("data-retry")) return loadVersions(true);
     if (t.dataset.sel) return select(t.dataset.sel);
     if (t.dataset.toggle) { const id = t.dataset.toggle; st.open.has(id) ? st.open.delete(id) : st.open.add(id); return render(); }
     if (t.hasAttribute("data-more")) { st.shown += PAGE; return render(); }
@@ -493,11 +495,31 @@ body { margin: 0; }
   });
   window.addEventListener("hashchange", () => { const h = location.hash.slice(1).toLowerCase(); if (PL.some(p => p.id === h) && h !== st.sel) select(h); });
 
-  render();
-  fetch("versions.json", { cache: "no-cache" }).then(r => r.ok ? r.json() : Promise.reject(r.status)).then(d => {
-    rows = d.versions || []; generated = d.generated || "";
+  async function loadVersions(retry = false) {
+    st.failed = false;
     render();
-  }).catch(() => { st.failed = true; render(); });
+    const controller = new AbortController();
+    // Bound the entire request, including a stalled response body.
+    const timeout = setTimeout(() => controller.abort(), 15000);
+    try {
+      const response = await fetch("versions.json", { cache: "no-cache", signal: controller.signal });
+      if (!response.ok) throw new Error("Version list unavailable");
+      const data = await response.json();
+      if (!Array.isArray(data?.versions) || !data.versions.length) throw new Error("Empty version list");
+      rows = data.versions;
+      generated = data.generated || "";
+      render();
+      if (retry && document.activeElement === document.body) document.getElementById("t-" + st.sel)?.focus();
+    } catch {
+      st.failed = true;
+      render();
+      if (retry && document.activeElement === document.body) app.querySelector("[data-retry]")?.focus();
+    } finally {
+      clearTimeout(timeout);
+    }
+  }
+
+  loadVersions();
 })();
 </script>
 <script src="pulse.js" data-section="main" defer></script>
