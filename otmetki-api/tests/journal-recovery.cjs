@@ -11,14 +11,14 @@ const origin = process.env.TEST_ORIGIN || 'http://localhost:8790';
 assert.match(origin, /^http:\/\/(localhost|127\.0\.0\.1):\d+$/);
 
 (async () => {
-  const b = await chromium.launch({executablePath: process.env.CHROMIUM_EXECUTABLE});
+  const b = await chromium.launch({executablePath: process.env.CHROMIUM_EXECUTABLE,channel:process.env.BROWSER_CHANNEL});
   try {
     const page = await b.newPage(process.env.DESKTOP ? {viewport:{width:1280,height:800}} : {viewport:{width:390,height:844},isMobile:true,hasTouch:true});
     page.setDefaultTimeout(7500);
     const errors = [];
     page.on('pageerror', e => errors.push(String(e)));
     const reads = [];
-    let fault=null, groupBarrier=null, ruzDown=false, scheduleBarrier=null, withTimetable=false;
+    let fault=null, groupBarrier=null, ruzDown=false, scheduleBarrier=null, withTimetable=false, slowProxy=0, denyBoth=false;
     await page.route('**/*', async route => {
       const u=new URL(route.request().url()), read=route.request().method()==='GET';
       const remote=['functions.yandexcloud.net','otmetki-api.zarubin-kirillcka.workers.dev'].includes(u.hostname);
@@ -34,6 +34,12 @@ assert.match(origin, /^http:\/\/(localhost|127\.0\.0\.1):\d+$/);
       if(read&&(u.pathname==='/api'||remote)){
         reads.push([u.searchParams.get('op'),u.searchParams.get('m'),u.hostname]);
         if(groupBarrier&&u.searchParams.get('op')==='get'&&u.searchParams.get('k')==='meta')await groupBarrier;
+        if(u.searchParams.get('op')==='get'&&remote&&denyBoth){
+          return route.fulfill({status:u.hostname==='functions.yandexcloud.net'?451:403,body:'private response must not be shown',headers:{'access-control-allow-origin':'*'}});
+        }
+        if(slowProxy&&u.hostname==='functions.yandexcloud.net'&&u.searchParams.get('op')==='get'){
+          await new Promise(r=>setTimeout(r,slowProxy));
+        }
         if(fault&&u.searchParams.get('op')===fault.op&&(!fault.host||u.hostname===fault.host)){
           const f=fault;
           if(f.once)fault=null;
@@ -152,7 +158,8 @@ assert.match(origin, /^http:\/\/(localhost|127\.0\.0\.1):\d+$/);
 
     // Simulate a bad direct route and a healthy fallback; neither real host is contacted.
     reads.length=0;
-    fault={op:'get',host:'otmetki-api.zarubin-kirillcka.workers.dev',status:503,body:'{}'};
+    slowProxy=3750;
+    fault={op:'get',host:'otmetki-api.zarubin-kirillcka.workers.dev',status:403,body:'Forbidden'};
     await page.evaluate(()=>{localStorage.removeItem('otmetki.api');sessionStorage.removeItem('otmetki.apiI');sessionStorage.removeItem('otmetki.readApiI');});
     await page.reload();
     await page.locator('#les .lc').first().waitFor();
@@ -161,7 +168,25 @@ assert.match(origin, /^http:\/\/(localhost|127\.0\.0\.1):\d+$/);
 
     assert.equal(await page.evaluate(()=>sessionStorage.getItem('otmetki.apiI')),null);
     assert.equal(await page.evaluate(()=>sessionStorage.getItem('otmetki.readApiI')),'0');
+    slowProxy=0;
     fault=null;
+
+    denyBoth=true;
+    await page.reload();
+    await page.locator('#groupDiag').waitFor();
+    assert.match(await page.locator('#groupDiag').textContent(),/Яндекс: HTTP 451; Cloudflare: HTTP 403/);
+    assert.equal(await page.getByText('private response must not be shown').count(),0);
+    denyBoth=false;
+    await page.locator('#app [data-retry]').click();
+    await page.locator('#les .lc').first().waitFor();
+
+    fault={op:'get',status:200,body:JSON.stringify({d:'invalid'})};
+    await page.reload();
+    await page.locator('#groupDiag').waitFor();
+    assert.equal(await page.locator('#groupDiag').textContent(),'Чтение карточки');
+    fault=null;
+    await page.locator('#app [data-retry]').click();
+    await page.locator('#les .lc').first().waitFor();
     reads.length=0;
     await page.goto(origin+'/otmetki/#s='+fixture.personal);
     await page.locator('#pass').waitFor();
