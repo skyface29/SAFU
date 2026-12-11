@@ -111,16 +111,26 @@ export async function api<T = any>(op: string, params: Record<string, string> | 
       const r = await fetch(base + (base.includes('?') ? '&' : '?') + q, body
         ? { method: 'POST', headers: { 'Content-Type': 'text/plain' }, body: JSON.stringify(body), signal: ctl.signal }
         : { cache: 'no-store', signal: ctl.signal })
-      const j = await r.json().catch(() => ({}))
+      const j = await r.json().catch(() => null)
       if (!r.ok) {
-        last = new ApiError(j.error || 'ошибка ' + r.status, r.status)
+        last = new ApiError(typeof j?.error === 'string' ? j.error : 'ошибка ' + r.status, r.status)
         if (r.status >= 500) continue
         throw last
+      }
+      const object = !!j && typeof j === 'object' && !Array.isArray(j)
+      const valid = object && (op === 'get' ? typeof j.d === 'string' && j.d.length > 0
+        : op === 'month' || op === 'student' ? !!j.items && typeof j.items === 'object' && !Array.isArray(j.items)
+        : body ? j.ok === 1 : true)
+      if (!valid) {
+        last = new ApiError('Сервер отметок прислал неполный ответ')
+        // Не повторяем запись при неоднозначном ответе: сервер мог уже принять её.
+        if (body) throw last
+        continue
       }
       apiI = i
       return j
     } catch (e) {
-      if (e instanceof ApiError && e.status && e.status < 500) throw e
+      if (e instanceof ApiError && (body || (e.status && e.status < 500))) throw e
       last = e instanceof ApiError ? e : new ApiError('Нет связи с сервером отметок', 0, true)
     } finally { clearTimeout(tm) }
   }
@@ -160,17 +170,18 @@ export async function saveLesson(G: Group, k: string, les: SiteLesson, who: stri
     parts[sk.tag] = await enc(sk.key, { d: L.d, t: L.t, subj: L.subj, kind: L.kind, m })
   }))
   const items: { k: string; d: string }[] = [{ k, d: JSON.stringify({ g: all, s: parts }) }]
+  let nextMeta: Meta | undefined
   const was0 = (G.meta.subs || {})[L.sub] || []
   const ids = Object.keys(L.marks).filter(id => L.marks[id] !== 'r' || was0.includes(id)).sort()
   if (L.sub && ids.length && ids.length < G.meta.roster.length) {
     const was = was0.slice().sort()
     if (was.join() !== ids.join()) {
-      G.meta.subs = { ...(G.meta.subs || {}), [L.sub]: ids }
-      G.meta.updated = Date.now()
-      items.push({ k: 'meta', d: await enc(G.key, G.meta) })
+      nextMeta = { ...G.meta, subs: { ...(G.meta.subs || {}), [L.sub]: ids }, updated: Date.now() }
+      items.push({ k: 'meta', d: await enc(G.key, nextMeta) })
     }
   }
   await api('put', null, { g: G.gid, w: G.w, items })
+  if (nextMeta) G.meta = nextMeta
   return L
 }
 export const deleteLesson = (G: Group, k: string) => api('del', null, { g: G.gid, w: G.w, k })
@@ -201,8 +212,12 @@ const ruzCache = new Map<string, Promise<any>>()
 function getJSON(u: string) {
   let p = ruzCache.get(u)
   if (!p) {
-    p = fetch(u).then(r => { if (!r.ok) throw new Error('ruz ' + r.status); return r.json() })
-    p.catch(() => ruzCache.delete(u))
+    p = fetch(u, { signal: AbortSignal.timeout(4500) }).then(r => {
+      if (!r.ok) throw new Error('ruz ' + r.status)
+      return r.json()
+    })
+    const pending = p
+    pending.catch(() => { if (ruzCache.get(u) === pending) ruzCache.delete(u) })
     ruzCache.set(u, p)
   }
   return p
