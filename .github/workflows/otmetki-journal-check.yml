@@ -1,0 +1,37 @@
+name: Otmetki journal recovery
+on:
+  push:
+    branches: [fix/otmetki-journal-timeout]
+    paths:
+      - site/otmetki/index.html
+      - otmetki-api/tests/journal-*.cjs
+      - .github/workflows/otmetki-journal-check.yml
+  pull_request:
+    paths:
+      - site/otmetki/index.html
+      - otmetki-api/tests/journal-*.cjs
+      - .github/workflows/otmetki-journal-check.yml
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Check full response deadline and fallback
+        run: node otmetki-api/tests/journal-timeout.cjs
+      - name: Check recovery on synthetic data at mobile size
+        run: |
+          npm install --prefix "$RUNNER_TEMP/otmetki-qa" --no-audit --no-fund --save-exact playwright@1.58.2
+          export NODE_PATH="$RUNNER_TEMP/otmetki-qa/node_modules"
+          browser=$(command -v google-chrome || command -v chromium)
+          test -x "$browser"
+          SLOW=260 node otmetki-api/dev-server.js 8790 &
+          server=$!
+          trap 'kill "$server" 2>/dev/null || true' EXIT
+          curl --retry 5 --retry-connrefused --retry-delay 1 -fsS http://localhost:8790/otmetki/ >/dev/null
+          CHROMIUM_EXECUTABLE="$browser" node otmetki-api/tests/journal-recovery.cjs

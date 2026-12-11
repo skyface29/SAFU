@@ -531,18 +531,37 @@ function dec(key,s){var u=unb64u(s);return SUB.decrypt({name:'AES-GCM',iv:u.slic
 function shortHash(s){return SUB.digest('SHA-256',te.encode(s)).then(function(b){return b32(new Uint8Array(b),8);});}
 
 /* ================= сервер ================= */
+function jsonWithin(url,options,ms){
+  var ctl=typeof AbortController==='function'?new AbortController():null, timer;
+  if(ctl)options.signal=ctl.signal;
+  var deadline=new Promise(function(_,reject){timer=setTimeout(function(){
+    var e=new Error('Сервер не ответил вовремя');e.offline=true;reject(e);
+    if(ctl)ctl.abort();
+  },ms);});
+  var request=Promise.resolve().then(function(){return fetch(url,options);}).catch(function(){
+    var e=new Error('Нет связи с сервером');e.offline=true;throw e;
+  }).then(function(r){
+    // Do not wait for an error body. A successful body must finish before the same deadline.
+    if(!r.ok){var e=new Error('Ошибка сервера '+r.status);e.status=r.status;throw e;}
+    return r.json().catch(function(){var e=new Error('Некорректный ответ сервера');e.status=502;throw e;});
+  });
+  return Promise.race([request,deadline]).finally(function(){clearTimeout(timer);});
+}
 function api(op,params,body){
-  var q='op='+op+(params?'&'+new URLSearchParams(params):''),tried=[],n=0;
-  // два входа на один сервер: функция Yandex и Cloudflare напрямую. Не ответил один — сразу пробуем другой.
-  function one(i){var base=APIS[i],u=base+(base.indexOf('?')>=0?'&':'?')+q,ctl=typeof AbortController!=='undefined'?new AbortController():null,
-      tm=ctl&&setTimeout(function(){ctl.abort();},body?15000:9000),o=body?{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify(body)}:{cache:'no-store'};
-    if(ctl)o.signal=ctl.signal;
-    return fetch(u,o).then(function(r){clearTimeout(tm);
-      return r.json().catch(function(){return {};}).then(function(j){if(!r.ok){var e=new Error(j.error||('ошибка '+r.status));e.status=r.status;throw e;}
-        if(i!==API_I){API_I=i;try{sessionStorage.setItem('otmetki.apiI',i);}catch(_){}}return j;});
-    },function(){clearTimeout(tm);var x=new Error('Нет связи с сервером');x.offline=true;throw x;});}
-  function next(){var i=(API_I+n)%APIS.length;n++;
-    return one(i).catch(function(e){tried.push(e);var retry=e.offline||e.status>=500;
+  var q='op='+op+(params?'&'+new URLSearchParams(params):''),tried=[],n=0,start=API_I;
+  function one(i){
+    var base=APIS[i],u=base+(base.indexOf('?')>=0?'&':'?')+q;
+    var o=body?{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify(body)}:{cache:'no-store'};
+    return jsonWithin(u,o,body?15000:(i===0&&APIS.length>1?3500:5500)).then(function(j){
+      var good=j&&typeof j==='object'&&(op==='get'?typeof j.d==='string'&&j.d.length>0:
+        op==='month'||op==='student'?j.items&&typeof j.items==='object'&&!Array.isArray(j.items):j.ok===1);
+      if(!good){var e=new Error('Некорректный ответ сервера');e.status=502;throw e;}
+      if(i!==API_I){API_I=i;try{sessionStorage.setItem('otmetki.apiI',i);}catch(_){}}
+      return j;
+    });
+  }
+  function next(){var i=(start+n)%APIS.length;n++;
+    return one(i).catch(function(e){tried.push(e);var retry=e.offline||e.status>=500||e.status===408||e.status===429;
       if(retry&&n<APIS.length)return next();
       if(retry&&tried.some(function(t){return !t.offline;}))e.offline=false;
       throw e;});}
@@ -550,18 +569,21 @@ function api(op,params,body){
 /* очередь: если нет интернета, сохранённое лежит в телефоне (уже зашифрованным) и уходит при первой возможности */
 function outbox(){return store().out||[];}
 function setOutbox(o){var s=store();s.out=o;save(s);}
-function flush(){var o=outbox();if(!o.length)return Promise.resolve(0);
-  var x=o[0];return api('put',null,{g:x.g,w:x.w,items:x.items}).then(function(){setOutbox(outbox().slice(1));return flush().then(function(n){return n+1;});},function(e){if(!e.offline){setOutbox(outbox().slice(1));}return 0;});}
+var pendingFlush=null;
+function flush(){if(pendingFlush)return pendingFlush;return pendingFlush=flushQueued().finally(function(){pendingFlush=null;});}
+function flushQueued(){var o=outbox();if(!o.length)return Promise.resolve(0);
+  var x=o[0];return api('put',null,{g:x.g,w:x.w,items:x.items}).then(function(){setOutbox(outbox().slice(1));return flushQueued().then(function(n){return n+1;});},function(){return 0;});}
 function putItems(G,items){return api('put',null,{g:G.gid,w:G.w,items:items}).catch(function(e){
   if(e.offline){var o=outbox();o.push({g:G.gid,w:G.w,items:items});setOutbox(o);return {queued:true};}throw e;});}
 window.addEventListener('online',function(){flush().then(function(n){if(n)toast('Отправил сохранённое без интернета ('+n+')');});});
 
 /* ================= расписание из зеркала РУЗ ================= */
 var ruzCache={};
-function getJSON(u){return fetch(u).then(function(r){if(!r.ok)throw 0;return r.json();});}
-function ruzMeta(){return ruzCache.m||(ruzCache.m=getJSON(RUZ+'m.json'));}
-function ruzIndex(){return ruzCache.i||(ruzCache.i=ruzMeta().then(function(m){return getJSON(RUZ+m.i);}));}
-function ruzSchool(inst){return ruzCache['s'+inst]||(ruzCache['s'+inst]=ruzMeta().then(function(m){return getJSON(RUZ+m.s[inst]);}));}
+function getJSON(u){return jsonWithin(u,{},3500);}
+function memoRUZ(key,load){return ruzCache[key]||(ruzCache[key]=load().catch(function(e){delete ruzCache[key];throw e;}));}
+function ruzMeta(){return memoRUZ('meta',function(){return getJSON(RUZ+'m.json');});}
+function ruzIndex(){return memoRUZ('index',function(){return ruzMeta().then(function(m){return getJSON(RUZ+m.i);});});}
+function ruzSchool(inst){return memoRUZ('school:'+inst,function(){return ruzMeta().then(function(m){return getJSON(RUZ+m.s[inst]);});});}
 function ruzLessons(ruz,date){
   if(!ruz)return Promise.resolve([]);
   return ruzSchool(ruz.inst).then(function(d){
@@ -571,29 +593,57 @@ function ruzLessons(ruz,date){
       var l={t:mskTime(st),e:mskTime(st+r[1]*6e4),subj:S[r[2]]||'',kind:S[r[3]]||'',teacher:S[r[4]]||'',room:S[r[5]]||'',sub:S[r[8]]||''};
       var k=l.t+'|'+l.subj+'|'+l.kind+'|'+l.sub;if(seen[k])return;seen[k]=1;out.push(l);});
     out.sort(function(a,b){return a.t<b.t?-1:a.t>b.t?1:0;});return out;
-  }).catch(function(){return [];});}
+  });}
 function lessonKey(date,l){return shortHash([l.subj,l.kind,l.sub].join('|')).then(function(h){return 'l/'+date+'T'+l.t.replace(':','')+'-'+h;});}
 
 /* ================= состояние группы ================= */
 var G=null; // {code,gid,w,key,meta,months:{'2026-10':{key:lesson}}}
-var TAB='day', DAY=today();
+var TAB='day', DAY=today(), groupOpen=0;
+function retryPanel(box,message,retry){
+  box.innerHTML='<div class="empty" role="status">'+esc(message)+'<br><button class="btn" type="button" data-retry>Повторить</button></div>';
+  $('[data-retry]',box).onclick=retry;
+}
 function groupsList(){return store().groups||[];}
 function rememberGroup(code,name){var s=store();s.groups=(s.groups||[]).filter(function(g){return g.code!==code;});s.groups.unshift({code:code,name:name});s.cur=code;save(s);}
 function forgetGroup(code){var s=store();s.groups=(s.groups||[]).filter(function(g){return g.code!==code;});if(s.cur===code)s.cur=null;save(s);}
 function who(){return store().who||'Староста';}
-function openGroup(code){
-  app.innerHTML='<div class="stack"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>';
-  return groupKeys(code).then(function(k){return api('get',{g:k.gid,k:'meta'}).then(function(r){return dec(k.key,r.d).then(function(meta){
-    G={code:k.code,gid:k.gid,w:k.w,key:k.key,meta:meta,months:{}};rememberGroup(k.code,meta.name);
-    return G;});});});}
+function openGroup(code,opening){
+  showNav(false);setHeader('Отметки САФУ','открываю журнал');
+  app.innerHTML='<div class="stack" role="status" aria-label="Загружаю журнал"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>';
+  return groupKeys(code).then(function(k){
+    if(opening!==groupOpen)return;
+    var group={code:k.code,gid:k.gid,w:k.w,key:k.key,meta:null,months:{}};
+    var metadata=api('get',{g:k.gid,k:'meta'});
+    if(groupsList().some(function(g){return g.code===k.code;}))loadGroupMonth(group,today().slice(0,7)).catch(function(){});
+    return metadata.then(function(r){return dec(k.key,r.d);}).then(function(meta){
+      if(opening!==groupOpen)return;
+      if(!meta||typeof meta.name!=='string'||!Array.isArray(meta.roster))throw new Error('Некорректная карточка группы');
+      group.meta=meta;G=group;rememberGroup(k.code,meta.name);return group;
+    });
+  });
+}
 function saveMeta(extraItems){G.meta.updated=Date.now();return enc(G.key,G.meta).then(function(d){return putItems(G,[{k:'meta',d:d}].concat(extraItems||[]));});}
 function studentCardItems(students){return Promise.all(students.map(function(s){return studentKeys(G.gid,s.t).then(function(sk){
   return enc(sk.key,{n:s.n,group:G.meta.name}).then(function(d){return {k:'st/'+sk.tag,d:d};});});}));}
-function loadMonth(m,force){
-  if(G.months[m]&&!force)return Promise.resolve(G.months[m]);
-  return api('month',{g:G.gid,m:m}).then(function(r){var keys=Object.keys(r.items||{});
-    return Promise.all(keys.map(function(k){var v;try{v=JSON.parse(r.items[k]);}catch(e){return null;}return dec(G.key,v.g).catch(function(){return null;});})).then(function(vals){
-      var out={};keys.forEach(function(k,i){if(vals[i])out[k]=vals[i];});G.months[m]=out;return out;});});}
+function loadMonth(m,force){return loadGroupMonth(G,m,force);}
+function loadGroupMonth(group,m,force){
+  var pending=group.monthRequests||(group.monthRequests=Object.create(null));
+  if(pending[m])return pending[m];
+  var loaded=group.loadedMonths||(group.loadedMonths=Object.create(null));
+  if(loaded[m]&&!force)return Promise.resolve(group.months[m]);
+  var before=Object.assign({},group.months[m]);
+  pending[m]=api('month',{g:group.gid,m:m}).then(function(r){var keys=Object.keys(r.items);
+    return Promise.all(keys.map(function(k){return Promise.resolve().then(function(){
+      var v=JSON.parse(r.items[k]);return v&&v.g?dec(group.key,v.g):null;
+    }).catch(function(){return null;});})).then(function(vals){
+      var out=Object.create(null);keys.forEach(function(k,i){if(vals[i])out[k]=vals[i];});
+      var current=group.months[m]||{};
+      Object.keys(current).forEach(function(k){if(current[k]!==before[k]||!loaded[m])out[k]=current[k];});
+      group.months[m]=out;loaded[m]=true;return out;
+    });
+  }).finally(function(){delete pending[m];});
+  return pending[m];
+}
 function saveLesson(k,les){
   delete les._k;les.by=who();les.at=Date.now();
   var parts={};
@@ -683,7 +733,7 @@ function flyOut(card,m,dx,dy,done){
 var DEMO=['Аня Морошкина','Глеб Поморов','Даша Беломорцева','Илья Соломбальский','Вера Двинская','Миша Кегостровский'],DEMOP=[96,88,100,64,92,79];
 function feat(i,t,s){return '<div class="ft"><i>'+ico(i)+'</i><div><b>'+t+'</b><span>'+s+'</span></div></div>';}
 function home(){
-  G=null;showNav(false);setHeader('Отметки САФУ','посещаемость для старост');
+  ++groupOpen;G=null;showNav(false);setHeader('Отметки САФУ','посещаемость для старост');
   var gs=groupsList(),st=store().students||[],h='';
   if(gs.length){h+='<h2 class="h-first">Мои группы</h2><div class="list">'+gs.map(function(g){return '<button class="item" data-open="'+esc(g.code)+'"><span class="avs" style="'+av(g.name||'Г')+'">'+esc(initials(g.name||'Г'))+'</span><span class="m"><b>'+esc(g.name)+'</b><small>отмечать и смотреть журнал</small></span><span class="chip go">Открыть</span></button>';}).join('')+'</div>';}
   if(st.length){h+='<h2'+(gs.length?'':' class="h-first"')+'>Мои отметки</h2><div class="list">'+st.map(function(s){return '<a class="item" href="#s='+esc(s.gid+'.'+s.t)+'"><span class="avs" style="'+av(s.n||'Я')+'">'+esc(initials(s.n||'Я'))+'</span><span class="m"><b>'+esc(s.n||'Мои пропуски')+'</b><small>'+esc(s.group?'группа '+s.group:'')+'</small></span><span class="chip">Смотреть</span></a>';}).join('')+'</div>';}
@@ -715,9 +765,18 @@ function demoDeck(box){
   draw();
   if(!RM)setTimeout(function(){auto('p',function(){setTimeout(function(){auto('a');},450);});},1000);
 }
-function go(code){openGroup(code).then(function(){TAB='day';DAY=today();render();flush();},function(e){
-  if(e.status===404){toast('Группа с таким кодом не найдена. Проверь код у старосты');}else if(e.offline){toast(e.message);}else toast('Не получилось открыть группу');home();});}
-
+function go(code){
+  var opening=++groupOpen;
+  openGroup(code,opening).then(function(group){
+    if(group&&G===group&&opening===groupOpen){TAB='day';DAY=today();render();flush();}
+  }).catch(function(e){
+    if(opening!==groupOpen)return;
+    if(e.status===404){toast('Группа с таким кодом не найдена. Проверь код у старосты');home();return;}
+    retryPanel(app,'Не удалось открыть журнал группы.',function(){go(code);});
+    app.insertAdjacentHTML('beforeend','<button class="btn wide" type="button" id="groupBack">К списку групп</button>');
+    $('#groupBack').onclick=home;
+  });
+}
 /* ---------- вход по коду ---------- */
 function joinView(pre){
   showNav(false);setHeader('Отметки САФУ','вход в группу');
@@ -814,11 +873,14 @@ function dayView(){
     (outbox().length?'<p class="muted outq">Не отправлено без интернета: '+outbox().length+'. Отправлю сам, как появится связь.</p>':'');
   bindWeek();if(!isT)$('#toT').onclick=function(){DAY=today();dayView();};
   $('#add').onclick=function(){manualLesson(d);};
-  Promise.all([ruzLessons(G.meta.ruz,d),loadMonth(m).catch(function(e){if(e.offline)toast(e.message);return G.months[m]||{};})]).then(function(r){
-    if(DAY!==d)return;
+  var group=G,dayBox=$('#les'),ruzFailed=false;
+  function activeDay(){return G===group&&TAB==='day'&&DAY===d&&dayBox.isConnected;}
+  Promise.all([ruzLessons(group.meta.ruz,d).catch(function(){ruzFailed=true;return [];}),loadMonth(m)]).then(function(r){
+    if(!activeDay())return;
     var w=$('#week');if(w){w.outerHTML=weekStrip(d);bindWeek();}
     var plan=r[0],saved=r[1],items=[];
     return Promise.all(plan.map(function(l){return lessonKey(d,l).then(function(k){l.k=k;});})).then(function(){
+      if(!activeDay())return;
       var keys={};plan.forEach(function(l){keys[l.k]=1;items.push({k:l.k,l:l,s:saved[l.k]});});
       Object.keys(saved).forEach(function(k){if(saved[k].d===d&&!keys[k])items.push({k:k,l:saved[k],s:saved[k]});});
       items.sort(function(a,b){return a.l.t<b.l.t?-1:a.l.t>b.l.t?1:0;});
@@ -826,6 +888,7 @@ function dayView(){
       if(done.length){var abs={};done.forEach(function(x){Object.keys(x.s.marks).forEach(function(id){if(x.s.marks[id]==='a')abs[id]=(abs[id]||0)+1;});});var na=Object.keys(abs).length;
         $('#sumd').innerHTML='<div class="card daysum"><div class="m"><b>Отмечено '+done.length+' из '+items.length+' '+plural(items.length,'пары','пар','пар')+'</b><small>'+(na?'Отсутствовали: '+esc(names(Object.keys(abs)).map(surname).join(', ')):'Пропусков нет')+'</small></div><button class="btn main sm" id="rep">'+ico('send','ic','width:16px;height:16px')+'Отчёт</button></div>';
         $('#rep').onclick=function(){reportSheet(d);};}
+      if(!items.length&&ruzFailed){retryPanel(box,'Расписание не загрузилось. Сохранённых отметок за день нет.',dayView);return;}
       if(!items.length){box.innerHTML='<div class="empty">'+(G.meta.ruz?'По расписанию пар нет.':'Расписание не подключено.')+'<br>Если пара есть, добавь её вручную.</div>';return;}
       var nowT=mskTime(Date.now());
       box.innerHTML=items.map(function(x,i){var s=x.s,l=x.l,side='',res='',miss='';
@@ -839,9 +902,13 @@ function dayView(){
         return '<div class="ls"><div class="tm"><b>'+esc(l.t)+'</b>'+(l.e?'<small>'+esc(l.e)+'</small>':'')+'</div>'+
           '<button class="lc'+(s?' done':'')+(now?' now':'')+(fut&&!s?' future':'')+'" data-i="'+i+'"><span class="body"><span class="lt">'+(now?'<span class="live">Идёт сейчас</span>':'')+(l.kind?'<span class="kind '+kindCls(l.kind)+'">'+esc(l.kind)+'</span>':'')+(subName(l.sub)?'<span class="tag">'+esc(subName(l.sub))+'</span>':'')+'</span>'+
           '<b>'+esc(l.subj||'Пара')+'</b>'+(where?'<span class="where">'+where+'</span>':'')+res+'</span>'+side+miss+'</button></div>';}).join('');
+      if(ruzFailed){
+        box.insertAdjacentHTML('afterbegin','<div class="empty" role="status">Расписание не загрузилось. Показаны сохранённые отметки.<br><button class="btn" type="button" data-retry>Повторить</button></div>');
+        $('[data-retry]',box).onclick=dayView;
+      }
       $$('[data-i]',box).forEach(function(b){b.onclick=function(){var x=items[+b.dataset.i];openLesson(x.k,x.l,x.s);};});
     });
-  });
+  }).catch(function(){if(activeDay())retryPanel(dayBox,'Не удалось загрузить журнал. Отметки пока не показаны.',dayView);});
 }
 function count(marks){var c={p:0,a:0,e:0,l:0,r:0,n:0};G.meta.roster.forEach(function(s){var m=marks&&marks[s.id];if(m)c[m]++;else c.n++;});return c;}
 function manualLesson(d){
@@ -957,7 +1024,9 @@ function statsView(){
   app.innerHTML='<div class="seg" id="rg"><button data-r="month">'+MON1[+cur.slice(5,7)-1]+'</button><button data-r="term">Семестр</button></div><div id="sb"></div><div id="st" style="margin-top:14px"><div class="skeleton" style="height:160px"></div></div>';
   $$('#rg button').forEach(function(b){b.classList.toggle('on',b.dataset.r===ST.range);b.onclick=function(){ST.range=b.dataset.r;ST.subj='';statsView();};});
   var want=ST.range==='month'?[cur]:months;
-  Promise.all(want.map(function(m){return loadMonth(m).catch(function(){return {};});})).then(function(ms){
+  var statsBox=$('#st'),group=G;
+  Promise.all(want.map(function(m){return loadMonth(m);})).then(function(ms){
+    if(G!==group||!statsBox.isConnected)return;
     var L=[];ms.forEach(function(o){Object.keys(o).forEach(function(k){var x=o[k];x._k=k;L.push(x);});});
     L.sort(function(a,b){return (a.d+a.t)<(b.d+b.t)?1:-1;});
     var subjs={};L.forEach(function(x){subjs[x.subj]=(subjs[x.subj]||0)+1;});
@@ -990,7 +1059,7 @@ function statsView(){
     $$('[data-x]',box).forEach(function(b){b.onclick=function(){var x=F[+b.dataset.x];review(x._k,JSON.parse(JSON.stringify(x)));};});
     $$('[data-day]',box).forEach(function(b){b.onclick=function(){DAY=b.dataset.day;TAB='day';render();window.scrollTo(0,0);};});
     $('#xls').onclick=function(){excel(F,rows);};
-  });
+  }).catch(function(){if(G===group&&statsBox.isConnected)retryPanel(statsBox,'Не удалось загрузить статистику.',statsView);});
 }
 function excel(F,rows){
   var L=F.slice().sort(function(a,b){return (a.d+a.t)<(b.d+b.t)?-1:1;});
@@ -1082,16 +1151,19 @@ function creditSheet(s){
 
 /* ---------- студент: только свои отметки ---------- */
 function studentView(gid,token){
+  var opening=++groupOpen;
   showNav(false);setHeader('Мои отметки','посещаемость');
   app.innerHTML='<div class="stack"><div class="skeleton" style="height:300px"></div><div class="skeleton"></div></div>';
   studentKeys(gid,token).then(function(sk){
     return api('get',{g:gid,k:'st/'+sk.tag}).then(function(r){return dec(sk.key,r.d);}).then(function(card){
+      if(opening!==groupOpen)return;
       var s=store();s.students=(s.students||[]).filter(function(x){return x.t!==token;});s.students.unshift({gid:gid,t:token,n:card.n,group:card.group});save(s);
       setHeader(card.n,'группа '+card.group);
       return Promise.all(monthsOfTerm().map(function(m){return api('student',{g:gid,t:sk.tag,m:m}).then(function(r){return Promise.all(Object.keys(r.items).map(function(k){return dec(sk.key,r.items[k]).catch(function(){return null;});}));});})).then(function(ms){
+        if(opening!==groupOpen)return;
         var L=[];ms.forEach(function(a){a.forEach(function(x){if(x)L.push(x);});});L.sort(function(a,b){return (a.d+a.t)<(b.d+b.t)?1:-1;});drawStudent(card,L);});
     });
-  }).catch(function(e){app.innerHTML='<div class="empty">'+(e.status===404?'Ссылка не найдена. Попроси у старосты новую.':esc(e.message||'Не получилось загрузить'))+'</div>';});
+  }).catch(function(e){if(opening!==groupOpen)return;if(e.status===404)app.innerHTML='<div class="empty">Ссылка не найдена. Попроси у старосты новую.</div>';else retryPanel(app,'Не удалось загрузить личные отметки.',function(){studentView(gid,token);});});
 }
 function drawStudent(card,L){
   var c={p:0,a:0,e:0,l:0,r:0};L.forEach(function(x){if(c[x.m]!=null)c[x.m]++;});var cr={};L.forEach(function(x){if(x.m==='r')cr[x.subj]=1;});L=L.filter(function(x){return x.m!=='r';});var t=L.length,pct=t?Math.round((c.p+c.l+c.e)/t*100):0;
@@ -1115,6 +1187,7 @@ function drawStudent(card,L){
 
 /* ================= старт ================= */
 function route(){
+  ++groupOpen;
   var h=location.hash.slice(1),m;
   if((m=/^s=([a-z2-9]{16})\.([A-Z2-9]{15})$/.exec(h)))return studentView(m[1],m[2]);
   if((m=/^j=([A-Za-z0-9-]+)$/.exec(h)))return joinView(m[1]);
