@@ -86,10 +86,29 @@ export default {
     const u = new URL(req.url);
     if (req.method === 'OPTIONS') return new Response(null, { headers: CORS });
     if (u.pathname === '/status.json') {
-      let state = await env.STATUS.get('state', 'json');
-      if (!state) state = await check(env);   // самый первый запрос до первой проверки по расписанию
-      return new Response(JSON.stringify(out(state)), {
-        headers: { ...CORS, 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'public, max-age=60' },
+      if (req.method !== 'GET') return new Response(null, {
+        status: 405, headers: { ...CORS, Allow: 'GET, OPTIONS' },
+      });
+      // Only the scheduled handler probes services or writes to KV.
+      let state;
+      try {
+        state = await env.STATUS.get('state', 'json');
+      } catch {
+        // Treat storage failures the same as a missing snapshot.
+      }
+      const available = !!(state && Number.isFinite(state.checked) && state.checked > 0 &&
+        state.services && typeof state.services === 'object' && !Array.isArray(state.services) &&
+        Array.isArray(state.incidents) && state.days && typeof state.days === 'object' && !Array.isArray(state.days));
+      return new Response(JSON.stringify(available ? out(state) : {
+        ...out({ checked: null, services: {}, incidents: [], days: {} }),
+        status: 'unavailable',
+      }), {
+        status: available ? 200 : 503,
+        headers: {
+          ...CORS,
+          'Content-Type': 'application/json; charset=utf-8',
+          'Cache-Control': available ? 'public, max-age=60' : 'no-store',
+        },
       });
     }
     return Response.redirect('https://arktika-app.ru/status/', 302);
