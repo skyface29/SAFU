@@ -1,7 +1,8 @@
 # Статус сервисов САФУ — Cloudflare Worker
 
 Каждые 5 минут проверяет РУЗ, Sakai, личный кабинет и почту (сайт narfu.ru отвечает проверке ошибкой 404, поэтому не проверяется). Результат отдаёт по адресу `/status.json`,
-его показывает страница https://arktika-app.ru/status/.
+его показывает страница https://arktika-app.ru/status/. В репозитории задан публичный адрес JSON: https://safu-status.zarubin-kirillcka.workers.dev/status.json.
+Публичный GET только читает сохранённый результат. Пока его нет или KV недоступно, Worker отдаёт HTTP 503 со статусом `unavailable`. Сайт в этом случае использует отдельный резервный статус РУЗа; запросы посетителей не запускают проверки и не пишут в KV.
 
 Работает на бесплатном плане Cloudflare:
 - 288 проверок в сутки — это 288 записей в KV при лимите 1000;
@@ -17,6 +18,10 @@
 4. **Расписание.** В воркере: Settings → **Trigger events** (Triggers) → Add → Cron Triggers → `*/5 * * * *` → Add.
 5. **Проверка.** Открыть `https://safu-status.<поддомен>.workers.dev/status.json` (сейчас: https://safu-status.zarubin-kirillcka.workers.dev).
    Должен прийти JSON со списком сервисов. Этот адрес нужно вписать в `site/status/index.html` (константа `WORKER`).
+
+## Локальные тесты (Node.js 22+)
+
+`node --test status-worker/worker.test.mjs` из корня репозитория. Все проверки используют синтетические данные и подмену сети.
 
 ## Что считается «работает»
 
