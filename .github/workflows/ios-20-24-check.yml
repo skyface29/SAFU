@@ -1,4 +1,4 @@
-name: iPhone 20.24 verification
+name: iPhone 20.24 (175) runtime fixes
 on:
   push:
     branches: [fix/iphone-iceberg-scroll-20-24]
@@ -76,6 +76,7 @@ jobs:
           for script in ios-release/20.24/test-*.sh; do
             bash "$script" SAFU
           done
+          python3 ios-release/20.24-hotfix/apply.py SAFU
           xcrun swiftc -frontend -parse SAFU/Sources/SAFUApp.swift SAFU/Sources/ResourcesView.swift SAFU/Sources/ScheduleView.swift SAFU/Sources/STOStudioView.swift SAFU/Sources/SiteOverlay.swift
           cp -R SAFU/. .
       - name: Install XcodeGen if missing
@@ -141,7 +142,7 @@ jobs:
           done
           [ "$(ls -A Payload | wc -l | tr -d ' ')" = "1" ] || { echo "В Payload лишнее"; exit 1; }
           V=$(/usr/libexec/PlistBuddy -c "Print CFBundleShortVersionString" Payload/SAFU.app/Info.plist)
-          NAME="Arktika-20.24-174-unsigned.ipa"
+          NAME="Arktika-20.24-175-unsigned.ipa"
           rm -f "$NAME"
           # Info.plist кладём первым, дальше всё остальное; без -y (никаких симлинков в архиве)
           zip -qX "$NAME" Payload/ Payload/SAFU.app/ Payload/SAFU.app/Info.plist
@@ -155,18 +156,18 @@ jobs:
           cp "$NAME" SAFU.ipa
           echo "IPA_NAME=$NAME" >> $GITHUB_ENV
           echo "APP_VERSION=$V" >> $GITHUB_ENV
-      - name: Verify iPhone 20.24/174 archive
+      - name: Verify iPhone 20.24/175 archive
         run: |
           INFO=/tmp/ipacheck/Payload/SAFU.app/Info.plist
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$INFO")" = 20.24
-          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$INFO")" = 174
+          test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$INFO")" = 175
           exe=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$INFO")
           xcrun lipo "/tmp/ipacheck/Payload/SAFU.app/$exe" -verify_arch arm64
           unzip -tq "$IPA_NAME"
           shasum -a 256 "$IPA_NAME"
       - uses: actions/upload-artifact@v4
         with:
-          name: arktika-iphone-20.24-unsigned
+          name: arktika-iphone-20.24-175-unsigned
           path: ${{ env.IPA_NAME }}
       - uses: actions/upload-artifact@v4
         if: always()
