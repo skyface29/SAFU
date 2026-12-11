@@ -88,6 +88,9 @@ object Developer {
 data class ChangelogEntry(val version: String, val items: List<String>) {
     companion object {
         val all: List<ChangelogEntry> = listOf(
+            ChangelogEntry("19.11.2 · Android", listOf(
+                "Обновлены библиотеки распознавания лекций для Android-устройств со страницами памяти 16 КБ.",
+            )),
             ChangelogEntry("19.11.1 · Android", listOf(
                 "Вход на сайты выполняется через их собственные формы. Арктика больше не считывает и не подставляет пароли.",
                 "В уведомлениях почты пароль закреплён за выбранным сервером и не передаётся в адресе запроса.",

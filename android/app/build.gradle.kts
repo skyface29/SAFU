@@ -14,8 +14,8 @@ android {
         applicationId = "ru.student.safuhub"
         minSdk = 26
         targetSdk = 36
-        versionCode = 155
-        versionName = "19.11.1"
+        versionCode = 156
+        versionName = "19.11.2"
         val yandexKey = (project.findProperty("YANDEX_MAPKIT_KEY") as String?)
             ?: System.getenv("YANDEX_MAPKIT_KEY") ?: ""
         resValue("string", "yandex_mapkit_key", yandexKey)
@@ -66,6 +66,7 @@ android {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
             it.systemProperty("roborazzi.test.record", "true")
+            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
             it.maxHeapSize = "3g"
             // живая проверка синхронизации с Арктикой для Windows (только если задана ссылка связки)
             System.getProperty("arktika.syncLink")?.let { v -> it.systemProperty("arktika.syncLink", v) }
@@ -125,8 +126,8 @@ dependencies {
     implementation("com.google.mlkit:text-recognition:16.0.1")
     implementation("com.rmtheis:tess-two:9.1.0")
     implementation("com.yandex.android:maps.mobile:4.24.0-lite")
-    implementation("com.alphacephei:vosk-android:0.3.47")
-    implementation("net.java.dev.jna:jna:5.13.0@aar")
+    implementation("com.alphacephei:vosk-android:0.3.75")
+    implementation("net.java.dev.jna:jna:5.18.1@aar")
 
     testImplementation("junit:junit:4.13.2")
     testImplementation("org.robolectric:robolectric:4.16")

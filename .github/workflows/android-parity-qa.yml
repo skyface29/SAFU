@@ -33,7 +33,7 @@ jobs:
             if bash gradlew --no-daemon :app:testDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/android-parity-tests.log"; then
               exit 0
             fi
-            if [ "$attempt" -eq 3 ] || ! grep -q 'Received status code 429' "$RUNNER_TEMP/android-parity-tests.log"; then
+            if [ "$attempt" -eq 3 ] || ! grep -Eq 'Received status code 429|MavenArtifactFetcher\.java' "$RUNNER_TEMP/android-parity-tests.log"; then
               exit 1
             fi
             sleep "$((attempt * 30))"
@@ -47,6 +47,7 @@ jobs:
           "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/arm64-badging.txt"
           grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/arm64-badging.txt"
           grep -m1 'package: name=' "$RUNNER_TEMP/arm64-badging.txt"
+          python3 scripts/check-arm64-page-size.py "$apk"
           sha256sum "$apk"
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
@@ -156,7 +157,7 @@ jobs:
           tools="$ANDROID_HOME/build-tools/36.0.0"
           "$tools/apksigner" verify --print-certs "$apk"
           "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/qa-badging.txt"
-          grep -F "package: name='ru.student.safuhub.qa' versionCode='155' versionName='19.11.1'" "$RUNNER_TEMP/qa-badging.txt"
+          grep -F "package: name='ru.student.safuhub.qa' versionCode='156' versionName='19.11.2'" "$RUNNER_TEMP/qa-badging.txt"
           grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/qa-badging.txt"
           grep -F "application-label:'Арктика QA'" "$RUNNER_TEMP/qa-badging.txt"
           cat > "$RUNNER_TEMP/qa-recipient.pem" <<'PEM'
@@ -187,13 +188,14 @@ jobs:
           -----END CERTIFICATE-----
 
           PEM
-          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$apk" -out "$RUNNER_TEMP/Arktika-19.11.1-arm64-qa.apk.cms" "$RUNNER_TEMP/qa-recipient.pem"
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$apk" -out "$RUNNER_TEMP/Arktika-19.11.2-arm64-qa.apk.cms" "$RUNNER_TEMP/qa-recipient.pem"
+          python3 scripts/check-arm64-page-size.py "$apk"
           sha256sum "$apk"
           rm -- "$apk"
       - name: Save encrypted package for private QA delivery
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          name: arktika-android-19.11.1-arm64-qa-encrypted
-          path: ${{ runner.temp }}/Arktika-19.11.1-arm64-qa.apk.cms
+          name: arktika-android-19.11.2-arm64-qa-encrypted
+          path: ${{ runner.temp }}/Arktika-19.11.2-arm64-qa.apk.cms
           if-no-files-found: error
           retention-days: 1
