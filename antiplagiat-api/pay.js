@@ -9,7 +9,7 @@
 //      (ticket): списывается одна проверка, билет подписан TICKET_SECRET, его проверяет помощник yandex.js.
 //
 // Переменные: ROBO_LOGIN, ROBO_PASS1, ROBO_PASS2, ROBO_TEST=1 (тестовые платежи), TICKET_SECRET (та же строка
-// в yandex.js), YDB_DATABASE (без неё — память, только для проверки у себя), BOT_SECRET и BOT_WEBHOOK_URL (для бота).
+// в yandex.js), YDB_DATABASE (обязательна для HTTP-обработчика), BOT_SECRET и BOT_WEBHOOK_URL (для бота).
 'use strict';
 const crypto = require('crypto');
 
@@ -313,17 +313,22 @@ function formParams(event) {
   return { ...Object.fromEntries(new URLSearchParams(body)), ...(event.queryStringParameters || {}) };
 }
 
-let mem = null;
 process.on('unhandledRejection', e => console.error('unhandled', e && e.message));
 module.exports.handler = async (event, context) => {
   const h = event.headers || {};
   const head = cors(h.Origin || h.origin || '');
   const qs = event.queryStringParameters || {};
   if (event.httpMethod === 'OPTIONS') return { statusCode: 204, headers: head, body: '' };
+  const isPaymentResult = qs.robokassa === 'result';
+  // Never create a payable order or acknowledge a callback with ephemeral state.
+  // Unit tests can inject memoryDb() into handle / handleResult directly.
+  if (!process.env.YDB_DATABASE?.trim()) {
+    return isPaymentResult ? text(503, 'error') : reply(503, { error: 'Оплата сейчас недоступна, попробуйте позже.' }, head);
+  }
   let db;
-  try { db = process.env.YDB_DATABASE ? ydbDb(context) : (mem = mem || memoryDb()); }
-  catch (e) { return reply(500, { error: 'Оплата сейчас недоступна, попробуйте позже.' }, head); }
-  if (qs.robokassa === 'result') {
+  try { db = ydbDb(context); }
+  catch (e) { return isPaymentResult ? text(503, 'error') : reply(503, { error: 'Оплата сейчас недоступна, попробуйте позже.' }, head); }
+  if (isPaymentResult) {
     try { return await handleResult(formParams(event), db, process.env); }
     catch (e) { console.error('pay result', e && e.message); return text(500, 'error'); }
   }
