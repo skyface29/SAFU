@@ -5,17 +5,23 @@ on:
     paths:
       - site/otmetki/index.html
       - otmetki-api/tests/journal-*.cjs
+      - otmetki-api/dev-server.js
       - .github/workflows/otmetki-journal-check.yml
   pull_request:
     paths:
       - site/otmetki/index.html
       - otmetki-api/tests/journal-*.cjs
+      - otmetki-api/dev-server.js
       - .github/workflows/otmetki-journal-check.yml
 permissions:
   contents: read
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 8
     steps:
       - uses: actions/checkout@v5
@@ -25,14 +31,20 @@ jobs:
       - name: Check full response deadline and fallback
         run: node otmetki-api/tests/journal-timeout.cjs
       - name: Check recovery and journal speed at mobile and desktop sizes
+        shell: bash
         run: |
           npm install --prefix "$RUNNER_TEMP/otmetki-qa" --no-audit --no-fund --save-exact playwright@1.58.2
           export NODE_PATH="$RUNNER_TEMP/otmetki-qa/node_modules"
-          browser=$(command -v google-chrome || command -v chromium)
-          test -x "$browser"
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            export BROWSER_CHANNEL=msedge
+            export NODE_PATH="$(cygpath -w "$NODE_PATH")"
+          else
+            export CHROMIUM_EXECUTABLE="$(command -v google-chrome || command -v chromium)"
+            test -x "$CHROMIUM_EXECUTABLE"
+          fi
           SLOW=260 node otmetki-api/dev-server.js 8790 &
           server=$!
           trap 'kill "$server" 2>/dev/null || true' EXIT
           curl --retry 5 --retry-connrefused --retry-delay 1 -fsS http://localhost:8790/otmetki/ >/dev/null
-          CHROMIUM_EXECUTABLE="$browser" node otmetki-api/tests/journal-recovery.cjs
-          DESKTOP=1 CHROMIUM_EXECUTABLE="$browser" node otmetki-api/tests/journal-recovery.cjs
+          node otmetki-api/tests/journal-recovery.cjs
+          DESKTOP=1 node otmetki-api/tests/journal-recovery.cjs

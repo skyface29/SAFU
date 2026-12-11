@@ -536,18 +536,20 @@ function dec(key,s){var u=unb64u(s);return SUB.decrypt({name:'AES-GCM',iv:u.slic
 function shortHash(s){return SUB.digest('SHA-256',te.encode(s)).then(function(b){return b32(new Uint8Array(b),8);});}
 
 /* ================= сервер ================= */
-function jsonWithin(url,options,ms){
+function jsonWithin(url,options,ms,readRoute){
   var ctl=typeof AbortController==='function'?new AbortController():null, timer;
   if(ctl)options.signal=ctl.signal;
   var deadline=new Promise(function(_,reject){timer=setTimeout(function(){
-    var e=new Error('Сервер не ответил вовремя');e.offline=true;reject(e);
+    var e=new Error('Сервер не ответил вовремя');e.offline=true;e.reason='timeout';reject(e);
     if(ctl)ctl.abort();
   },ms);});
   var request=Promise.resolve().then(function(){return fetch(url,options);}).catch(function(){
-    var e=new Error('Нет связи с сервером');e.offline=true;throw e;
+    var e=new Error('Нет связи с сервером');e.offline=true;e.reason='network';throw e;
   }).then(function(r){
     // Do not wait for an error body. A successful body must finish before the same deadline.
-    if(!r.ok){var e=new Error('Ошибка сервера '+r.status);e.status=r.status;throw e;}
+    if(!r.ok){var e=new Error('Ошибка сервера '+r.status);e.status=r.status;
+      if(readRoute&&r.status===404&&!/^application\/json\b/i.test(r.headers.get('content-type')||''))e.routeBlocked=true;
+      throw e;}
     return r.json().catch(function(){var e=new Error('Некорректный ответ сервера');e.status=502;throw e;});
   });
   return Promise.race([request,deadline]).finally(function(){clearTimeout(timer);});
@@ -557,7 +559,8 @@ function api(op,params,body){
   function one(i){
     var base=APIS[i],u=base+(base.indexOf('?')>=0?'&':'?')+q;
     var o=body?{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify(body)}:{cache:'no-store'};
-    return jsonWithin(u,o,body?15000:(i===0&&APIS.length>1?3500:5500)).then(function(j){
+    // The proxy itself can spend up to nine seconds talking to storage.
+    return jsonWithin(u,o,body?15000:(i===0&&APIS.length>1?10500:5500),!body).then(function(j){
       var good=j&&typeof j==='object'&&(op==='get'?typeof j.d==='string'&&j.d.length>0:
         op==='month'||op==='student'?j.items&&typeof j.items==='object'&&!Array.isArray(j.items):j.ok===1);
       if(!good){var e=new Error('Некорректный ответ сервера');e.status=502;throw e;}
@@ -569,9 +572,12 @@ function api(op,params,body){
     });
   }
   function next(){var i=(start+n)%APIS.length;n++;
-    return one(i).catch(function(e){tried.push(e);var retry=e.offline||e.status>=500||e.status===408||e.status===429;
+    return one(i).catch(function(e){
+      tried.push({via:APIS.length===1?'API':i===0?'Яндекс':'Cloudflare',reason:e.reason||e.status||'response',offline:!!e.offline});
+      var retry=e.offline||e.status>=500||e.status===408||e.status===429||(!body&&(e.status===403||e.status===451||e.routeBlocked));
       if(retry&&n<APIS.length)return next();
       if(retry&&tried.some(function(t){return !t.offline;}))e.offline=false;
+      e.attempts=tried;
       throw e;});}
   return next();}
 /* очередь: если нет интернета, сохранённое лежит в телефоне (уже зашифрованным) и уходит при первой возможности */
@@ -618,14 +624,22 @@ function who(){return store().who||'Староста';}
 function openGroup(code,opening){
   showNav(false);setHeader('Отметки САФУ','открываю журнал');
   app.innerHTML='<div class="stack" role="status" aria-label="Загружаю журнал"><div class="skeleton"></div><div class="skeleton"></div><div class="skeleton"></div></div>';
-  return groupKeys(code).then(function(k){
+  return Promise.resolve().then(function(){return groupKeys(code);}).catch(function(){
+    var e=new Error('Ключ группы не подготовлен');e.stage='key';throw e;
+  }).then(function(k){
     if(opening!==groupOpen)return;
     var group={code:k.code,gid:k.gid,w:k.w,key:k.key,meta:null,months:{}};
     var metadata=api('get',{g:k.gid,k:'meta'});
     if(groupsList().some(function(g){return g.code===k.code;}))loadGroupMonth(group,today().slice(0,7)).catch(function(){});
-    return metadata.then(function(r){return dec(k.key,r.d);}).then(function(meta){
+    return metadata.then(function(r){
+      return Promise.resolve().then(function(){return dec(k.key,r.d);}).catch(function(){
+        var e=new Error('Карточка группы не прочитана');e.stage='decode';throw e;
+      });
+    }).then(function(meta){
       if(opening!==groupOpen)return;
-      if(!meta||typeof meta.name!=='string'||!Array.isArray(meta.roster))throw new Error('Некорректная карточка группы');
+      if(!meta||typeof meta.name!=='string'||!Array.isArray(meta.roster)){
+        var e=new Error('Некорректная карточка группы');e.stage='decode';throw e;
+      }
       group.meta=meta;G=group;rememberGroup(k.code,meta.name);return group;
     });
   });
@@ -779,9 +793,17 @@ function go(code){
     if(group&&G===group&&opening===groupOpen){TAB='day';DAY=today();render();flush();}
   }).catch(function(e){
     if(opening!==groupOpen)return;
-    if(e.status===404){toast('Группа с таким кодом не найдена. Проверь код у старосты');home();return;}
-    retryPanel(app,'Не удалось открыть журнал группы.',function(){go(code);});
-    app.insertAdjacentHTML('beforeend','<button class="btn wide" type="button" id="groupBack">К списку групп</button>');
+    if(e.status===404&&!e.routeBlocked){toast('Группа с таким кодом не найдена. Проверь код у старосты');home();return;}
+    var message=e.stage==='key'?'Браузер не смог подготовить ключ группы. Попробуй актуальный Edge или Chrome.':
+      e.stage==='decode'?'Не удалось прочитать карточку группы. Попроси у старосты актуальную ссылку.':
+      'Сервер не открыл журнал группы. Попробуй ещё раз.';
+    retryPanel(app,message,function(){go(code);});
+    var checks=e.attempts?e.attempts.map(function(a){
+      var reason=a.reason==='timeout'?'тайм-аут':a.reason==='network'?'нет связи':a.reason==='response'?'неверный ответ':'HTTP '+a.reason;
+      return a.via+': '+reason;
+    }).join('; '):e.stage==='key'?'Ключ браузера':e.stage==='decode'?'Чтение карточки':'Загрузка журнала';
+    // Shareable diagnostics: no credentials, URLs, IDs or server response text.
+    app.insertAdjacentHTML('beforeend','<p class="muted" id="groupDiag">'+esc(checks)+'</p><button class="btn wide" type="button" id="groupBack">К списку групп</button>');
     $('#groupBack').onclick=home;
   });
 }
