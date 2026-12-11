@@ -7,10 +7,10 @@
 const TAG = /^[abcdefghjklmnpqrstuvwxyz2-9]{16}$/;
 let inited = null;
 
-module.exports = function d1Store(db) {
-  if (!inited) inited = db.prepare('CREATE TABLE IF NOT EXISTS kv (g TEXT NOT NULL, k TEXT NOT NULL, d TEXT NOT NULL, s TEXT, upd INTEGER NOT NULL, PRIMARY KEY (g, k)) WITHOUT ROWID').run()
+module.exports = function d1Store(db, { initialize = true } = {}) {
+  if (initialize && !inited) inited = db.prepare('CREATE TABLE IF NOT EXISTS kv (g TEXT NOT NULL, k TEXT NOT NULL, d TEXT NOT NULL, s TEXT, upd INTEGER NOT NULL, PRIMARY KEY (g, k)) WITHOUT ROWID').run()
     .catch(e => { inited = null; throw e; });
-  const ready = () => inited;
+  const ready = () => initialize ? inited : null;
   // s/<метка>/<дата>… → часть студента внутри строки пары l/<дата>…
   const part = k => k.startsWith('s/') ? { tag: k.slice(2, 18), lk: 'l/' + k.slice(19) } : null;
   const range = p => [p, p.slice(0, -1) + String.fromCharCode(p.charCodeAt(p.length - 1) + 1)];   // все ключи, начинающиеся с p
@@ -60,3 +60,4 @@ module.exports = function d1Store(db) {
     },
   };
 };
+
