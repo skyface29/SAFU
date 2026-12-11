@@ -66,7 +66,9 @@ android {
         unitTests.isIncludeAndroidResources = true
         unitTests.all {
             it.systemProperty("roborazzi.test.record", "true")
-            it.systemProperty("robolectric.dependency.repo.url", "https://repo.maven.apache.org/maven2")
+            it.systemProperty("robolectric.dependency.repo.url",
+                if (System.getenv("ARKTIKA_CI_MAVEN_MIRROR") == "1") "https://maven-central.storage-download.googleapis.com/maven2"
+                else "https://repo.maven.apache.org/maven2")
             it.maxHeapSize = "3g"
             // живая проверка синхронизации с Арктикой для Windows (только если задана ссылка связки)
             System.getProperty("arktika.syncLink")?.let { v -> it.systemProperty("arktika.syncLink", v) }
