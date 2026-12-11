@@ -36,6 +36,5 @@ jobs:
           inputs: .
           strict-collection: true
           online-audits: false
-          token: ${{ '' }}
           advanced-security: false
           color: false
