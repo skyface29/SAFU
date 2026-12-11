@@ -118,9 +118,11 @@ try {
   await rpc('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false })
   await js('Object.entries(' + JSON.stringify(kv) + ').forEach(([k, v]) => window.safu.kv.set(k, v))')
   await waitFor(() => js("window.safu.kv.all()['otmetki.link']?.code === " + JSON.stringify(code)), 'isolated test settings')
-  await rpc('Page.addScriptToEvaluateOnNewDocument', { source })
-  await rpc('Page.reload', { ignoreCache: true })
-  await waitFor(() => js("!!window.__journalFixture && !!document.querySelector('.shell')"), 'fixture after reload')
+  const oldNavigation = await js('performance.timeOrigin')
+  await js('setTimeout(() => location.reload(), 0); true')
+  await waitFor(() => js("performance.timeOrigin !== " + oldNavigation + " && !!document.querySelector('.shell')"), 'native shell after profile reload')
+  await js(source + '; true')
+  assert.equal(await js('window.__journalFixture?.failing'), true)
   async function clickText(selector, label) {
     const point = await js('(' + function pick(selector, label) {
       const el = [...document.querySelectorAll(selector)].find(e => e.textContent.trim() === label)
