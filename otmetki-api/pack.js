@@ -10,5 +10,7 @@ const wrap = m => `__m[${JSON.stringify(m)}] = { mod: { exports: {} }, fn: funct
 fs.mkdirSync(OUT, { recursive: true });
 const worker = '// Собрано из otmetki-api/ (node pack.js). Не править руками.\n' + shim + ['core', 'store-d1', 'worker'].map(wrap).join('') + 'export default __req(\'./worker\');\n';
 fs.writeFileSync(path.join(OUT, 'worker.js'), worker);
-fs.copyFileSync(path.join(D, 'proxy.js'), path.join(OUT, 'proxy.js'));
+const proxy = '// Собрано из otmetki-api/ (node pack.js). Не править руками.\n' + shim + ['core', 'store-d1', 'd1-rest-read', 'proxy'].map(wrap).join('') + 'module.exports = __req(\'./proxy\');\n';
+fs.writeFileSync(path.join(OUT, 'proxy.js'), proxy);
 console.log('dist/worker.js', worker.length, 'байт; dist/proxy.js', fs.statSync(path.join(OUT, 'proxy.js')).size, 'байт');
+
