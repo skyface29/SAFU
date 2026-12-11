@@ -3,7 +3,7 @@
 import { strict as assert } from 'node:assert'
 import { spawn } from 'node:child_process'
 import { once } from 'node:events'
-import { access, mkdtemp, writeFile } from 'node:fs/promises'
+import { access, mkdtemp, readFile, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
@@ -62,6 +62,7 @@ await new Promise((resolve, reject) => listener.close(e => e ? reject(e) : resol
 const testProfile = await mkdtemp(path.join(os.tmpdir(), 'arktika-ci-'))
 const binary = path.resolve('release', 'win-unpacked', process.platform === 'win32' ? 'Арктика.exe' : 'Арктика')
 assert.equal(process.platform, 'win32')
+assert.equal(process.env.GITHUB_ACTIONS, 'true', 'The smoke fixture is for disposable GitHub runners only')
 await access(binary)
 const child = spawn(binary, [
   '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=' + port,
@@ -108,6 +109,12 @@ try {
     return r.result.value
   }
   await waitFor(() => js("!!window.safu?.kv?.set && !!document.querySelector('.shell')"), 'native preload and shell')
+  const expectedElectron = JSON.parse(await readFile('package.json', 'utf8')).devDependencies.electron
+  const runtime = await rpc('Browser.getVersion')
+  const browserElectron = runtime.userAgent?.match(/\bElectron\/([\d.]+)/)?.[1]
+  assert.equal(browserElectron, expectedElectron, 'Chromium DevTools must report the packaged Electron')
+  console.log('Verified packaged Electron ' + browserElectron)
+
   const kv = {
     onboarded: true,
     'tour.seen': true,
