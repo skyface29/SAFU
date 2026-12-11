@@ -13,7 +13,9 @@ jobs:
   build:
     runs-on: macos-15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
       - name: Unpack
         run: |
           if [ -f SAFU.zip ]; then unzip -o -q SAFU.zip; fi
@@ -84,11 +86,11 @@ jobs:
           cp "$NAME" SAFU.ipa
           echo "IPA_NAME=$NAME" >> $GITHUB_ENV
           echo "APP_VERSION=$V" >> $GITHUB_ENV
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: ${{ env.IPA_NAME }}
           path: ${{ env.IPA_NAME }}
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2
         if: github.ref == 'refs/heads/main'
         with:
           tag_name: build-${{ github.run_number }}
