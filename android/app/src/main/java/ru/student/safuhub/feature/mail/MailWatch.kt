@@ -49,7 +49,7 @@ import javax.net.ssl.SSLSocketFactory
 
 object MailWatch {
     /** Сайт почты: для него сохранён логин и пароль */
-    const val webHost = "edu.narfu.ru"
+    const val webHost = MailEndpoint.DEFAULT_HOST
 
     var enabled: Boolean
         get() = Defaults.bool("mail.notify")
@@ -82,14 +82,25 @@ object MailWatch {
         get() = Defaults.string("mail.lastError")
         set(v) = Defaults.set("mail.lastError", v)
 
-    val credential: SiteCredential? get() = CredentialStore.get(webHost)
+    private fun credentialFor(endpoint: MailEndpoint): SiteCredential? =
+        CredentialStore.get(endpoint.credentialKey)
+            ?.takeIf { it.user.isNotBlank() && it.pass.isNotEmpty() }
+            ?.let { it.copy(user = it.user.trim()) }
+    val credential: SiteCredential? get() = MailEndpoint.parse(server, port)?.let(::credentialFor)
+
+    internal fun saveCredentialFor(endpoint: MailEndpoint, user: String, pass: String): Boolean {
+        val secret = pass.ifEmpty { credentialFor(endpoint)?.pass.orEmpty() }
+        if (user.isBlank() || secret.isEmpty()) return false
+        CredentialStore.save(SiteCredential(endpoint.credentialKey, user.trim(), secret))
+        return true
+    }
 
     data class Message(val uid: Long, val from: String, val subject: String)
     data class Report(val unseen: Int, val fresh: List<Message>)
 
     class Failure(message: String) : Exception(message) {
         companion object {
-            val noPassword get() = Failure("Нет сохранённого пароля от почты. Открой почту в приложении, войди и сохрани пароль — или введи его здесь.")
+            val noPassword get() = Failure("Введи и сохрани пароль в настройках уведомлений для этого сервера почты.")
             fun network(s: String) = Failure("Нет связи с сервером почты: $s")
             fun login(s: String) = Failure("Сервер не принял логин или пароль. $s")
             fun server(s: String) = Failure("Сервер ответил ошибкой: $s")
@@ -137,16 +148,6 @@ object MailWatch {
 
     // MARK: Разговор с сервером
 
-    /** Логин и пароль от почты. Своих нет — берём от Sakai или личного кабинета: у САФУ это одна учётная запись */
-    val account: SiteCredential?
-        get() {
-            fun usable(c: SiteCredential) = c.user.isNotBlank() && c.pass.isNotEmpty()
-            credential?.takeIf(::usable)?.let { return it.copy(user = it.user.trim()) }
-            val others = CredentialStore.all().filter { it.host.endsWith("narfu.ru") && usable(it) }
-                .sortedBy { if (it.host.contains("sakai")) 0 else if (it.host.startsWith("lk.")) 1 else 2 }
-            return others.firstOrNull()?.let { it.copy(user = it.user.trim()) }
-        }
-
     /** Логины, которые пробуем: как сохранён, а без «@» — ещё и полным адресом */
     fun logins(user: String) = if (user.contains("@")) listOf(user) else listOf(user, "$user@$webHost")
 
@@ -160,8 +161,10 @@ object MailWatch {
         set(v) = Defaults.set("mail.via", v)
 
     private suspend fun fetch(): Report = withContext(Dispatchers.IO) {
-        val acc = account ?: throw Failure.noPassword
-        val order = when (transport) {
+        val endpoint = MailEndpoint.parse(server, port)
+            ?: throw Failure("Укажи адрес почтового сервера САФУ и порт от 1 до 65535.")
+        val acc = credentialFor(endpoint) ?: throw Failure.noPassword
+        val order = if (!endpoint.supportsXimss) listOf("imap") else when (transport) {
             "ximss" -> listOf("ximss")
             "imap" -> listOf("imap")
             else -> if (workedVia == "imap") listOf("imap", "ximss") else listOf("ximss", "imap")
@@ -169,7 +172,7 @@ object MailWatch {
         val problems = mutableListOf<String>()
         for (t in order) {
             try {
-                val r = if (t == "imap") imapFetch(acc) else ximssFetch(acc)
+                val r = if (t == "imap") imapFetch(endpoint, acc) else ximssFetch(acc)
                 workedVia = t
                 return@withContext r
             } catch (e: Failure) {
@@ -206,7 +209,7 @@ object MailWatch {
 
     /** Как сайт почты: XIMSS поверх обычного HTTPS — раз сайт почты открывается, работает и он */
     private fun ximssFetch(acc: SiteCredential): Report {
-        val c = XimssClient(server)
+        val c = XimssClient(webHost)
         c.login(logins(acc.user), acc.pass)
         try {
             val (items, _, unseenCount) = c.inbox(20)
@@ -222,8 +225,8 @@ object MailWatch {
     }
 
     /** IMAP — запасной способ, если его включили на сервере */
-    private fun imapFetch(cred: SiteCredential): Report {
-        val imap = IMAPConnection(server, port)
+    private fun imapFetch(endpoint: MailEndpoint, cred: SiteCredential): Report {
+        val imap = IMAPConnection(endpoint.host, endpoint.port)
         // время вышло — рвём соединение, иначе ожидание ответа сервера не прервать
         val watchdog = java.util.Timer()
         watchdog.schedule(object : java.util.TimerTask() { override fun run() = imap.close() }, 30_000)
@@ -389,15 +392,20 @@ class IMAPConnection(private val host: String, private val port: Int) {
     }
 
     fun open() {
+        val tcp = java.net.Socket()
         try {
-            val s = SSLSocketFactory.getDefault().createSocket() as SSLSocket
-            s.connect(java.net.InetSocketAddress(host, port), 15_000)
-            s.soTimeout = 20_000
-            s.startHandshake()
-            socket = s
-            input = s.inputStream
-            output = s.outputStream
-        } catch (e: Throwable) {
+            tcp.connect(java.net.InetSocketAddress(host, port), 15_000)
+            val factory = SSLSocketFactory.getDefault() as SSLSocketFactory
+            val tls = factory.createSocket(tcp, host, port, true) as SSLSocket
+            socket = tls
+            tls.sslParameters = tls.sslParameters.apply { endpointIdentificationAlgorithm = "HTTPS" }
+            tls.soTimeout = 20_000
+            tls.startHandshake()
+            input = tls.inputStream
+            output = tls.outputStream
+        } catch (e: Exception) {
+            close()
+            runCatching { tcp.close() }
             throw MailWatch.Failure.network(e.message ?: e.javaClass.simpleName)
         }
         // приветствие сервера: «* OK …»
@@ -501,17 +509,21 @@ fun MailNotifyScreen() {
     var status by remember { mutableStateOf<String?>(null) }
     var good by remember { mutableStateOf(false) }
 
-    fun saveCredential() {
-        val user = login.trim()
-        val pass = password.ifEmpty { MailWatch.credential?.pass ?: "" }
-        if (user.isEmpty() || pass.isEmpty()) return
-        CredentialStore.save(SiteCredential(MailWatch.webHost, user, pass))
-        password = ""
-    }
-
-    fun test() {
-        MailWatch.server = server
-        MailWatch.port = port.toIntOrNull() ?: 993
+    fun test(save: Boolean = false) {
+        val endpoint = MailEndpoint.parse(server, port.toIntOrNull() ?: 0)
+        if (endpoint == null) {
+            good = false
+            status = "Укажи адрес почтового сервера САФУ и порт от 1 до 65535."
+            return
+        }
+        if (save && !MailWatch.saveCredentialFor(endpoint, login, password)) {
+            good = false
+            status = "Для нового сервера введи пароль заново."
+            return
+        }
+        if (save) password = ""
+        MailWatch.server = endpoint.host
+        MailWatch.port = endpoint.port
         checking = true
         status = null
         scope.launch {
@@ -540,7 +552,7 @@ fun MailNotifyScreen() {
             toggle("Цифра непрочитанных на иконке", badge, { v -> badge = v; MailWatch.badge = v }, icon = "app.badge")
         }
 
-        FormSection("Вход в почту", footer = "Это тот же логин и пароль, что для почты на edu.narfu.ru. Хранятся зашифрованными, только на этом телефоне.") {
+        FormSection("Вход в почту", footer = "Это тот же логин и пароль, что для почты на edu.narfu.ru. Хранятся на этом телефоне и привязаны к серверу. После его смены введи пароль заново.") {
             row {
                 IosTextField(login, { login = it }, "Логин (как на сайте почты)", Modifier.fillMaxWidth(), keyboard = KeyboardType.Email, capitalize = false)
             }
@@ -550,8 +562,7 @@ fun MailNotifyScreen() {
             }
             button("Сохранить и проверить", "checkmark.circle.fill", enabled = !checking && login.isNotBlank(),
                 trailing = if (checking) ({ Spinner(18.dp) }) else null) {
-                saveCredential()
-                test()
+                test(save = true)
             }
             status?.let { s ->
                 row {

@@ -67,6 +67,7 @@ class XimssClient(private val host: String, timeoutSec: Long = 15) {
         override fun loadForRequest(url: HttpUrl): List<Cookie> = synchronized(store) { store.filter { it.matches(url) } }
     }
     private val http = OkHttpClient.Builder().cookieJar(jar)
+        .followRedirects(false).followSslRedirects(false)
         .connectTimeout(timeoutSec, TimeUnit.SECONDS).readTimeout(timeoutSec, TimeUnit.SECONDS).callTimeout(timeoutSec * 2, TimeUnit.SECONDS).build()
     private var urlID: String? = null
     private var counter = 0
@@ -89,27 +90,19 @@ class XimssClient(private val host: String, timeoutSec: Long = 15) {
 
     fun login(candidates: List<String>, password: String) {
         val base = "https://$host/XIMSSLogin/"
-        var lastAuth: String? = null
+        var rejected = false
         for (user in candidates) {
             val form = FormBody.Builder().add("username", user).add("password", password).add("version", "6.1").add("errorAsXML", "1").build()
-            var answer = send(Request.Builder().url(base).post(form).build())
-            val rejected = answer.root?.errorText?.let(::looksLikeAuth) ?: false
-            if (answer.root?.sessionID == null && !rejected) {
-                // так, как входит сам сайт почты: параметрами в адресе
-                val u = HttpUrl.Builder().scheme("https").host(host).addPathSegment("XIMSSLogin").addPathSegment("")
-                    .addQueryParameter("username", user).addQueryParameter("password", password)
-                    .addQueryParameter("version", "6.1").addQueryParameter("errorAsXML", "1").build()
-                answer = send(Request.Builder().url(u).get().build())
-            }
+            val answer = send(Request.Builder().url(base).post(form).build())
             answer.root?.sessionID?.let { urlID = it; return }
             val e = answer.root?.errorText
             if (e != null) {
-                if (looksLikeAuth(e)) { lastAuth = e; continue }
-                throw MailWatch.Failure.server(e)
+                if (looksLikeAuth(e)) { rejected = true; continue }
+                throw MailWatch.Failure.server("HTTP ${answer.code}")
             }
             throw MailWatch.Failure("Сайт почты не пустил приложение (HTTP ${answer.code})")
         }
-        throw MailWatch.Failure.login(lastAuth ?: "")
+        throw MailWatch.Failure.login(if (rejected) "" else "Вход не подтверждён.")
     }
 
     fun request(xml: String): XNode {
