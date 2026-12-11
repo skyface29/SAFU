@@ -477,7 +477,12 @@ var API_DIRECT='https://otmetki-api.zarubin-kirillcka.workers.dev/'; // тот �
 var RUZ='../raspisanie/data/web/'; // зеркало расписания на этом же сайте (ветка ruz-data, папка web)
 var KEY='otmetki.v1', THEME_KEY='safu.mirror.v1';
 var API=(function(){try{return localStorage.getItem('otmetki.api')||'';}catch(e){return '';}})();
-var APIS=API?[API]:[API_DEFAULT,API_DIRECT], API_I=(function(){try{return +sessionStorage.getItem('otmetki.apiI')||0;}catch(e){return 0;}})()%APIS.length;
+var APIS=API?[API]:[API_DEFAULT,API_DIRECT];
+function preferredAPI(key,fallback){
+  try{var s=sessionStorage.getItem(key);if(s==='0'||s==='1')return Number(s)%APIS.length;}catch(_){}
+  return fallback%APIS.length;
+}
+var API_I=preferredAPI('otmetki.apiI',0), READ_API_I=preferredAPI('otmetki.readApiI',1);
 var CODE_ABC='ABCDEFGHJKLMNPQRSTUVWXYZ23456789', ID_ABC='abcdefghjklmnpqrstuvwxyz23456789';
 var M_TXT={p:'Был',a:'Нет',e:'Уваж.',l:'Опоздал',r:'Перезачёт'}, M_SYM={p:'✓',a:'Н',e:'У',l:'О',r:'П'};
 var app=document.getElementById('app'), nav=document.getElementById('nav');
@@ -548,7 +553,7 @@ function jsonWithin(url,options,ms){
   return Promise.race([request,deadline]).finally(function(){clearTimeout(timer);});
 }
 function api(op,params,body){
-  var q='op='+op+(params?'&'+new URLSearchParams(params):''),tried=[],n=0,start=API_I;
+  var q='op='+op+(params?'&'+new URLSearchParams(params):''),tried=[],n=0,start=body?API_I:READ_API_I;
   function one(i){
     var base=APIS[i],u=base+(base.indexOf('?')>=0?'&':'?')+q;
     var o=body?{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify(body)}:{cache:'no-store'};
@@ -556,7 +561,10 @@ function api(op,params,body){
       var good=j&&typeof j==='object'&&(op==='get'?typeof j.d==='string'&&j.d.length>0:
         op==='month'||op==='student'?j.items&&typeof j.items==='object'&&!Array.isArray(j.items):j.ok===1);
       if(!good){var e=new Error('Некорректный ответ сервера');e.status=502;throw e;}
-      if(i!==API_I){API_I=i;try{sessionStorage.setItem('otmetki.apiI',i);}catch(_){}}
+      if(i!==(body?API_I:READ_API_I)){
+        if(body)API_I=i;else READ_API_I=i;
+        try{sessionStorage.setItem(body?'otmetki.apiI':'otmetki.readApiI',i);}catch(_){}
+      }
       return j;
     });
   }
@@ -873,22 +881,21 @@ function dayView(){
     (outbox().length?'<p class="muted outq">Не отправлено без интернета: '+outbox().length+'. Отправлю сам, как появится связь.</p>':'');
   bindWeek();if(!isT)$('#toT').onclick=function(){DAY=today();dayView();};
   $('#add').onclick=function(){manualLesson(d);};
-  var group=G,dayBox=$('#les'),ruzFailed=false;
+  var group=G,dayBox=$('#les'),plan=[],scheduleState='loading',saved=null;
+  var scheduleNote='<div class="empty" role="status" data-schedule-pending>Загружаю расписание…</div>';
   function activeDay(){return G===group&&TAB==='day'&&DAY===d&&dayBox.isConnected;}
-  Promise.all([ruzLessons(group.meta.ruz,d).catch(function(){ruzFailed=true;return [];}),loadMonth(m)]).then(function(r){
-    if(!activeDay())return;
-    var w=$('#week');if(w){w.outerHTML=weekStrip(d);bindWeek();}
-    var plan=r[0],saved=r[1],items=[];
-    return Promise.all(plan.map(function(l){return lessonKey(d,l).then(function(k){l.k=k;});})).then(function(){
-      if(!activeDay())return;
-      var keys={};plan.forEach(function(l){keys[l.k]=1;items.push({k:l.k,l:l,s:saved[l.k]});});
+  function draw(){
+      if(!activeDay()||saved===null)return;
+      var items=[],keys={};plan.forEach(function(l){keys[l.k]=1;items.push({k:l.k,l:l,s:saved[l.k]});});
       Object.keys(saved).forEach(function(k){if(saved[k].d===d&&!keys[k])items.push({k:k,l:saved[k],s:saved[k]});});
       items.sort(function(a,b){return a.l.t<b.l.t?-1:a.l.t>b.l.t?1:0;});
-      var box=$('#les'),done=items.filter(function(x){return x.s;});
-      if(done.length){var abs={};done.forEach(function(x){Object.keys(x.s.marks).forEach(function(id){if(x.s.marks[id]==='a')abs[id]=(abs[id]||0)+1;});});var na=Object.keys(abs).length;
+      var box=dayBox,done=items.filter(function(x){return x.s;}),summary=$('#sumd');
+      summary.innerHTML='';
+      if(done.length&&scheduleState!=='loading'){var abs={};done.forEach(function(x){Object.keys(x.s.marks).forEach(function(id){if(x.s.marks[id]==='a')abs[id]=(abs[id]||0)+1;});});var na=Object.keys(abs).length;
         $('#sumd').innerHTML='<div class="card daysum"><div class="m"><b>Отмечено '+done.length+' из '+items.length+' '+plural(items.length,'пары','пар','пар')+'</b><small>'+(na?'Отсутствовали: '+esc(names(Object.keys(abs)).map(surname).join(', ')):'Пропусков нет')+'</small></div><button class="btn main sm" id="rep">'+ico('send','ic','width:16px;height:16px')+'Отчёт</button></div>';
         $('#rep').onclick=function(){reportSheet(d);};}
-      if(!items.length&&ruzFailed){retryPanel(box,'Расписание не загрузилось. Сохранённых отметок за день нет.',dayView);return;}
+      if(!items.length&&scheduleState==='loading'){box.innerHTML=scheduleNote;return;}
+      if(!items.length&&scheduleState==='failed'){retryPanel(box,'Расписание не загрузилось. Сохранённых отметок за день нет.',dayView);return;}
       if(!items.length){box.innerHTML='<div class="empty">'+(G.meta.ruz?'По расписанию пар нет.':'Расписание не подключено.')+'<br>Если пара есть, добавь её вручную.</div>';return;}
       var nowT=mskTime(Date.now());
       box.innerHTML=items.map(function(x,i){var s=x.s,l=x.l,side='',res='',miss='';
@@ -902,12 +909,29 @@ function dayView(){
         return '<div class="ls"><div class="tm"><b>'+esc(l.t)+'</b>'+(l.e?'<small>'+esc(l.e)+'</small>':'')+'</div>'+
           '<button class="lc'+(s?' done':'')+(now?' now':'')+(fut&&!s?' future':'')+'" data-i="'+i+'"><span class="body"><span class="lt">'+(now?'<span class="live">Идёт сейчас</span>':'')+(l.kind?'<span class="kind '+kindCls(l.kind)+'">'+esc(l.kind)+'</span>':'')+(subName(l.sub)?'<span class="tag">'+esc(subName(l.sub))+'</span>':'')+'</span>'+
           '<b>'+esc(l.subj||'Пара')+'</b>'+(where?'<span class="where">'+where+'</span>':'')+res+'</span>'+side+miss+'</button></div>';}).join('');
-      if(ruzFailed){
+      if(scheduleState==='loading')box.insertAdjacentHTML('afterbegin',scheduleNote);
+      if(scheduleState==='failed'){
         box.insertAdjacentHTML('afterbegin','<div class="empty" role="status">Расписание не загрузилось. Показаны сохранённые отметки.<br><button class="btn" type="button" data-retry>Повторить</button></div>');
         $('[data-retry]',box).onclick=dayView;
       }
       $$('[data-i]',box).forEach(function(b){b.onclick=function(){var x=items[+b.dataset.i];openLesson(x.k,x.l,x.s);};});
-    });
+  }
+  // Existing marks are usable before the timetable mirror responds. Do not
+  // expose unmarked timetable rows until the month has also been loaded.
+  ruzLessons(group.meta.ruz,d).then(function(lessons){
+    return Promise.all(lessons.map(function(l){
+      return lessonKey(d,l).then(function(k){l.k=k;return l;});
+    }));
+  }).then(function(lessons){
+    scheduleState='ready';plan=lessons;draw();
+  },function(){
+    scheduleState='failed';draw();
+  });
+  loadMonth(m).then(function(month){
+    if(!activeDay())return;
+    saved=month;
+    var w=$('#week');if(w){w.outerHTML=weekStrip(d);bindWeek();}
+    draw();
   }).catch(function(){if(activeDay())retryPanel(dayBox,'Не удалось загрузить журнал. Отметки пока не показаны.',dayView);});
 }
 function count(marks){var c={p:0,a:0,e:0,l:0,r:0,n:0};G.meta.roster.forEach(function(s){var m=marks&&marks[s.id];if(m)c[m]++;else c.n++;});return c;}

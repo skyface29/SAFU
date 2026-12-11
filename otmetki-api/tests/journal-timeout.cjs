@@ -14,7 +14,7 @@ async function main(){
   const serve=s=>new Promise(resolve=>s.listen(0,'127.0.0.1',()=>resolve('http://127.0.0.1:'+s.address().port)));
   const APIS=await Promise.all([serve(stalled),serve(healthy)]);
   const hits=[];
-  const ctx=vm.createContext({APIS,API_I:0,AbortController,URLSearchParams,sessionStorage:{setItem(){}},
+  const ctx=vm.createContext({APIS,API_I:0,READ_API_I:0,AbortController,URLSearchParams,sessionStorage:{setItem(){}},
     fetch:(u,o)=>{hits.push(u);return fetch(u,o)},setTimeout:(fn,delay)=>setTimeout(fn,Math.max(100,delay/15)),clearTimeout});
   vm.runInContext(code,ctx);
   try{
@@ -23,7 +23,7 @@ async function main(){
     const r=await ctx.api('month',{m:'2026-12'});
     assert.deepEqual(r,{items:{}});
     assert.deepEqual(hits.map(u=>new URL(u).origin),APIS);
-    assert.equal(ctx.API_I,1);
+    assert.equal(ctx.READ_API_I,1);assert.equal(ctx.API_I,0);
     console.log('PASS: HTTP headers then stalled body → timeout → alternate endpoint');
   } finally{
     for(const s of [stalled,healthy]){s.closeAllConnections();s.close();}
