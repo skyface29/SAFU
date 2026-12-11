@@ -14,8 +14,8 @@ android {
         applicationId = "ru.student.safuhub"
         minSdk = 26
         targetSdk = 36
-        versionCode = 154
-        versionName = "19.11"
+        versionCode = 155
+        versionName = "19.11.1"
         val yandexKey = (project.findProperty("YANDEX_MAPKIT_KEY") as String?)
             ?: System.getenv("YANDEX_MAPKIT_KEY") ?: ""
         resValue("string", "yandex_mapkit_key", yandexKey)

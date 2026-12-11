@@ -74,7 +74,6 @@ import ru.student.safuhub.feature.place.PairPlaceSheet
 import ru.student.safuhub.feature.session.SessionCard
 import ru.student.safuhub.feature.session.SessionMode
 import ru.student.safuhub.feature.weather.WeatherHomeCard
-import ru.student.safuhub.feature.web.CredentialStore
 import ru.student.safuhub.feature.web.WebLauncher
 import ru.student.safuhub.screens.commute.CommuteCard
 import ru.student.safuhub.screens.profile.ProfileScreen
@@ -177,15 +176,6 @@ fun HomeScreen() {
     fun open(r: Resource) {
         Haptics.tap()
         ResourceStore.markOpened(r)
-        // в режиме «как в браузере» приложение не может само вставить пароль — кладём его в буфер на минуту
-        val host = hostOf(r.url)
-        if (host != null && WebLauncher.isPlain(host) && CredentialStore.enabled) {
-            CredentialStore.get(host)?.let { c ->
-                Share.copy(c.pass, sensitive = true)
-                AppScope.launch { delay(60_000); if (Share.pasteText() == c.pass) Share.clearClipboard() }
-                Dialogs.showToast("Пароль скопирован на минуту — нажми на поле и «Вставить»", "key.fill")
-            }
-        }
         WebLauncher.open(ctx, r)
     }
 

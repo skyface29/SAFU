@@ -101,24 +101,48 @@ object BackupManager {
         var restored = 0
         val supportRoot = FileService.support.canonicalFile
         val filesRoot = FileService.root.canonicalFile
+        fun destination(name: String): File? {
+            val root = when (name.substringBefore('/')) {
+                "files" -> filesRoot
+                "support" -> supportRoot
+                else -> return null
+            }
+            if (name.endsWith('/')) return null
+            val relative = name.substringAfter('/', "")
+            require(relative.isNotEmpty() && '\\' !in relative &&
+                relative.split('/').none { it.isEmpty() || it == "." || it == ".." }) { "Недопустимый путь в резервной копии" }
+            val dest = File(root, relative)
+            val actual = dest.canonicalFile
+            require(dest.absoluteFile == actual && actual.path.startsWith(root.path + File.separator)) {
+                "Путь из копии выходит за пределы папки приложения"
+            }
+            return actual
+        }
+
+        // Check the settings and entries before changing any live files.
+        val seen = HashSet<String>()
         StreamZipReader.read(file) { name, sink ->
             if (name == "data.plist") {
+                require(domain == null) { "В резервной копии несколько настроек" }
                 domain = Plist.read(sink.data()) as? Map<*, *>
-                return@read
+                    ?: throw IllegalStateException("Не удалось прочитать настройки копии")
+            } else {
+                destination(name)?.let { require(seen.add(it.path)) { "Повторяющийся файл в резервной копии" } }
             }
-            // защита от путей вида ../../ — пишем только внутрь своих папок
-            if (name.contains("..") || name.endsWith("/")) return@read
-            val dest = when {
-                name.startsWith("files/") -> File(filesRoot, name.removePrefix("files/"))
-                name.startsWith("support/") -> File(supportRoot, name.removePrefix("support/"))
-                else -> return@read
-            }
-            dest.parentFile?.mkdirs()
-            sink.write(dest)
+        }
+        val d = domain ?: throw IllegalStateException("Это не резервная копия Арктики")
+        StreamZipReader.read(file) { name, sink ->
+            val dest = destination(name) ?: return@read
+            val parent = dest.parentFile ?: return@read
+            parent.mkdirs()
+            val temp = File.createTempFile(".restore-", ".part", parent)
+            try {
+                sink.write(temp)
+                check(temp.renameTo(dest)) { "Не удалось восстановить файл" }
+            } finally { temp.delete() }
             restored += 1
             progress?.invoke(restored)
         }
-        val d = domain ?: throw IllegalStateException("Это не резервная копия Арктики")
         val values = HashMap<String, Any>()
         for ((k, v) in d) if (k is String && v != null) values[k] = v
         values["onboarded"] = true
@@ -134,11 +158,31 @@ object BackupManager {
     }
 
     /** Файл из «Открыть с помощью» / выбора документа → во временный файл */
-    fun copyToTemp(uri: Uri): File? = try {
-        val f = File(App.ctx.cacheDir, "restore.safubackup")
-        App.ctx.contentResolver.openInputStream(uri)?.use { input -> f.outputStream().use { input.copyTo(it, 1 shl 20) } }
-        if (f.exists() && f.length() > 0) f else null
-    } catch (_: Throwable) { null }
+    fun copyToTemp(uri: Uri): File? {
+        val temp = File.createTempFile("restore-", ".safubackup", App.ctx.cacheDir)
+        try {
+            val input = App.ctx.contentResolver.openInputStream(uri) ?: throw java.io.IOException()
+            input.use { r ->
+                temp.outputStream().use { w ->
+                    val buf = ByteArray(1 shl 20)
+                    // The writer uses standard (non-ZIP64) archives.
+                    var left = 0xFFFFFFFFL
+                    while (true) {
+                        val n = r.read(buf)
+                        if (n < 0) break
+                        left -= n
+                        require(left >= 0) { "Резервная копия больше 4 ГБ" }
+                        w.write(buf, 0, n)
+                    }
+                }
+            }
+            require(temp.length() > 0) { "Пустая резервная копия" }
+            return temp
+        } catch (_: Exception) {
+            temp.delete()
+            return null
+        }
+    }
 }
 
 // MARK: - ZIP по частям (без сжатия, как .docx и копии с iPhone)
@@ -219,10 +263,12 @@ class StreamZipWriter(file: File) : AutoCloseable {
 
 object StreamZipReader {
     /** Кусок архива: можно прочитать в память (маленький) или сразу записать в файл (большой) */
-    class Sink(private val raf: RandomAccessFile, val size: Int) {
+    class Sink(private val raf: RandomAccessFile, val size: Long, private val checksum: Long) {
         fun data(): ByteArray {
-            val b = ByteArray(size)
+            require(size <= 32L * 1024 * 1024) { "Слишком большой файл настроек" }
+            val b = ByteArray(size.toInt())
             raf.readFully(b)
+            check(CRC32.checksum(b) == checksum) { "Повреждён файл настроек" }
             return b
         }
 
@@ -230,12 +276,15 @@ object StreamZipReader {
             FileOutputStream(dest).use { w ->
                 val buf = ByteArray(1 shl 20)
                 var left = size
+                var crc = 0xFFFFFFFFL
                 while (left > 0) {
-                    val n = raf.read(buf, 0, minOf(left, buf.size))
+                    val n = raf.read(buf, 0, minOf(left, buf.size.toLong()).toInt())
                     if (n <= 0) break
                     w.write(buf, 0, n)
+                    crc = CRC32.update(crc, buf, 0, n)
                     left -= n
                 }
+                check((crc xor 0xFFFFFFFFL) == checksum) { "Повреждён файл в резервной копии" }
             }
         }
     }
@@ -245,11 +294,15 @@ object StreamZipReader {
             val head = ByteArray(30)
             fun u16(p: Int) = (head[p].toInt() and 0xFF) or ((head[p + 1].toInt() and 0xFF) shl 8)
             fun u32(p: Int) = u16(p).toLong() or (u16(p + 2).toLong() shl 16)
+            var count = 0
             while (raf.filePointer + 30 <= raf.length()) {
                 raf.readFully(head)
                 if (u32(0) != 0x04034b50L) break
+                require(++count <= 65_535) { "Слишком много файлов в резервной копии" }
                 val method = u16(8)
                 val size = u32(18)
+                require(method == 0 && u16(6) and 9 == 0 && u32(22) == size) { "Неподдерживаемый тип резервной копии" }
+                val checksum = u32(14)
                 val nameLen = u16(26)
                 val extraLen = u16(28)
                 val nameData = ByteArray(nameLen)
@@ -257,7 +310,8 @@ object StreamZipReader {
                 if (extraLen > 0) raf.seek(raf.filePointer + extraLen)
                 val start = raf.filePointer
                 val name = String(nameData, Charsets.UTF_8)
-                if (method == 0) entry(name, Sink(raf, size.toInt()))
+                require(size <= raf.length() - start) { "Оборван файл резервной копии" }
+                entry(name, Sink(raf, size, checksum))
                 // к следующей записи — независимо от того, сколько прочитали
                 raf.seek(start + size)
             }

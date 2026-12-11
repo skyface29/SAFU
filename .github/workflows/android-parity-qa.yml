@@ -1,0 +1,113 @@
+name: Android parity QA
+on:
+  workflow_dispatch:
+  push:
+    branches: ['android/night-*']
+    paths: ['android/**', '.github/workflows/android-parity-qa.yml']
+permissions:
+  contents: read
+concurrency:
+  group: android-parity-qa-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compose:
+    name: Robolectric and Compose screenshots
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - name: Check manual login policy
+        run: node android/scripts/test-webview-policy.cjs
+      - name: Run Android suite
+        working-directory: android
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if bash gradlew --no-daemon :app:testDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/android-parity-tests.log"; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ] || ! grep -q 'Received status code 429' "$RUNNER_TEMP/android-parity-tests.log"; then
+              exit 1
+            fi
+            sleep "$((attempt * 30))"
+          done
+      - name: Build ARM64 without a production key
+        working-directory: android
+        run: |
+          set -euo pipefail
+          bash gradlew --no-daemon :app:assembleRelease :app:lintDebug
+          apk=app/build/outputs/apk/release/app-arm64-v8a-release-unsigned.apk
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/arm64-badging.txt"
+          grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/arm64-badging.txt"
+          grep -m1 'package: name=' "$RUNNER_TEMP/arm64-badging.txt"
+          sha256sum "$apk"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: android-parity-compose-evidence
+          path: |
+            android/app/build/test-results/testDebugUnitTest/
+            android/app/build/shots/
+            android/app/build/reports/lint-results-debug.xml
+            ${{ runner.temp }}/arm64-badging.txt
+  emulator:
+    name: Android 16 offline runtime QA
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - name: Prepare KVM if the hosted runner exposes it
+        run: |
+          if [ -c /dev/kvm ]; then
+            sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          else
+            echo "KVM unavailable; the emulator action will use software acceleration."
+          fi
+          echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"
+      - name: Build a debug-only x86_64 emulator APK
+        working-directory: android
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/build.gradle.kts")
+          text = p.read_text()
+          old = 'include("arm64-v8a", "armeabi-v7a")'
+          assert text.count(old) == 1, "ABI list changed; review override"
+          p.write_text(text.replace(old, 'include("x86_64")'))
+          PY
+          bash gradlew --no-daemon :app:assembleDebug
+          git restore -- app/build.gradle.kts
+          test -f app/build/outputs/apk/debug/app-x86_64-debug.apk
+          sha256sum app/build/outputs/apk/debug/app-x86_64-debug.apk
+      - name: Boot a disposable Android 16 emulator and exercise candidate
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 36
+          disable-linux-hw-accel: auto
+          emulator-boot-timeout: 1100
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-snapshot -no-window -noaudio -gpu swiftshader_indirect -no-boot-anim -camera-back none
+          disable-animations: true
+          script: python3 android/qa/emulator-smoke.py --apk android/app/build/outputs/apk/debug/app-x86_64-debug.apk --out qa-results
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: android-parity-emulator-evidence
+          path: qa-results/

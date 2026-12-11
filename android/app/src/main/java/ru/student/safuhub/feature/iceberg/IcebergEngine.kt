@@ -17,7 +17,6 @@ import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
@@ -121,7 +120,7 @@ internal class IcebergEngine(context: Context, private val changed: (Boolean, St
             })()
         """.trimIndent()
         try {
-            return withTimeout(time) {
+            return boundedIcebergJob(time) {
                 if (eval(start) != true) throw IOException("Движок Айсберга недоступен")
                 var response: JSONObject? = null
                 while (response == null) {
