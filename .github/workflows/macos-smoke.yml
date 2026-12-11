@@ -44,7 +44,7 @@ jobs:
           xattr -cr mac-dmg
           codesign --force --deep --sign - --entitlements SAFU/Mac.entitlements "$APP"
           codesign --verify --deep --strict "$APP"
-          lipo -verify_arch arm64 x86_64 "$APP/Contents/MacOS/Arktika"
+          lipo "$APP/Contents/MacOS/Arktika" -verify_arch arm64 x86_64
           ln -s /Applications mac-dmg/Applications
           SIZE=$(du -sm mac-dmg | cut -f1)
           hdiutil create -volname "Арктика" -srcfolder mac-dmg -size "$((SIZE * 2 + 40))m" \
