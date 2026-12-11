@@ -28,6 +28,7 @@ const { chromium } = require('playwright');
           case 1: return; // Hold the first request until the client aborts it.
           case 2: return r.fulfill({ status: 502 });
           case 3: return r.fulfill({ json: { versions: [] } });
+          case 4: return r.fulfill({ json: { versions: [null] } });
           default: return r.fulfill({ json: fixtures });
         }
       });
@@ -44,6 +45,8 @@ const { chromium } = require('playwright');
       await retry.press('Enter');
       await retry.waitFor();
       await retry.press('Enter');
+      await retry.waitFor();
+      await retry.press('Enter');
       const android = p.locator('#t-android');
       await android.waitFor();
       assert.equal(await android.getAttribute('aria-selected'), 'true');
@@ -52,9 +55,9 @@ const { chromium } = require('playwright');
       assert.equal(new URL(p.url()).hash, '#android');
       await android.press('ArrowRight');
       assert.equal(await p.locator('#t-windows').getAttribute('aria-selected'), 'true');
-      assert.equal(versionRequests, 4);
+      assert.equal(versionRequests, 5);
       assert.deepEqual(errors, []);
-      console.log('PASS', width, 'timeout, HTTP failure, empty feed, retry, Android preview and keyboard selection');
+      console.log('PASS', width, 'timeout, HTTP failure, empty and malformed feeds, retry, Android preview and keyboard selection');
       await p.close();
     }
   } finally { await b.close(); }

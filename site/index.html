@@ -511,6 +511,8 @@ body { margin: 0; }
       render();
       if (retry && document.activeElement === document.body) document.getElementById("t-" + st.sel)?.focus();
     } catch {
+      rows = [];
+      generated = "";
       st.failed = true;
       render();
       if (retry && document.activeElement === document.body) app.querySelector("[data-retry]")?.focus();
