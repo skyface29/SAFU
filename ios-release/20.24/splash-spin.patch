@@ -1,0 +1,40 @@
+--- a/Sources/SAFUApp.swift
++++ b/Sources/SAFUApp.swift
+@@ -540,6 +540,17 @@
+     var message: String?
+     var retry: (() -> Void)?
+ 
++    @Environment(\.accessibilityReduceMotion) private var reduceMotion
++    @Environment(\.scenePhase) private var scenePhase
++    @State private var spinStart = Date()
++
++    private var snowflake: some View {
++        Image(systemName: "snowflake")
++            .font(.system(size: 72, weight: .semibold))
++            .foregroundStyle(brandGradient)
++            .accessibilityHidden(true)
++    }
++
+     var body: some View {
+         ZStack {
+             // неподвижное свечение вместо живого фона с частицами: заставка не дёргается
+@@ -550,9 +561,16 @@
+                                         startRadius: 0, endRadius: 300))
+                 .ignoresSafeArea()
+             VStack(spacing: 18) {
+-                Image(systemName: "snowflake")
+-                    .font(.system(size: 72, weight: .semibold))
+-                    .foregroundStyle(brandGradient)
++                if reduceMotion {
++                    snowflake
++                } else {
++                    TimelineView(.animation(paused: scenePhase == .background)) { frame in
++                        let elapsed = max(0, frame.date.timeIntervalSince(spinStart))
++                        snowflake.rotationEffect(.degrees(
++                            elapsed.truncatingRemainder(dividingBy: 1.2) / 1.2 * 360
++                        ))
++                    }
++                }
+                 Text(AppInfo.name)
+                     .font(.system(size: 36, weight: .heavy, design: .rounded))
+                 Text("всё для учёбы в одном месте")
