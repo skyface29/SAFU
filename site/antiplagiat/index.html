@@ -1733,7 +1733,15 @@ function byFileName(g, name){
   return r;
 }
 function syncStoGo(){
-  $('stoGo').disabled=!STO.file || !STO.kindReady || !STO.kindConfirmed || stoLoading || stoRunning;
+  const btn=$('stoGo');
+  btn.disabled=!STO.file || !STO.kindReady || stoLoading || stoRunning;
+  if(stoRunning)return;
+  btn.firstChild.textContent=STO.kindReady && !STO.kindConfirmed ? 'Выбрать вид работы' :
+    (btn.dataset.formatLabel || 'Оформить по СТО');
+}
+function stoReveal(el,block='center'){
+  // Viewport movement must not interrupt a conversion in an embedded browser.
+  try { el.scrollIntoView({block,behavior:'auto'}); } catch { try{ el.scrollIntoView(); }catch{} }
 }
 function stoResultMode(ready){
   $('stoFmt').classList.toggle('is-ready',ready);
@@ -1771,7 +1779,7 @@ function setKind(k, auto, info){
   titleSync();
   kindChips();
   const w = { kursovaya: 'курсовую', kproekt: 'курсовой проект', referat: 'реферат', esse: 'эссе', doklad: 'доклад', kontrol: 'контрольную', laba: 'лабораторную', prakt: 'практическую', rgr: 'РГР', praktika: 'отчёт о практике', nir: 'отчёт о НИР', statya: 'статью', tezisy: 'тезисы', vkr: 'ВКР', specialist: 'дипломный проект', magistr: 'диссертацию' }[k];
-  $('stoGo').firstChild.textContent = 'Оформить ' + (w || 'работу') + ' по СТО';
+  $('stoGo').dataset.formatLabel = 'Оформить ' + (w || 'работу') + ' по СТО';
   if(!STO.last) stoStep(2);
   if(STO.last) stoKindReport();
   syncStoGo();
@@ -2073,14 +2081,22 @@ function stoPaint(){
   });
 }
 async function stoRun(){
-  if(!STO.file || !STO.kindReady || !STO.kindConfirmed || stoLoading || stoRunning) return;
+  if(!STO.file || !STO.kindReady || stoLoading || stoRunning) return;
+  if(!STO.kindConfirmed){
+    $('kPick').classList.remove('hide');
+    $('kChange').textContent='Готово';
+    const confirm=$('kConfirm');
+    confirm.focus({preventScroll:true});
+    stoReveal(confirm);
+    return;
+  }
   stoRunning = true;
-  const btn = $('stoGo'), label=btn.firstChild.textContent;
+  const btn = $('stoGo');
   btn.disabled = true; btn.setAttribute('aria-busy','true'); btn.firstChild.textContent='Оформляю…'; $('stoErr').textContent = '';
   const started=performance.now();
   const res=$('stoRes');
   res.innerHTML='<p class="muted sto-processing" role="status"><svg class="sto-motion-icon" viewBox="0 0 42 42" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.5"><circle class="sto-motion-track" cx="21" cy="21" r="16"/><circle class="sto-motion-spin" cx="21" cy="21" r="16" stroke-dasharray="26 75" stroke-linecap="round"/></svg>Оформляю документ…</p>';
-  if(document.body.dataset.mode==='sto')res.firstElementChild.scrollIntoView({block:'nearest',behavior:'instant'});
+  if(document.body.dataset.mode==='sto') stoReveal(res.firstElementChild,'nearest');
   try{
     const spinner=res.querySelector('.sto-motion-spin');
     if(document.visibilityState==='visible' && document.body.dataset.mode==='sto' &&
@@ -2124,7 +2140,7 @@ async function stoRun(){
       '<div id="stoInline"></div></section><div id="stoReady"><p class="muted" role="status">Проверяю оформление…</p></div>');
     stoResultMode(true);
     stoStep(4);
-    if(document.body.dataset.mode==='sto')$('stoResultHead').scrollIntoView({block:'start',behavior:'instant'});
+    if(document.body.dataset.mode==='sto') stoReveal($('stoResultHead'),'start');
     const inline=$('stoInline');
     inline.innerHTML='<p class="muted" role="status">Готовлю предпросмотр…</p>';
     void stoPaint().then(()=>{
@@ -2162,10 +2178,11 @@ async function stoRun(){
   }catch(e){
     stoResultMode(false);
     res.replaceChildren();
-    $('stoErr').textContent=e.message || 'Не получилось оформить файл.';
+    const alert=$('stoErr');
+    alert.textContent=e.message || 'Не получилось оформить файл.';
+    if(document.body.dataset.mode==='sto')stoReveal(alert);
   }finally{
     btn.removeAttribute('aria-busy');
-    btn.firstChild.textContent=label;
     stoRunning=false;
     syncStoGo();
   }

@@ -233,7 +233,10 @@ const layouts=['no-styles','wrong-font','table-caption','math','split-runs','man
       await p.locator('#modes [data-mode="sto"]').click();
       await p.locator('#stoKind').waitFor();
       assert.equal(await p.locator('#kConfirm').isVisible(),true);
-      assert.equal(await formatButton.isDisabled(),true);
+      assert.equal(await formatButton.isEnabled(),true);
+      assert.match(await formatButton.innerText(),/Выбрать вид работы/);
+      await formatButton.click();
+      assert.equal(await p.locator('#kConfirm').evaluate(node=>document.activeElement===node),true);
       assert.equal(await p.locator('#stoDl').count(),0);
     });
     await ui('select a different type, then format; a later change invalidates stale export',async()=>{
