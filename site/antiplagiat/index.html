@@ -892,6 +892,12 @@ body.dragging .flood{opacity:1}body.dragging .flood b{transform:none}
       <svg class="cracks" viewBox="0 0 640 84" preserveAspectRatio="none" aria-hidden="true"><path d="M0 22l38 6 22 14 30-4 18 12"/><path d="M640 60l-44-4-18-16-34 6-12-10"/><path d="M212 84l8-18 24-8 6-14 20-6"/><path d="M430 0l-6 16-22 8-4 14 14 10"/><path d="M60 42l10 20 20 6"/><path d="M578 40l-8-22 12-18"/></svg>
     </button>
     <input type="file" id="dockFile" accept=".docx,.pdf,.txt,.md" class="hide">
+    <div style="margin-top:12px">
+      <button class="btn" id="sourcePdfPick" type="button" aria-describedby="sourcePdfHint">DOCX → PDF</button>
+      <input type="file" id="sourcePdfFile" accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document" class="hide">
+      <p class="muted" id="sourcePdfHint" style="margin:6px 0 0">Без проверки и правок. Файл остаётся в браузере.</p>
+      <p class="err hide" id="sourcePdfError" role="alert"></p>
+    </div>
   </div>
   <a class="cue" href="#modes" aria-label="К шагам"></a>
 </header>
@@ -1189,11 +1195,12 @@ body.dragging .flood{opacity:1}body.dragging .flood b{transform:none}
 
 <script src="scene.js"></script>
 <script src="engine.js"></script>
-<script src="format.js"></script>
+<script src="format.js?v=cover3"></script>
 <script src="sto-tools.js"></script>
 <script src="sto-pdf-layout.js"></script>
 <script src="sto-input.js"></script>
-<script src="sto-export.js"></script>
+<script src="sto-export.js?v=4"></script>
+<script src="source-pdf.js" defer></script>
 <script src="work-kinds.js"></script>
 <script src="sto-inspect.js"></script>
 <script src="sto-report.js"></script>
@@ -1905,7 +1912,7 @@ document.addEventListener('click',async e=>{
 function loadScript(src){ return new Promise((ok, no) => { if(document.querySelector('script[src="' + src + '"]')) return ok(); const s = document.createElement('script'); s.src = src; s.onload = ok; s.onerror = () => no(new Error('Не загрузилось: ' + src)); document.head.appendChild(s); }); }
 /* постраничная вёрстка .docx в box: docx-preview; возвращает host со страницами */
 async function renderPages(box, buf, guides){
-  await loadScript('vendor/jszip.min.js'); await loadScript('vendor/docx-preview.min.js');
+  await loadScript('vendor/jszip.min.js'); await loadScript('vendor/docx-preview.min.js?v=sto-tab-guard');
   const host = document.createElement('div'); host.className = 'pv-pages';
   await window.docx.renderAsync(buf, host, null, { className: 'pv', inWrapper: false, breakPages: true, ignoreLastRenderedPageBreak: true, renderHeaders: true, renderFooters: true, renderFootnotes: true, renderAltChunks: false, experimental: true, useBase64URL: true });
   for(const a of host.querySelectorAll('a[href]')){

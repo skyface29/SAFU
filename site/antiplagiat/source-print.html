@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src data: blob:; font-src data: blob:; base-uri 'none'; form-action 'none'">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DOCX → PDF</title>
+<style>
+  body{margin:0;background:#e7edf5;color:#162338;font:15px/1.45 system-ui,sans-serif}
+  #tools{position:sticky;top:0;z-index:2;background:#fff;padding:12px 16px;border-bottom:1px solid #c9d4e4}
+  #print{border:0;border-radius:8px;padding:8px 14px;min-height:44px;background:#1a5dbb;color:#fff;font:inherit;cursor:pointer}
+  #print:disabled{opacity:.5;cursor:default}
+  #status,#tip{margin:8px 0 0}
+  #pages{overflow:auto}
+  #pages section.source-docx{box-sizing:border-box;background:white}
+  @media screen{#pages section.source-docx{margin:12px auto;box-shadow:0 2px 8px #0002;zoom:var(--source-fit,1)}}
+  @media print{
+    #tools{display:none}
+    html,body,#pages{background:white;overflow:visible}
+    /* Preserve the source margins on every print fragment, rather than producing a tail-only sheet. */
+    #pages section.source-docx{margin:0;box-shadow:none;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+    #pages section.source-docx:only-child:not(:has(>header,>footer)){box-decoration-break:clone;-webkit-box-decoration-break:clone}
+    #pages section.source-docx + section.source-docx{break-before:page}
+  }
+</style>
+<script src="vendor/jszip.min.js" defer></script>
+<script src="vendor/docx-preview.min.js?v=sto-tab-guard" defer></script>
+<script src="format.js?v=cover2" defer></script>
+<script src="source-print.js?v=page-fields" defer></script>
+</head>
+<body>
+<div id="tools">
+  <button type="button" id="print" disabled>Печать / Сохранить как PDF</button>
+  <p id="status" role="status">Открываю исходный DOCX…</p>
+  <p id="tip">На iPhone в окне печати открой предпросмотр и нажми «Поделиться». В сложных документах переносы могут отличаться от Word.</p>
+</div>
+<main id="pages"></main>
+</body>
+</html>

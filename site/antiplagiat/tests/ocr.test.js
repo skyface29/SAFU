@@ -186,6 +186,39 @@ function pdf(pages) {
     assert.equal(ocrRequests.filter(u=>/traineddata/.test(u)).length>=2,true);
     console.log('✓ Native PDF restores an editable grid and an actual figure; warns when a caption has no safe match');
 
+    // The scan paper is gray and does not fill the white PDF sheet. The
+    // rotated version occupies a bit over half of it. Blindly scaling to the
+    // white PDF background can make Tesseract return an empty first page.
+    for (const sideways of [false, true]) {
+      const fixture=await page.evaluate(sideways=>{
+        const src=document.createElement('canvas');
+        src.width=1120; src.height=1540;
+        const g=src.getContext('2d');
+        g.fillStyle=sideways?'rgb(220,220,220)':'rgb(192,192,192)';
+        g.fillRect(0,0,src.width,src.height);
+        g.fillStyle=sideways?'rgb(140,140,140)':'rgb(112,112,112)';
+        g.font='39px "DejaVu Sans", Arial';
+        g.fillText('Тестовый научный отчёт',100,138);
+        const rows=['ELEMENT ZEBRA','MEASURE ALPHA','SCIENCE BETA','WINTER GAMMA','REPORT DELTA','TABLE SIGMA','ARCTIC OMEGA'];
+        rows.forEach((value,i)=>g.fillText(value,100,219+i*56));
+        const frame=document.createElement('canvas');
+        frame.width=sideways?src.height:src.width;
+        frame.height=sideways?src.width:src.height;
+        const c=frame.getContext('2d');
+        if(sideways){ c.translate(frame.width,0); c.rotate(Math.PI/2); }
+        c.drawImage(src,0,0);
+        return {jpg:frame.toDataURL('image/jpeg',.78).split(',')[1],w:frame.width,h:frame.height,rows};
+      },sideways);
+      const scaling=Math.min(595/fixture.w,842/fixture.h);
+      const raster=pdf([{jpeg:Buffer.from(fixture.jpg,'base64'),width:1190,height:1684,
+        imgWidth:fixture.w,imgHeight:fixture.h,ops:'q '+(fixture.w*scaling)+' 0 0 '+(fixture.h*scaling)+' 0 0 cm /Im0 Do Q'
+      }, {text:'Independent native content is present.'}]);
+      const gray=await read(raster);
+      for(const row of fixture.rows) assert.ok(gray.text.toUpperCase().replace(/\s+/g,' ').includes(row), (sideways?'sideways':'upright')+' lost '+row);
+      assert.match(gray.text,/Independent native content is present/);
+    }
+    console.log('✓ Gray embedded scans (upright and rotated) retain all control text alongside native PDF text');
+
     const defense=await context.newPage();
     await defense.goto(local+'/antiplagiat/#zashita');
     await defense.locator('#stoFile').setInputFiles({name:'Study.pdf',mimeType:'application/pdf',buffer:chartPdf});

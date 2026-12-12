@@ -46,7 +46,12 @@ function enhanceContrast(context, width, height) {
     }
     return 255;
   };
-  const low = percentile(0.003), high = percentile(0.99);
+  const low = percentile(0.003), top = percentile(0.99);
+  // A gray scan may cover only part of an otherwise white PDF page. When
+  // a broad mid-range band has a uniform paper tone, use it as white.
+  const paper = percentile(0.45);
+  const high = paper >= 128 && top - paper >= 14 &&
+    paper - percentile(0.30) <= 7 && paper - low >= 18 ? paper : top;
   // Don't amplify scanner noise on an almost blank sheet.
   if (high - low < 6 || high - low > 220) return;
   const spread = 255 / (high - low);
@@ -114,14 +119,14 @@ async function create({ signal } = {}) {
     } finally { canvas.width = canvas.height = 1; }
   }
 
-  async function attempt(page, angle, progress, contrast) {
+  async function attempt(page, angle, progress, contrast, mode) {
     if (failed) throw failed;
     activeProgress = progress;
     try {
       const image = await render(page, (page.rotate + angle + 360) % 360, contrast);
       if (failed) throw failed;
       const { data } = await deadline(Promise.race([
-        worker.recognize(image, { rotateAuto: true, tessedit_pageseg_mode: contrast ? '11' : '3', user_defined_dpi: '200' }),
+        worker.recognize(image, { rotateAuto: true, tessedit_pageseg_mode: mode || (contrast ? '11' : '3'), user_defined_dpi: '200' }),
         workerFailed
       ]), 'Страница обрабатывается слишком долго. Попробуйте загрузить скан меньшего размера.');
       return { text: (data.text || '').trim(), confidence: Number.isFinite(data.confidence) ? data.confidence : 0 };
@@ -130,8 +135,8 @@ async function create({ signal } = {}) {
 
   return {
     async recognize(page, progress) {
-      const run = (angle, stage, contrast = false) => attempt(page, angle,
-        progress ? value => progress(stage, value) : null, contrast);
+      const run = (angle, stage, contrast = false, mode) => attempt(page, angle,
+        progress ? value => progress(stage, value) : null, contrast, mode);
       let angleUsed = 0;
       let best = await run(angleUsed, 'ocr');
       if (strength(best) < 52) {
@@ -146,6 +151,16 @@ async function create({ signal } = {}) {
         progress?.('contrast', 0);
         const candidate = await run(angleUsed, 'contrast', true);
         if (strength(candidate) > strength(best)) best = candidate;
+        // Automatic layout may ignore a small isolated text block, especially a
+        // rotated screenshot embedded in a mostly empty sheet. Retry only when
+        // OCR is still inconclusive; keep the stronger result.
+        if (strength(best) < 52) {
+          for (const angle of [angleUsed, ...[0,90,270,180].filter(value => value !== angleUsed)]) {
+            const block = await run(angle, 'rotate', true, '6');
+            if (strength(block) > strength(best)) best = block;
+            if (strength(best) >= 70) break;
+          }
+        }
       }
       return best;
     },
