@@ -61,6 +61,7 @@ const MIME='application/vnd.openxmlformats-officedocument.wordprocessingml.docum
       assert.equal(await processing.locator('svg').getAttribute('aria-hidden'),'true');
       assert.equal(await processing.locator('.sto-motion-spin').evaluate(e=>getComputedStyle(e).animationName),motion==='reduce'?'none':'stoMotionSpin');
       if(process.env.STO_MOTION_PNG) await processing.screenshot({path:path.join(process.env.STO_MOTION_PNG,'processing-'+width+'-'+motion+'.png')});
+      await page.waitForFunction(()=>typeof window.stoTestContinue==="function");
       await page.evaluate(()=>window.stoTestContinue());
       const heading=page.getByRole('heading',{name:'Работа оформлена'});
       await heading.waitFor();
@@ -79,6 +80,36 @@ const MIME='application/vnd.openxmlformats-officedocument.wordprocessingml.docum
         assert.equal(await tick.isVisible(),true);
         await page.locator('#stoResultHead').screenshot({path:path.join(process.env.STO_MOTION_PNG,'ready-'+width+'-'+motion+'.png')});
       }
+      // Exercise the real formatter without a gate. The processing icon has
+      // already painted when ZIP/XML work begins, including on the fast path.
+      const stress=process.env.STO_MOTION_DOCX;
+      await page.locator('#stoFile').setInputFiles(stress ? {name:path.basename(stress),mimeType:MIME,buffer:await fs.readFile(stress)} : upload);
+      await page.locator('#stoKind').waitFor();
+      if(await page.locator('#kConfirm').isVisible())await page.locator('#kConfirm').click();
+      await page.evaluate(()=>{
+        window.motionLog=[];
+        const original=Formatter.formatDocx;
+        Formatter.formatDocx=(...args)=>{
+          Formatter.formatDocx=original;
+          const state=document.querySelector('#stoRes .sto-processing');
+          window.stoFast={
+            spinnerStarted:window.motionLog.includes('stoMotionSpin'),
+            visible:state && state.getBoundingClientRect().bottom>0 && state.getBoundingClientRect().top<innerHeight,
+            busy:document.getElementById('stoGo').getAttribute('aria-busy')
+          };
+          return original(...args);
+        };
+      });
+      await action.click();
+      await heading.waitFor();
+      const fast=await page.evaluate(()=>window.stoFast);
+      assert.equal(fast.spinnerStarted,motion!=='reduce','processing paints before actual formatting');
+      assert.equal(fast.visible,true,'status is inside the viewport');
+      assert.equal(fast.busy,'true');
+      assert.equal(await action.getAttribute('aria-busy'),null);
+      assert.equal(await page.locator('#stoDl').isVisible(),true);
+      assert.equal(await page.locator('.sto-result-mark').evaluate(e=>getComputedStyle(e).animationName),motion==='reduce'?'none':'stoMotionConfirm');
+      if(motion==='no-preference')await page.waitForFunction(()=>window.motionLog.includes('stoMotionConfirm'));
       await page.locator('#stoFile').setInputFiles(upload);
       await page.locator('#stoKind').waitFor();
       if(await page.locator('#kConfirm').isVisible())await page.locator('#kConfirm').click();
