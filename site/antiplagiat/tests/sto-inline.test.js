@@ -59,7 +59,18 @@ const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html
         const para=(text,heading=false)=>'<w:p>'+(heading?'<w:pPr><w:pStyle w:val="Heading1"/></w:pPr>':'')+'<w:r><w:t>'+text+'</w:t></w:r></w:p>';
         const content=Array.from({length:38},(_,i)=>para('Абзац '+(i+1)+' с текстом учебной работы. Исходные параметры, условия эксперимента и наблюдения учитывались в одинаковом порядке.')).join('');
         const table='<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid><w:tr><w:tc>'+para('Строка для проверки таблицы')+'</w:tc></w:tr></w:tbl>';
-        const f=await StoTools.docxFromBody(para('РЕФЕРАТ')+para('Введение',true)+content+table+para('Заключение',true)+para('Итоговые сведения для проверки.'));
+        const field=kind=>'<w:r><w:fldChar w:fldCharType="'+kind+'"/></w:r>';
+        const instruction=cmd=>'<w:r><w:instrText xml:space="preserve"> '+cmd+' </w:instrText></w:r>';
+        const link=(anchor,label)=>'<w:hyperlink w:anchor="'+anchor+'"><w:r><w:t>'+label+'</w:t></w:r></w:hyperlink>';
+        const row=(anchor,label,first,last)=>'<w:p>'+(first?field('begin')+instruction('TOC')+field('separate'):'')+
+          link(anchor,label).replace('</w:hyperlink>','<w:r><w:tab/></w:r>'+field('begin')+
+            instruction('PAGEREF '+anchor)+field('separate')+'<w:r><w:t>999</w:t></w:r>'+field('end')+'</w:hyperlink>')+
+          (last?field('end'):'')+'</w:p>';
+        const book=(id,anchor,title)=>para(title,true).replace('<w:r>', '<w:bookmarkStart w:id="'+id+'" w:name="'+anchor+'"/><w:r>').replace('</w:p>','<w:bookmarkEnd w:id="'+id+'"/></w:p>');
+        const toc=para('Оглавление')+row('customIntro','Введение',true,false)+row('customEnd','Заключение',false,true);
+        const f=await StoTools.docxFromBody(para('РЕФЕРАТ')+toc+book('7','customIntro','Введение')+
+          content+table+book('8','customEnd','Заключение')+para('Итоговые сведения для проверки.')+
+          '<w:p>'+link('customIntro','Перейти ко введению')+'</w:p>');
         return Array.from(new Uint8Array(await f.arrayBuffer()));
       });
       const upload=(name)=>p.locator('#stoFile').setInputFiles({name,mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:Buffer.from(sample)});
@@ -121,6 +132,23 @@ const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html
       assert.equal(await frame.locator('#zoom').getAttribute('aria-pressed'),'false');
       assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1));
 
+      const inlineToc=frame.locator('a.sto-print-toc');
+      assert.equal(await inlineToc.count(),2,'native cached field detects arbitrary bookmark names');
+      const targetPages=await inlineToc.evaluateAll(rows=>{
+        const pages=[...document.querySelectorAll('#pages .pagedjs_page')];
+        return rows.map(a=>{
+          const target=document.getElementById(a.getAttribute('href').slice(1));
+          const sheet=target.closest('.pagedjs_page');
+          return [pages.indexOf(sheet)+1,a.querySelector('.sto-print-toc-number').textContent];
+        });
+      });
+      assert.ok(targetPages.every(([actual,printed])=>actual>1&&String(actual)===printed),'TOC numbers match physical pages');
+      assert.equal(await frame.locator('a[href="#customIntro"]').count(),2);
+      assert.equal((await frame.locator('a[href="#customIntro"]:not(.sto-print-toc)').textContent()).replace(/\s+/g,' '),'Перейти ко введению','ordinary reference to same bookmark untouched');
+      for(let scan=0;scan<15 && !await inlineToc.last().isVisible();scan++) await frame.locator('#next').click();
+      await inlineToc.last().click();
+      assert.match(await current.textContent(),new RegExp('^'+targetPages[1][0]+' / '));
+
       // Enable just the local export mode while exercising the ordinary PDF button.
       await p.evaluate(()=>{PAY.on=false;});
       await p.locator('#stoPdf').click();
@@ -133,6 +161,9 @@ const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html
       const printFrame=p.frameLocator('dialog[open] iframe');
       await printFrame.locator('#print:enabled').waitFor({timeout:30000});
       assert.equal(await printing.isEnabled(),true);
+      const exportedNumbers=await printFrame.locator('a.sto-print-toc .sto-print-toc-number').allTextContents();
+      assert.deepEqual(exportedNumbers,targetPages.map(x=>String(x[0])),'print uses same resolved page labels');
+      assert.equal(await printFrame.locator('a.sto-print-toc').filter({hasText:'999'}).count(),0,'stale Word cache is not printed');
       await modal.getByRole('button',{name:'Закрыть PDF'}).click();
       await modal.waitFor({state:'detached'});
       assert.equal(await pager.isVisible(),true);
