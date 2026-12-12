@@ -168,6 +168,8 @@ for (plat, v), rel in best.items():
         items, note = extra_notes[(plat, v)]["items"], extra_notes[(plat, v)].get("note", "")
     if rel.get("archive"):
         entry = archive_notes[v]
+        if entry.get("date"):
+            rel["date"] = entry["date"]
         items, note = entry["items"], entry["note"]
         rel["pullRequest"] = f"https://github.com/{REPO}/pull/{entry['pr']}"
     if items is None and plat == "Mac" and v in notes["iPhone"]:
