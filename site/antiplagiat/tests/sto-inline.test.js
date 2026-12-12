@@ -161,8 +161,20 @@ const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html
       const printFrame=p.frameLocator('dialog[open] iframe');
       await printFrame.locator('#print:enabled').waitFor({timeout:30000});
       assert.equal(await printing.isEnabled(),true);
-      const exportedNumbers=await printFrame.locator('a.sto-print-toc .sto-print-toc-number').allTextContents();
-      assert.deepEqual(exportedNumbers,targetPages.map(x=>String(x[0])),'print uses same resolved page labels');
+      const printedTargets=await printFrame.locator('a.sto-print-toc').evaluateAll(rows=>{
+        const pages=[...document.querySelectorAll('#pages .pagedjs_page')];
+        return rows.map(a=>{
+          const id=a.getAttribute('href').slice(1);
+          const target=document.getElementById(id);
+          return [id,pages.indexOf(target?.closest('.pagedjs_page'))+1,
+            a.querySelector('.sto-print-toc-number')?.textContent];
+        });
+      });
+      // Validate each layout against its own physically laid-out sheets. The
+      // embedded preview and print dialog can differ across browser versions.
+      assert.deepEqual(printedTargets.map(x=>x[0]),['customIntro','customEnd'],'print preserves both bookmark destinations');
+      assert.ok(printedTargets.every(([,actual,label])=>actual>1&&String(actual)===label),
+        'printed labels match the actual PDF destination sheets');
       assert.equal(await printFrame.locator('a.sto-print-toc').filter({hasText:'999'}).count(),0,'stale Word cache is not printed');
       await modal.getByRole('button',{name:'Закрыть PDF'}).click();
       await modal.waitFor({state:'detached'});
