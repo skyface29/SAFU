@@ -1,0 +1,24 @@
+'use strict';
+const test=require('node:test');
+const assert=require('node:assert/strict');
+const {handle,memoryDb,resetSto}=require('../pulse.js')._test;
+test('admin reads two counters and fourteen dates as a single batch, not sixteen lookups',async t=>{
+  resetSto();
+  t.mock.method(Math,'random',()=>1);
+  process.env.ADMIN_TOKEN='fixture-sto';
+  t.after(()=>delete process.env.ADMIN_TOKEN);
+  const db=memoryDb(), now=Date.UTC(2026,11,8);
+  await db.setKv('sto.count','249');
+  await db.setKv('sto.fixed','0');
+  await db.setKv('sto.d.2026-12-08','{"n":1,"f":0,"k":{"laba":1}}');
+  const get=db.getKvMany.bind(db);
+  let calls=0;
+  db.getKvMany=async keys=>{calls++;assert.equal(keys.length,16);return get(keys);};
+  const [status,data]=await handle('GET',{}, {'x-admin-token':'fixture-sto'},db,now,{});
+  assert.equal(status,200);
+  assert.equal(calls,1);
+  assert.equal(data.sto.total,249);
+  assert.equal(data.sto.today.n,1);
+  assert.equal(data.sto.days.length,14);
+  assert.equal(data.sto.kinds.laba,1);
+});
