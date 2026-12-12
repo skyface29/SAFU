@@ -2,6 +2,7 @@
    Рисуется одним шейдером WebGL в уменьшенном разрешении (сцена мягкая, так дешевле для телефона).
    Нет WebGL или включено «уменьшить движение» — остаётся неподвижный фон из CSS. */
 (function () {
+  const run = () => {
   'use strict';
   const canvas = document.getElementById('scene');
   if (!canvas) return;
@@ -306,4 +307,7 @@ void main(){
     }
     requestAnimationFrame(loop);
   }
+  };
+  if ('requestIdleCallback' in window) requestIdleCallback(run,{timeout:850});
+  else requestAnimationFrame(() => setTimeout(run,100));
 })();
