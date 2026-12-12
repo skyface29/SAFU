@@ -596,6 +596,82 @@ const TAB = /^(таблица|табл\.)\s*(?:№\s*)?([А-ЯЁA-Z]?\.?\s?\d+(?
 const MONO = /courier|consolas|mono|menlo|lucida console|source code/i;
 /** Последняя строка титула: «Архангельск 2026», «Северодвинск, 2025 г.» */
 const CITY_YEAR = /^[А-ЯЁ][а-яё-]+,?\s+(?:19|20)\d\d(?:\s*г\.?)?$/;
+// Some educational covers put their institution and title in paragraphs
+// and use standalone sign-off lines or a narrow sign-off table. A generic name
+// such as «Учебная лаборатория» is not enough on its own: require both
+// roles, the cover layout, the city/year, and a real page boundary before
+// the first structural heading. Ambiguous material must never be dropped.
+function mixedEducationalCover(body, B, firstStruct) {
+  if (firstStruct < 0 || firstStruct > 22) return null;
+  const workTitleClue = /^(?:курсовая работа|курсовой проект|реферат|эссе|контрольная работа|(?:лабораторная|практическая) работа|доклад|расч[её]тно-графическая работа|отч[её]т)(?=[\s:.№]|$)/iu;
+  const text = b => paraText(b).replace(/\s+/gu, ' ').trim();
+  const front = B.slice(0, firstStruct);
+  const pageBreak = b => b.localName === 'p' && !text(b) &&
+    [...b.getElementsByTagNameNS(W, 'br')].some(e => attr(e, 'type') === 'page');
+  const pageBefore = b => {
+    const br = kid(kid(b, 'pPr'), 'pageBreakBefore');
+    return !!br && !['0', 'false', 'off'].includes(attr(br, 'val'));
+  };
+  const br = front.findIndex(pageBreak);
+  if (br < 0 && !pageBefore(B[firstStruct])) return null;
+  const prefix = front.slice(0, br < 0 ? undefined : br);
+  // Reject fields, links, notes and any drawing or embedded academic content,
+  // even if their visible text happens to look like cover metadata.
+  if (prefix.some(b => b.parentNode !== body || hasDrawing(b) || hasMath(b) ||
+      ['fldChar', 'fldSimple', 'instrText', 'hyperlink', 'bookmarkStart', 'commentRangeStart',
+        'footnoteReference', 'endnoteReference', 'sectPr', 'ins', 'del']
+        .some(k => b.getElementsByTagNameNS(W, k).length))) return null;
+  const tables = prefix.filter(b => b.localName === 'tbl');
+  if (tables.length > 1) return null;
+  const student = /^выполнил(?:а|и)?\s*:\s*\S/iu;
+  const reviewer = /^(?:проверил(?:а|и)?|руководитель|преподаватель)\s*:\s*\S/iu;
+  const extra = /^(?:учебная\s+)?(?:группа|курс|шифр)\s*[:№]\s*[-\p{L}\p{N}. ]+$/iu;
+  const known = t => t.length <= 100 && [student, reviewer, extra].some(re => re.test(t));
+  let forms, ti, stop;
+  if (tables.length) {
+    const tbl = tables[0], rows = kids(tbl, 'tr');
+    if (rows.length < 1 || rows.length > 4 || tbl.getElementsByTagNameNS(W, 'tbl').length ||
+        rows.some(r => !kids(r, 'tc').length || kids(r, 'tc').length > 2)) return null;
+    ti = prefix.indexOf(tbl);
+    stop = ti + 1;
+    forms = [...tbl.getElementsByTagNameNS(W, 'p')].flatMap(p =>
+      ownRuns(p).flatMap(r => kids(r)).map(c => c.localName === 't' ? c.textContent :
+        ['br', 'cr'].includes(c.localName) ? '\n' : '').join('').split('\n'))
+      .map(t => t.trim()).filter(Boolean);
+  } else {
+    ti = prefix.findIndex(b => student.test(text(b)));
+    if (ti < 0) return null;
+    stop = ti;
+    while (stop < prefix.length && (!text(prefix[stop]) || known(text(prefix[stop])))) stop++;
+    forms = prefix.slice(ti, stop).map(text).filter(Boolean);
+  }
+  if (!forms.some(t => student.test(t)) || !forms.some(t => reviewer.test(t)) ||
+      forms.length > 8 || forms.some(t => !known(t))) return null;
+  const textBlock = (from, to) => prefix.slice(from, to).filter(b => text(b));
+  const centered = b => attr(kid(kid(b, 'pPr'), 'jc'), 'val') === 'center';
+  const centeredCity = b => {
+    const frame = kid(kid(b, 'pPr'), 'framePr');
+    return centered(b) || (attr(frame, 'xAlign') === 'center' && attr(frame, 'yAlign') === 'bottom');
+  };
+  const lead = textBlock(0, ti);
+  if (lead.length < 3 || lead.length > 7 || lead.some(b => !centered(b) || text(b).length > 140) ||
+      !/^(?:учебная лаборатория|образовательн[^ ]* учреждение|институт|колледж|техникум|академия)(?=\s|$)/iu.test(text(lead[0])) ||
+      !lead.slice(1).some(b => workTitleClue.test(text(b)))) return null;
+  const tail = textBlock(stop);
+  const last = tail[tail.length - 1];
+  if (!last || !centeredCity(last) || !CITY_YEAR.test(text(last)) || tail.length > 2 ||
+      tail.slice(0, -1).some(b => !centered(b) ||
+        !/^демонстрационная работа на (?:синтетических|учебных) данных$/iu.test(text(b)))) return null;
+  const kind = lead.findIndex((b, i) => i > 0 && workTitleClue.test(text(b)));
+  const candidate = text(lead[kind+1] || lead[kind]);
+  const topic = !workTitleClue.test(candidate) && !/^(?:выполнил|проверил|по\s+(?:дисциплине|курсу)|группа|курс\s*[:№])/iu.test(candidate) &&
+    candidate.length >= 8 ? candidate : '';
+  const group = forms.find(t => /^(?:учебная\s+)?группа\s*[:№]/iu.test(t))?.replace(/^(?:учебная\s+)?группа\s*[:№]\s*/iu, '') || '';
+  // A hard break belongs to the confirmed title. Text after it, even
+  // before a structural heading, belongs to the manuscript.
+  return { end: br < 0 ? firstStruct : br + 1, topic, group };
+}
+
 const BIBLIKE = /(https?:\/\/|www\.|\bURL\b|режим доступа|дата обращения|\bISBN\b|\bDOI\b|№\s*\d+-ФЗ|(?:^|\s)(от|изд\.?)\s+\d{2}\.\d{2}\.\d{4}|\[электронный ресурс\]|\s\/\/\s|\.\s*[–-]\s*\d{4}\.|:\s*[А-ЯЁA-Z][\p{L}-]+,\s*\d{4}|\d+\s*с\.\s*$)/iu;
 
 function buildStyles(stylesDoc) {
@@ -617,6 +693,118 @@ function buildStyles(stylesDoc) {
 }
 
 /* ============================ главное ============================ */
+function automaticContents(body) {
+  // Word caches a TOC as a complex field spanning many paragraphs; no TOC
+  // instruction is repeated on most of those lines. Only accept a bounded
+  // field, so a missing end marker never consumes the rest of the document.
+  const B = blocks(body);
+  const tocCommand = value => /^\s*TOC(?:\s|$)/i.test(value);
+  const tocFieldAt = new Uint8Array(B.length), tocGalleryAt = new Uint8Array(B.length);
+  const tocRanges = new Int32Array(B.length + 1);
+  const tocGallery = new WeakMap(), fieldStack = [], possibleUnclosed = [];
+  let found = false, damaged = false, repaired = 0;
+  B.forEach((p, i) => {
+    if (p.localName !== 'p') { fieldStack.length = 0; return; }
+    for (let a = p.parentNode; a && a !== body; a = a.parentNode) {
+      if (a.namespaceURI !== W || a.localName !== 'sdt') continue;
+      if (!tocGallery.has(a)) {
+        const part = kid(kid(a,'sdtPr'),'docPartObj');
+        tocGallery.set(a, /Table of Contents/i.test(attr(kid(part,'docPartGallery'),'val') || ''));
+      }
+      if (tocGallery.get(a)) { tocGalleryAt[i] = 1; found = true; break; }
+    }
+    const walk = p.ownerDocument.createTreeWalker(p, 1, {acceptNode: n =>
+      (n.namespaceURI === W && ['p', 'pPr', 'txbxContent', 'del', 'moveFrom'].includes(n.localName)) ? 2 : 1});
+    for (let n = walk.nextNode(); n; n = walk.nextNode()) {
+      if (n.namespaceURI !== W) continue;
+      if (n.localName === 'fldSimple') {
+        if (tocCommand(attr(n, 'instr') || '')) { found = true; tocFieldAt[i] = 1; }
+      } else if (n.localName === 'instrText') {
+        const f = fieldStack[fieldStack.length - 1];
+        if (f && !f.separated && f.command.length < 256) f.command += n.textContent.slice(0, 256 - f.command.length);
+      } else if (n.localName === 'fldChar') {
+        const type = attr(n, 'fldCharType');
+        if (type === 'begin') fieldStack.push({ start: i, command: '', separated: false });
+        else if (type === 'separate' && fieldStack.length) {
+          const f = fieldStack[fieldStack.length - 1];
+          if (!f.separated && fieldStack.length === 1 && tocCommand(f.command)) possibleUnclosed.push(f);
+          f.separated = true;
+        }
+        else if (type === 'end' && fieldStack.length) {
+          const f = fieldStack.pop(); f.closed = true;
+          if (tocCommand(f.command)) {
+            found = true;
+            if (f.separated) { tocRanges[f.start]++; tocRanges[i + 1]--; }
+            else tocFieldAt[f.start] = 1; // Word has not stored the result yet
+          }
+        }
+      }
+    }
+  });
+  // Some exported reports omit the closing marker. Recover only a genuine
+  // titled TOC followed by consecutive internal links to document bookmarks and
+  // an unmistakable bookmarked body heading. Do not repair ambiguous fields.
+  const unclosed = possibleUnclosed.filter(f => !f.closed);
+  if (unclosed.length) {
+    found = true; // do not insert a duplicate over the available cached result
+    const bookmarks = new Map();
+    B.forEach((p, i) => {
+      if (p.localName !== 'p') return;
+      for (const bm of p.getElementsByTagNameNS(W, 'bookmarkStart')) {
+        const name = attr(bm, 'name');
+        if (name) bookmarks.set(name, { node: bm, index: i });
+      }
+    });
+    for (const f of unclosed) {
+      const start = f.start, scope = B[start].parentNode;
+      let h = start - 1;
+      while (h >= Math.max(0, start - 2) && B[h].localName === 'p' && !paraText(B[h]).trim() && !hasDrawing(B[h]) && !hasMath(B[h])) h--;
+      const named = h >= Math.max(0, start - 2) && B[h].localName === 'p' && B[h].parentNode === scope &&
+        isTocName(structName(paraText(B[h]).trim(), paraText(B[h], true)));
+      let last = start, linked = 0;
+      const used = new Set();
+      for (let i = start; i < Math.min(start + 300, B.length); i++) {
+        const p = B[i];
+        if (p.localName !== 'p' || p.parentNode !== scope || hasDrawing(p) || hasMath(p) || kid(kid(p, 'pPr'), 'sectPr')) break;
+        const links = [...p.getElementsByTagNameNS(W, 'hyperlink')];
+        if (!links.length && i === start && !paraText(p).trim()) continue;
+        if (!links.length || links.some(a => !bookmarks.has(attr(a, 'anchor'))) ||
+            ownTexts(p).some(t => t.textContent.trim() && !links.some(a => a.contains(t)))) break;
+        // A broken nested field makes the intended position of the final
+        // marker ambiguous; leave the original intact in that case.
+        let level = 0, nestedUnbalanced = false;
+        for (const ch of p.getElementsByTagNameNS(W, 'fldChar')) {
+          const type = attr(ch, 'fldCharType');
+          if (type === 'begin') level++;
+          if (type === 'end' && --level < 0) nestedUnbalanced = true;
+        }
+        if (nestedUnbalanced || level !== (i === start ? 1 : 0)) break;
+        links.forEach(a => used.add(attr(a, 'anchor')));
+        last = i; linked++;
+      }
+      let next = last + 1;
+      while (next < Math.min(last + 4, B.length) && B[next].localName === 'p' && B[next].parentNode === scope &&
+        !paraText(B[next]).trim() && !kid(kid(B[next], 'pPr'), 'sectPr') && !hasDrawing(B[next]) && !hasMath(B[next]) &&
+        !B[next].getElementsByTagNameNS(W, 'fldChar').length && !B[next].getElementsByTagNameNS(W, 'bookmarkStart').length) next++;
+      const head = B[next], recognized = head?.localName === 'p' && head.parentNode === scope &&
+        (structName(paraText(head).trim(), paraText(head, true)) ||
+          /^(?:Heading|Заголовок)\s*[1-3]$/i.test(attr(kid(kid(head,'pPr'),'pStyle'),'val') || ''));
+      if (named && linked >= 2 && recognized && [...used].some(name => bookmarks.get(name).index === next) &&
+          [...used].every(name => bookmarks.get(name).index >= next)) {
+        const p = B[last]; p.appendChild(fld(p.ownerDocument, 'end'));
+        tocRanges[start]++; tocRanges[last + 1]--; repaired++;
+      } else {
+        damaged = true;
+        tocFieldAt[start] = 1; // keep the instruction, without protecting intervening prose
+      }
+    }
+  }
+  for (let i = 0, depth = 0; i < B.length; i++) { depth += tocRanges[i]; if (depth > 0) tocFieldAt[i] = 1; }
+  const fields = new WeakSet(), galleries = new WeakSet();
+  B.forEach((b, i) => { if (tocFieldAt[i]) fields.add(b); if (tocGalleryAt[i]) galleries.add(b); });
+  return { fields, found, damaged, repaired, has: p => fields.has(p) || galleries.has(p) };
+}
+
 /* --------- склейка строк, разорванных при переводе из PDF (до распознавания) --------- */
 const plainPara = p => p.localName === 'p' && !hasDrawing(p) && !hasMath(p) && !p.getElementsByTagNameNS(W, 'fldChar').length &&
   !p.getElementsByTagNameNS(W, 'instrText').length && !p.getElementsByTagNameNS(W, 'txbxContent').length && !p.getElementsByTagNameNS(W, 'fldSimple').length &&
@@ -641,11 +829,11 @@ function adjacentVisual(B,index,step) {
   }
   return null;
 }
-function repairCaptionOrder(body) {
+function repairCaptionOrder(body, protectedBlock = () => false) {
   const B=blocks(body), claims=new Map(), fixed={figures:0,tables:0};
   for(let i=0;i<B.length;i++){
     const p=B[i];
-    if(!plainPara(p)||annotation(p)||ownRuns(p).some(r=>kids(r).some(x=>
+    if(protectedBlock(p)||!plainPara(p)||annotation(p)||ownRuns(p).some(r=>kids(r).some(x=>
       x.namespaceURI!==W || !['rPr','t','tab','br','noBreakHyphen','lastRenderedPageBreak'].includes(x.localName)))) continue;
     const text=paraText(p).replace(/\s+/gu,' ').trim();
     if(text.length>260 || !CAPTION_DELIMITER.test(text)) continue;
@@ -694,11 +882,11 @@ function splitParaAt(p, off) {
 }
 /** Склеивает строки-абзацы и разрывы строк из PDF; разделяет «6.3. … 6.4. …», слитые конвертером в один абзац.
     Включается, только если документ явно собран из PDF: таких разорванных мест несколько. Возвращает число правок. */
-function unwrapPdf(body) {
+function unwrapPdf(body, protectedBlock = () => false) {
   const B = blocks(body).filter(b => b.localName === 'p');
   const text = p => paraText(p).replace(/\s+/g, ' ').trim();
   const nextEl = a => { let n = a.nextSibling; while (n && (n.nodeType !== 1 || ['bookmarkStart', 'bookmarkEnd', 'proofErr', 'permStart', 'permEnd'].includes(n.localName))) n = n.nextSibling; return n; };
-  const pairOk = (a, b) => plainPara(a) && plainPara(b) && nextEl(a) === b &&
+  const pairOk = (a, b) => !protectedBlock(a) && !protectedBlock(b) && plainPara(a) && plainPara(b) && nextEl(a) === b &&
     !kid(kid(b, 'pPr'), 'numPr') && pStyleOf(a) === pStyleOf(b) && jcOf(a) !== 'center' && jcOf(b) !== 'center' && (boldOf(a) > .6) === (boldOf(b) > .6);
   let pairs = 0, nonEmpty = 0, brs = 0;
   for (let i = 0; i < B.length; i++) {
@@ -710,7 +898,7 @@ function unwrapPdf(body) {
   let fixes = 0;
   // 1) разрывы строки внутри абзаца: «… в Российской<br/>Федерации» → пробел
   for (const p of B) {
-    if (!plainPara(p)) continue;
+    if (protectedBlock(p) || !plainPara(p)) continue;
     for (const br of [...p.getElementsByTagNameNS(W, 'br')]) {
       if (attr(br, 'type') === 'page' || attr(br, 'type') === 'column') continue;
       const all = paraText(p), r = br.parentNode;
@@ -740,7 +928,7 @@ function unwrapPdf(body) {
   }
   // 3) «6.3. Заполните… 6.4. Проверьте…» в одном абзаце → по абзацу на пункт
   for (const p of blocks(body).filter(b => b.localName === 'p')) {
-    if (!plainPara(p) || p.getElementsByTagNameNS(W, 'tab').length || [...p.getElementsByTagNameNS(W, 'br')].length) continue;
+    if (protectedBlock(p) || !plainPara(p) || p.getElementsByTagNameNS(W, 'tab').length || [...p.getElementsByTagNameNS(W, 'br')].length) continue;
     let q = p;
     for (let guard = 0; guard < 30; guard++) {
       const s = paraText(q), m0 = /^\s*(\d{1,2})\.(\d{1,2})\.?\s/.exec(s); if (!m0) break;
@@ -812,12 +1000,15 @@ async function formatOnce(buf, opts) {
   const notes = [];
 
   /* ---------- 0. строки из PDF и шапка работы ---------- */
-  if (opts.unwrap !== false) stats.unwrap = unwrapPdf(body);
+  const automaticTocBlocks = automaticContents(body);
+  if (automaticTocBlocks.damaged) notes.push('В исходном оглавлении не закрыто поле Word. Автоматически заменять его небезопасно: проверь и обнови оглавление в Word.');
+  if (automaticTocBlocks.repaired) stats.tocFieldRepaired = automaticTocBlocks.repaired;
+  if (opts.unwrap !== false) stats.unwrap = unwrapPdf(body, automaticTocBlocks.has);
   // титульный лист собран сайтом из шапки «Практическая работа №10 / тема» — сама шапка в тексте больше не нужна
   if (opts.titleXml && opts.dropHeader) { const hp = headerParas(blocks(body)); for (const p of hp) p.parentNode.removeChild(p); stats.headerDropped = hp.length; }
 
   if(prof.id==='safu') {
-    const repaired=repairCaptionOrder(body);
+    const repaired=repairCaptionOrder(body, automaticTocBlocks.has);
     stats.figMoved=repaired.figures;
     stats.tabMoved=repaired.tables;
   }
@@ -841,7 +1032,7 @@ async function formatOnce(buf, opts) {
   };
   const monoShare = p => { let m = 0, all = 0; for (const r of ownRuns(p)) { const n = kids(r, 't').reduce((s, t) => s + t.textContent.length, 0); all += n; const f = kid(kid(r, 'rPr'), 'rFonts'); if (f && MONO.test((attr(f, 'ascii') || '') + (attr(f, 'hAnsi') || ''))) m += n; } return all ? m / all : 0; };
 
-  let tocField = false;
+  let tocField = automaticTocBlocks.found;
   /* «РЕФЕРАТ» на титульном листе — это вид работы, а не структурный элемент: после него идёт «на тему…», а не текст */
   const titleWord = (name, i) => {
     if (!['реферат', 'аннотация', 'abstract'].includes(name)) return false;
@@ -859,11 +1050,10 @@ async function formatOnce(buf, opts) {
   B.forEach((b, i) => {
     if (b.localName === 'tbl') { info.set(b, { kind: 'table' }); return; }
     const raw = paraText(b, true), text = raw.replace(/\s+/g, ' ').trim();
-    const instr = [...b.getElementsByTagNameNS(W, 'instrText')].map(x => x.textContent).join('');
-    const inToc = /\bTOC\b/.test(instr) || (() => { for (let a = b.parentNode; a && a !== body; a = a.parentNode) if (a.localName === 'sdt') { const g = a.getElementsByTagNameNS(W, 'docPartGallery')[0]; if (g && /Table of Contents/i.test(attr(g, 'val') || '')) return true; } return false; })();
-    if (inToc) tocField = true;
-    const x = { kind: 'body', text, raw };
-    if (!text) x.kind = hasDrawing(b) ? 'figure' : hasMath(b) ? 'formula' : 'empty';
+    const automaticToc = automaticTocBlocks.has(b);
+    const x = { kind: 'body', text, raw, automaticToc };
+    if (automaticToc && (automaticTocBlocks.fields.has(b) || !isTocName(structName(text, raw)))) x.kind = 'tocline';
+    else if (!text) x.kind = hasDrawing(b) ? 'figure' : hasMath(b) ? 'formula' : 'empty';
     else if (hasDrawing(b) && text.length < 4) x.kind = 'figure';
     else if (hasMath(b) && text.replace(/\(\s*[\dА-ЯA-Z.]+\s*\)/g, '').trim().length < 4) x.kind = 'formula';
     else if (structName(text, raw) && !titleWord(structName(text, raw), i)) { x.kind = 'struct'; x.name = structName(text, raw); }
@@ -986,10 +1176,14 @@ async function formatOnce(buf, opts) {
       b.localName !== 'p' || hasDrawing(b) || hasMath(b) ||
       titleClues[possibleTableCover + i + 1].some(t => t && !knownCoverMetadata(t))))
   );
+  const mixedCover = opts.titleXml && mixedEducationalCover(body, B, firstStruct);
   // Keep the cover boundary separately from the numbering boundary: a malformed
   // manual contents page may not be recognized as the start of numbering.
   let coverAnchor = cityAt >= 0 && (institution || namedCover) ? sourceFront[cityAt] : null;
-  if (opts.titleXml && titleEnd > 0) {
+  if (mixedCover) {
+    titleEnd = mixedCover.end;
+    coverAnchor = B[titleEnd - 1];
+  } else if (opts.titleXml && titleEnd > 0) {
     if (!(institution || namedCover) || (!coverAnchor && authorAt < 0)) {
       titleEnd = 0;
       notes.push('Старый титульный блок не опознан однозначно: вводный текст сохранён после нового титульного листа.');
@@ -1032,10 +1226,17 @@ async function formatOnce(buf, opts) {
       }
     }
   }
-  let zone = 'title';
+  // An automatic TOC can exist without its own visible heading. Never
+  // consider it part of the preceding cover, and stop at the matched end.
+  const firstAutomaticToc = B.findIndex(b => info.get(b)?.automaticToc);
+  if (firstAutomaticToc !== -1) titleEnd = Math.min(titleEnd, firstAutomaticToc);
+  let zone = 'title', precedingAutomaticToc = false;
   B.forEach((b, i) => {
     const x = info.get(b);
     if (i >= titleEnd && zone === 'title') zone = 'main';
+    if (precedingAutomaticToc && !x.automaticToc) zone = 'main';
+    precedingAutomaticToc = x.automaticToc;
+    if (x.automaticToc && x.kind === 'tocline') { x.zone = zone = 'toc'; return; }
     if (x.kind === 'struct') zone = isTocName(x.name) ? 'toc' : isBibName(x.name) ? 'bib' : 'main';
     else if (x.kind === 'appendix') zone = 'appx';
     else if (x.kind === 'head' && zone === 'toc' && !/\t|\.{3,}|…|\d$/.test(x.raw)) zone = 'main';
@@ -1253,6 +1454,7 @@ async function formatOnce(buf, opts) {
       case 'tocline': {
         stats.toc = true;
         drop(pPr, 'numPr', 'outlineLvl');
+        if (x.automaticToc) drop(pPr, 'pageBreakBefore');
         { const st = attr(kid(pPr, 'pStyle'), 'val'); if (st && St.map.get(st) && St.map.get(st).level) drop(pPr, 'pStyle'); }
         if (!tocField || !b.getElementsByTagNameNS(W, 'hyperlink').length) setIndent(pPr, 0, /^\s*\d+\.\d+/.test(x.text || '') ? prof.indent : 0);
         setSpacing(pPr, 0, 0, prof.line);
@@ -1392,8 +1594,7 @@ async function formatOnce(buf, opts) {
         const b = B[k], x = info.get(b);
         if (!x || x.zone !== 'toc' || !['tocline', 'empty', 'body'].includes(x.kind)) break;
         // настоящее оглавление — поле TOC или ссылки на закладки _Toc; любое другое поле (страница, дата) — не признак
-        const fi = [...b.getElementsByTagNameNS(W, 'instrText')].map(e => e.textContent).join('') + [...b.getElementsByTagNameNS(W, 'fldSimple')].map(e => attr(e, 'instr') || '').join('');
-        if (/\bTOC\b/.test(fi) || [...b.getElementsByTagNameNS(W, 'hyperlink')].some(e => /^_Toc/.test(attr(e, 'anchor') || ''))) { field = true; break; }
+        if (x.automaticToc || [...b.getElementsByTagNameNS(W, 'hyperlink')].some(e => /^_Toc/.test(attr(e, 'anchor') || ''))) { field = true; break; }
         if (x.text && !/\t|\.{3,}|…|\d\s*$/.test(x.raw)) break;
         lines.push(b);
       }
@@ -2015,6 +2216,13 @@ async function readTitle(buf) {
       if (/^[«"“„].{8,}[»"”]$/.test(lines[k + 1])) d.topic = clean(lines[k + 1]);
     }
   }
+  const coverBlocks = blocks(body);
+  const cover = mixedEducationalCover(body, coverBlocks, coverBlocks.findIndex(b => b.localName === 'p' &&
+    /^(?:содержание|оглавление|введение)\.?$/iu.test(paraText(b).trim())));
+  if (cover) {
+    if (!d.topic && cover.topic) d.topic = clean(cover.topic);
+    if (!d.group && cover.group) d.group = cover.group;
+  }
   if (!d.discipline) d.discipline = after(/^дисциплина(?![а-яёА-ЯЁA-Za-z])/i, /тем|выполнил|студент/i);
   const sch = lines.find(l => /^(высшая\s+\S*\s*школа|высшая школа|институт|колледж|филиал)/i.test(l) && l.length < 140); if (sch) d.school = sch.replace(/\s*\(.*$/, '');
   const FIO = /([А-ЯЁ][а-яё]+(?:-[А-ЯЁ][а-яё]+)?)\s+(?:([А-ЯЁ][а-яё]+)\s+([А-ЯЁ][а-яё]+(?:вич|вна|ична|оглы|кызы))|([А-ЯЁ])\.\s?([А-ЯЁ])\.?)/;
@@ -2023,7 +2231,7 @@ async function readTitle(buf) {
   const iStud = lines.findIndex(l => /выполнил|обучающ|студент(ка)?(?![а-яёА-ЯЁA-Za-z])|автор/i.test(l));
   const iTeach = lines.findIndex(l => /проверил|руководител|преподавател|принял/i.test(l));
   if (iStud >= 0) {
-    for (let i = iStud; i < Math.min(lines.length, iStud + 4) && (iTeach < 0 || i < iTeach || i === iStud); i++) { const f = fioFrom(lines[i].replace(/^.*?(выполнил[аи]?|студент(ка)?|обучающ\S*)\s*:?/i, '')); if (f) { d.student = f; break; } }
+    for (let i = iStud; i < Math.min(lines.length, iStud + 4) && (iTeach < 0 || i < iTeach || i === iStud); i++) { const f = fioFrom(lines[i].replace(/^(?:выполнил[аи]?(?:\s+обучающ\S+)?|студент(?:ка)?|обучающ\S*)\s*(?::\s*|$)/i, '')); if (f) { d.student = f; break; } }
     if (/выполнила|обучающаяся|студентка/i.test(lines[iStud])) d.gender = 'f';
   }
   // пол — по отчеству, а без него по «выполнил»: иначе на титул попадал пол, сохранённый в браузере с прошлой работы
@@ -2036,13 +2244,17 @@ async function readTitle(buf) {
   if (!d.gender && iStud >= 0 && /выполнил(?![а-яё])|обучающийся|студент(?![а-яё])/i.test(lines[iStud])) d.gender = 'm';
   if (iTeach >= 0) {
     for (let i = iTeach; i < Math.min(lines.length, iTeach + 3); i++) {
-      const raw = lines[i].replace(/^.*?(проверил[аи]?|руководитель( практики)?( от университета)?|научный руководитель|преподаватель|принял[аи]?)\s*:?\s*/i, '');
+      const raw = lines[i].replace(/^(?:проверил[аи]?|руководитель(?: практики)?(?: от университета)?|научный руководитель|преподаватель|принял[аи]?)\s*(?::\s*|$)/i, '');
       const f = fioFrom(raw);
-      if (f) { const rank = (raw.match(/(профессор|доцент|ст(арший|\.)\s*преподаватель|преподаватель|ассистент|канд\.[^,]*наук|д-р[^,]*наук|к\.\s?\S+\.?\s?н\.|д\.\s?\S+\.?\s?н\.)/gi) || []).join(', '); d.teacher = f + (rank ? ', ' + rank : ''); break; }
+      if (f) { const rank = (raw.replace(FIO, '').replace(FIO2, '').match(/(профессор|доцент|ст(арший|\.)\s*преподаватель|преподаватель|ассистент|канд\.[^,]*наук|д-р[^,]*наук|к\.\s?\S+\.?\s?н\.|д\.\s?\S+\.?\s?н\.)/gi) || []).join(', '); d.teacher = f + (rank ? ', ' + rank : ''); break; }
     }
   }
   let m;
-  if ((m = /групп[аы]\s*[:№]?\s*(\d{4,7})/i.exec(all))) d.group = m[1];
+  // Generated title pages keep their group on its own labeled line. Do not lose
+  // a letter/digit code when a formatted file is opened for a second pass.
+  const explicitGroup = lines.map(l => /^(?:учебная\s+)?группа\s*[:№]\s*([\p{L}\d]+(?:[-.][\p{L}\d]+){0,3})$/iu.exec(l)?.[1]).find(v => v && v.length <= 24 && /\d/.test(v));
+  if (explicitGroup) d.group = explicitGroup;
+  else if ((m = /групп[аы]\s*[:№]?\s*(\d{4,7})/i.exec(all))) d.group = m[1];
   if ((m = /(\d)\s*-?\s*(?:го\s*)?курса?(?![а-яёА-ЯЁA-Za-z])/i.exec(all) || /курс\s*:?\s*(\d)(?![а-яёА-ЯЁA-Za-z])/i.exec(all))) d.course = m[1];
   if ((m = /(?<![\d.])(\d{2}\.\d{2}\.\d{2})(?![\d.])\s*[«"]?([А-ЯЁа-яё][^»"\n]*)/.exec(all))) d.direction = (m[1] + ' ' + m[2].replace(/[»"]/g, '')).trim();
   if ((m = /(?:архангельск|северодвинск|коряжма)[\s,]*((?:19|20)\d\d)/i.exec(all))) d.year = m[1];
