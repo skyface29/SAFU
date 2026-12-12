@@ -1,0 +1,149 @@
+name: Publish iPhone 20.24 and 20.25
+on:
+  push:
+    branches: [release/iphone-archive-20-24-25]
+permissions:
+  actions: read
+  contents: write
+concurrency:
+  group: iphone-archive-20-24-25
+  cancel-in-progress: false
+jobs:
+  archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - name: Verify the two Actions artifacts and publish public prereleases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import hashlib
+          import json
+          import os
+          import pathlib
+          import plistlib
+          import struct
+          import subprocess
+          import tempfile
+          import zipfile
+          
+          repo = 'skyface29/SAFU'
+          assert os.environ['GITHUB_REPOSITORY'] == repo
+          data = [
+            {
+              "v": "20.24",
+              "build": 175,
+              "pr": 122,
+              "sha": "eed66e3c052fe6f4078a4b45adbd56ffe4fba39b",
+              "run": 48721249081,
+              "artifact": 16490573872,
+              "name": "arktika-iphone-20.24-175-unsigned",
+              "digest": "sha256:b8cc07d465b8b51ad965f7a8acb4d08699342bfb5fc244ea2514bc1fc4b15df1",
+              "notes": [
+                "Айсберг открывает системные «Файлы» для выбора DOCX и PDF. Если файл не удаётся прочитать, приложение показывает ошибку вместо ожидания.",
+                "На холодном запуске снежинка вращается, если в iOS не включено «Уменьшение движения».",
+                "Свайпы по расписанию и стопка подгрупп сохранены. На главной перетаскивание блоков включается только в режиме редактирования."
+              ]
+            },
+            {
+              "v": "20.25",
+              "build": 176,
+              "pr": 143,
+              "sha": "953b64290a8035eea8c45f888d0f14505ed5cb56",
+              "run": 48945051718,
+              "artifact": 16603869412,
+              "name": "arktika-iphone-20.25-176-unsigned",
+              "digest": "sha256:904085f4b46ffd346380839b2cdc9121265e7a671b0fead8bda6d1ea4eb9c04c",
+              "notes": [
+                "Возвращён однократный пружинный поворот снежинки как в 20.22. При включённом «Уменьшении движения» заставка не вращается.",
+                "Sakai, почта САФУ и Р7-Офис получают подсказки для системного автозаполнения iOS на своих точных HTTPS-доменах. Арктика не читает и не сохраняет пароль.",
+                "Системный выбор DOCX и PDF в Айсберге сохранён."
+              ]
+            }
+          ]
+          
+          def run(*cmd):
+              return subprocess.check_output(cmd, text=True).strip()
+          
+          def api(path):
+              return json.loads(run('gh', 'api', f'repos/{repo}/{path}'))
+          
+          def verifies_ipa(file, ver, build):
+              with zipfile.ZipFile(file) as ipa:
+                  assert ipa.testzip() is None
+                  info = plistlib.loads(ipa.read('Payload/SAFU.app/Info.plist'))
+                  assert info['CFBundleShortVersionString'] == ver
+                  assert str(info['CFBundleVersion']) == str(build)
+                  exe = ipa.read('Payload/SAFU.app/' + info['CFBundleExecutable'])
+                  assert exe[:4] == b'\xcf\xfa\xed\xfe'
+                  assert struct.unpack_from('<I', exe, 4)[0] == 0x0100000C
+                  assert 'Payload/SAFU.app/_CodeSignature/CodeResources' not in ipa.namelist()
+                  assert 'Payload/SAFU.app/embedded.mobileprovision' not in ipa.namelist()
+          
+          existing = {r['tag_name']:r for page in json.loads(run('gh','api','--paginate','--slurp',f'repos/{repo}/releases?per_page=100')) for r in page}
+          with tempfile.TemporaryDirectory() as d:
+              pending = []
+              for a in data:
+                  v, b, run_id, artifact, sha = (a[k] for k in ('v','build','run','artifact','sha'))
+                  pr = api(f"pulls/{a['pr']}")
+                  source = api(f'actions/runs/{run_id}')
+                  target = api(f'actions/artifacts/{artifact}')
+                  assert pr['head']['sha'] == sha and pr['head']['repo']['full_name'] == repo
+                  assert source['head_sha'] == sha and source['conclusion'] == 'success'
+                  assert source['path'] == f".github/workflows/ios-{v.replace('.', '-')}-check.yml"
+                  assert not target['expired'] and target['name'] == a['name'] and target['digest'] == a['digest']
+                  assert target['workflow_run']['id'] == run_id and target['workflow_run']['head_sha'] == sha
+                  tag = f'build-archive-{v}'
+                  asset = f'Arktika-{v}-{b}-unsigned.ipa'
+                  if tag in existing:
+                      r = existing[tag]
+                      assert not r['draft'] and r['prerelease'] and r['target_commitish'] == sha
+                      assert [x['name'] for x in r['assets']] == [asset]
+                      continue
+                  assert not run('git', 'ls-remote', '--tags', f'https://github.com/{repo}.git', f'refs/tags/{tag}')
+                  z = pathlib.Path(d) / f'{v}.zip'
+                  with z.open('wb') as out:
+                      subprocess.run(['gh','api',f'repos/{repo}/actions/artifacts/{artifact}/zip'], stdout=out, check=True)
+                  assert f'sha256:{hashlib.sha256(z.read_bytes()).hexdigest()}' == a['digest']
+                  p = pathlib.Path(d) / asset
+                  with zipfile.ZipFile(z) as outer:
+                      members = outer.namelist()
+                      assert len(members) == 1 and members[0].lower().endswith('.ipa') and outer.testzip() is None
+                      p.write_bytes(outer.read(members[0]))
+                  verifies_ipa(p, v, b)
+                  if v == '20.25':
+                      assert hashlib.sha256(p.read_bytes()).hexdigest() == '3ec43f6591e354641a26a251947d17df86e39d49cd018d81d52e5c636f44348a'
+                  notes = [
+                      'Архивная тестовая сборка. Не заменяет последний стабильный релиз и не является TestFlight-бетой.',
+                      '',
+                      *['- ' + n for n in a['notes']],
+                      '',
+                      f"[Изменения в PR #{a['pr']}](https://github.com/{repo}/pull/{a['pr']}) · [проверки GitHub Actions](https://github.com/{repo}/actions/runs/{run_id}).",
+                      '',
+                      'IPA без подписи, потребуется собственная подпись. Проверены сборка, версия и целостность IPA; полная проверка на реальном iPhone не подтверждена.',
+                      f'SHA-256 IPA: `{hashlib.sha256(p.read_bytes()).hexdigest()}`.',
+                  ]
+                  n = pathlib.Path(d) / f'{v}.md'
+                  n.write_text('\n'.join(notes) + '\n')
+                  pending.append((tag, sha, v, b, n, p))
+              for tag, sha, v, b, n, p in pending:
+                  r = run('gh','release','create',tag,str(p),'--repo',repo,'--target',sha,'--title',f'Арктика {v} (сборка {b}) · архив iPhone','--notes-file',str(n),'--prerelease','--latest=false')
+                  check=api(f'releases/tags/{tag}')
+                  assert not check['draft'] and check['prerelease']
+                  assert [x['name'] for x in check['assets']] == [p.name]
+                  assert check['assets'][0]['state'] == 'uploaded'
+                  assert check['assets'][0]['digest'] == f'sha256:{hashlib.sha256(p.read_bytes()).hexdigest()}'
+                  print(r, flush=True)
+          PY
+  diary:
+    needs: archive
+    runs-on: ubuntu-latest
+    permissions:
+      actions: write
+    steps:
+      - name: Refresh site versions on main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run site.yml --ref main -R "$GITHUB_REPOSITORY"
