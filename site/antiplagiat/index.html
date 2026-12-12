@@ -154,6 +154,19 @@ h1 em{font-style:normal;background:var(--aurora);background-size:200% 100%;-webk
 .sto-result-head{scroll-margin-top:94px;margin:0 0 12px}
 .sto-result-head h2{font-size:clamp(22px,6vw,30px);margin:0 0 4px;line-height:1.15}
 .sto-result-head p{margin:0;overflow-wrap:anywhere}
+.sto-result-lead,.sto-processing{display:flex;align-items:center;gap:12px}
+.sto-result-lead{min-width:0}
+.sto-result-lead>div{min-width:0}
+.sto-processing{margin:12px 0}
+.sto-motion-icon{flex:none;width:42px;height:42px;color:var(--ok);overflow:visible}
+.sto-processing .sto-motion-icon{width:24px;height:24px;color:var(--accent)}
+.sto-motion-track{opacity:.22}
+.sto-motion-spin{transform-origin:50% 50%;animation:stoMotionSpin 1s linear infinite}
+.sto-motion-ring{stroke-dasharray:1;stroke-dashoffset:0;animation:stoMotionDraw .62s cubic-bezier(.2,.8,.2,1) both}
+.sto-motion-tick{stroke-dasharray:1;stroke-dashoffset:0;animation:stoMotionDraw .24s ease-out .24s both}
+@keyframes stoMotionSpin{to{transform:rotate(1turn)}}
+@keyframes stoMotionDraw{from{stroke-dashoffset:1}}
+
 .sto-result-nav,.sto-dl{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
 .sto-result-nav{margin-top:8px}
 .sto-result-nav button{min-height:44px}
@@ -311,16 +324,6 @@ body[data-mode=zashita] #check,body[data-mode=zashita] #checkHead,body[data-mode
 @media (max-width:760px){.modes{grid-template-columns:1fr;margin-top:-20px}.modes button em{display:none}.why-list.sto-why{grid-template-columns:1fr 1fr}.sto-stat{width:100%}.sto-stat div{flex:1;min-width:0}}
 @media (max-width:560px){.sto-card .sto-ic,.sto-title summary .sto-ic{display:none}.sto-drop.has{flex-wrap:wrap;padding:14px}.sto-drop.has>div{flex-basis:calc(100% - 44px)}.sto-drop.has b{overflow-wrap:anywhere}.sto-drop.has .sto-swap{margin-left:42px}.sto-head{margin-bottom:12px}}
 @media (max-width:480px){.why-list.sto-why{grid-template-columns:1fr}.sto-card{padding:12px}.sto-ic{width:34px;height:34px}}
-.ready{display:grid;grid-template-columns:auto 1fr;gap:18px;align-items:center;padding:18px;border:1px solid var(--line2);border-radius:20px;background:var(--glass);margin:0 0 12px}
-.ready svg{width:92px;height:92px}
-.ready{animation:up .7s var(--ease) both}
-.ready svg circle+circle{animation:readyRing 1.3s var(--ease) .15s both}
-@keyframes readyRing{from{stroke-dashoffset:251.3}}
-.ready .rv{font:700 22px var(--display)}
-.ready h4{margin:0 0 4px;font:600 17px var(--display)}
-.ready p{margin:0;color:var(--ink2);font-size:14px}
-.ready .facts{display:flex;flex-wrap:wrap;gap:6px 14px;margin-top:8px;font-size:13px;color:var(--muted)}
-.ready .facts b{color:var(--ink);font-weight:600}
 .sto-res li.err i{color:var(--exact)}
 .sto-res li.warn i{color:var(--para)}
 .sto-res li small.how{display:block;color:var(--muted)}
@@ -1199,7 +1202,7 @@ body.dragging .flood{opacity:1}body.dragging .flood b{transform:none}
 <script src="sto-tools.js"></script>
 <script src="sto-pdf-layout.js"></script>
 <script src="sto-input.js"></script>
-<script src="sto-export.js?v=4"></script>
+<script src="sto-export.js?v=5"></script>
 <script src="source-pdf.js" defer></script>
 <script src="work-kinds.js"></script>
 <script src="sto-inspect.js"></script>
@@ -2059,7 +2062,7 @@ async function stoRun(){
   stoRunning = true;
   const btn = $('stoGo'); btn.disabled = true; $('stoErr').textContent = '';
   const res=$('stoRes');
-  res.innerHTML='<p class="muted" role="status">Оформляю документ…</p>';
+  res.innerHTML='<p class="muted sto-processing" role="status"><svg class="sto-motion-icon" viewBox="0 0 42 42" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.5"><circle class="sto-motion-track" cx="21" cy="21" r="16"/><circle class="sto-motion-spin" cx="21" cy="21" r="16" stroke-dasharray="26 75" stroke-linecap="round"/></svg>Оформляю документ…</p>';
   if(document.body.dataset.mode==='sto')res.scrollIntoView({block:'nearest'});
   try{
     try{ await STO.titleP; }catch(e){}
@@ -2072,8 +2075,9 @@ async function stoRun(){
     const name=stoOut(STO.file.name);
     const locked=payLocked('format',STO.source || STO.file);
     const currentKind=WorkKinds.KINDS[STO.kind]?.name || 'Вид не указан';
-    $('stoRes').innerHTML='<header class="sto-result-head" id="stoResultHead" tabindex="-1"><h2>Работа оформлена</h2>' +
-      '<p class="muted">'+esc((STO.source||STO.file).name)+' · '+esc(currentKind)+'</p>' +
+    $('stoRes').innerHTML='<header class="sto-result-head" id="stoResultHead" tabindex="-1"><div class="sto-result-lead">' +
+      '<svg class="sto-motion-icon" viewBox="0 0 42 42" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle class="sto-motion-track" cx="21" cy="21" r="16"/><circle class="sto-motion-ring" cx="21" cy="21" r="16" pathLength="1" transform="rotate(-90 21 21)"/><path class="sto-motion-tick" d="M14.5 21.3l4.3 4.3 9-9.2" pathLength="1"/></svg>' +
+      '<div><h2>Работа оформлена</h2><p class="muted">'+esc((STO.source||STO.file).name)+' · '+esc(currentKind)+'</p></div></div>' +
       '<div class="sto-result-nav"><button class="link" id="stoEditSetup" type="button" aria-expanded="false">Изменить вид или титул</button>' +
       '<button class="link" id="stoNewFile" type="button">Другой файл</button></div></header>' +
       '<div class="sto-dl"><a class="primary" id="stoDl" href="'+STO.url+'" download="'+esc(name)+'">'+(locked ? 'Скачать DOCX · '+payFrom('fmt') : 'Скачать DOCX')+'</a>' +

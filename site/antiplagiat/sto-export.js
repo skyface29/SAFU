@@ -125,7 +125,7 @@ function makeFrame(blob, name, printing, onReady, onFail, source = false) {
   };
   window.addEventListener('message',receive);
   timer=setTimeout(failed,source ? 20000 : 7500);
-  frame.src = source ? 'source-print.html' : 'sto-print.html?viewer=3' + (printing ? '' : '&inline=1');
+  frame.src = source ? 'source-print.html?viewer=ios-layout' : 'sto-print.html?viewer=3' + (printing ? '' : '&inline=1');
   return {frame,dispose};
 }
 
@@ -182,9 +182,22 @@ globalThis.StoExport = {
     preview.style.cssText = 'width:min(1000px,96vw);height:92vh;max-height:none;box-sizing:border-box;padding:12px;border:0;border-radius:10px;background:white';
     const close = el('button','Закрыть PDF');
     close.type = 'button';
+    let header=close;
+    if(source){
+      preview.style.cssText='position:fixed;inset:0;margin:auto;width:min(960px,96vw);height:92vh;height:min(960px,92dvh);max-width:96vw;max-height:none;box-sizing:border-box;overflow:hidden;padding:0;border:1px solid #ccd7e8;border-radius:16px;background:#f9fbfe;color:#18253d';
+      preview.style.display='flex';
+      preview.style.flexDirection='column';
+      header=el('div');
+      header.style.cssText='display:flex;flex:0 0 auto;justify-content:space-between;align-items:center;gap:8px;padding:4px 10px 4px 14px;border-bottom:1px solid #d3ddeb;min-height:52px;box-sizing:border-box';
+      const label=el('b','Предпросмотр PDF');
+      close.textContent='×';
+      close.setAttribute('aria-label','Закрыть PDF');
+      close.style.cssText='width:44px;height:44px;border:0;border-radius:10px;background:#e8effb;color:#1c418b;font:24px/1 system-ui;cursor:pointer';
+      header.append(label,close);
+    }
     close.onclick = () => preview.close();
     const host=el('div');
-    host.style.cssText='position:relative;height:calc(100% - 38px);margin-top:8px';
+    host.style.cssText=source?'position:relative;flex:1 1 0;min-height:0;overflow:hidden':'position:relative;height:calc(100% - 38px);margin-top:8px';
     host.setAttribute('aria-busy','true');
     const loading=loader('Готовлю страницы PDF…');
     const viewer=makeFrame(blob,name,true,()=>{
@@ -196,7 +209,7 @@ globalThis.StoExport = {
     },source);
     viewer.frame.style.cssText = 'display:block;border:0;width:100%;height:100%';
     host.append(viewer.frame,loading);
-    preview.append(close,host);
+    preview.append(header,host);
     preview.addEventListener('close', event => {viewer.dispose();event.currentTarget.remove();}, { once:true });
     document.body.appendChild(preview);
     preview.showModal();

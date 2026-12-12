@@ -84,15 +84,71 @@ async function render(bytes, name) {
   const printStyle = document.createElement('style');
   printStyle.textContent = '@media print{@page{size:'+first+';margin:0}'+css.join('\n')+'}';
   document.head.append(printStyle);
-  // Preview fit changes only screen zoom (not page size, text flow, or printed scale).
-  const fit = () => {
-    const available = Math.max(1,pages.clientWidth - 16);
-    for (const sheet of sheets) {
-      const width = sheet.offsetWidth;
-      if (width > 0) sheet.style.setProperty('--source-fit', Math.min(1,available/width));
+  // CSS zoom distorts fixed Word line heights on iOS. The visual transform
+  // is screen-only and the wrapper carries its real scroll footprint.
+  const wraps = sheets.map(sheet => {
+    const wrap = document.createElement('div');
+    wrap.className = 'source-sheet';
+    const width = sheet.offsetWidth;
+    if (width > 0) wrap.style.setProperty('--source-native-width', width+'px');
+    sheet.replaceWith(wrap);
+    wrap.append(sheet);
+    return wrap;
+  });
+  pages.toggleAttribute('data-source-flow',sheets.length===1);
+  const prev = document.getElementById('sourcePrev');
+  const next = document.getElementById('sourceNext');
+  const position = document.getElementById('sourcePosition');
+  const controls = document.getElementById('sourceNavigation');
+  const maxScroll = () => Math.max(0,pages.scrollHeight-pages.clientHeight);
+  const offsets = () => {
+    const viewport = pages.getBoundingClientRect();
+    return wraps.map(wrap => Math.max(0,wrap.getBoundingClientRect().top-viewport.top+pages.scrollTop-8));
+  };
+  const updatePosition = () => {
+    const end = maxScroll(), current = pages.scrollTop;
+    prev.disabled = current < 2;
+    next.disabled = end-current < 2;
+    if (wraps.length > 1) {
+      const starts = offsets();
+      let active = 0;
+      for(let i=1;i<starts.length;i++) if(starts[i]<=current+Math.min(32,pages.clientHeight*.15)) active=i;
+      if(end>2 && end-current<2) active=wraps.length-1;
+      position.textContent = end>2 ? 'Лист '+(active+1)+' из '+wraps.length : 'Листов: '+wraps.length;
+    } else {
+      position.textContent = end>2 ? Math.round(100*current/end)+'%' : 'Предпросмотр';
     }
   };
+  const move = direction => {
+    const current=pages.scrollTop, end=maxScroll(), step=Math.max(80,pages.clientHeight-36);
+    const points=offsets();
+    // Go to the next visible break; long flowing sections still scroll a viewport.
+    const before=points.filter(k=>k<current-4).at(-1);
+    const after=points.find(k=>k>current+4);
+    const top=direction>0?Math.min(end,current+step,after??end):Math.max(0,current-step,before??0);
+    pages.scrollTo({top,behavior:'auto'});
+    updatePosition();
+  };
+  next.onclick=()=>move(1);
+  prev.onclick=()=>move(-1);
+  pages.addEventListener('scroll',updatePosition,{passive:true});
+  const fit = () => {
+    const available=Math.max(1,pages.clientWidth-16);
+    for(let i=0;i<sheets.length;i++){
+      const sheet=sheets[i],wrap=wraps[i], width=sheet.offsetWidth;
+      if(width<1)continue;
+      const scale=Math.min(1,available/width);
+      wrap.style.setProperty('--source-fit',scale);
+      wrap.style.setProperty('--source-width',Math.ceil(width*scale)+'px');
+      wrap.style.setProperty('--source-height',Math.ceil(sheet.offsetHeight*scale)+'px');
+    }
+    updatePosition();
+  };
   window.addEventListener('resize',fit);
+  const resize = new ResizeObserver(fit);
+  resize.observe(pages);
+  sheets.forEach(sheet=>resize.observe(sheet));
+  controls.hidden=false;
   fit();
 
   for (const link of pages.querySelectorAll('a,area')) {
@@ -103,7 +159,8 @@ async function render(bytes, name) {
   await Promise.all([...pages.querySelectorAll('img')].map(img => img.decode().catch(() => {})));
   await document.fonts.ready;
   document.title = name.replace(/\.docx$/i, '') || 'Документ';
-  status.textContent = 'Готово. В окне печати выбери сохранение в PDF.';
+  status.hidden = true;
+  fit();
   print.disabled = false;
 }
 
