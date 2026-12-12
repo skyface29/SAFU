@@ -163,7 +163,7 @@ ul.items li::marker { color: var(--pc); }
 .chip { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; font-weight: 600; border-radius: 999px; padding: 2px 9px; white-space: nowrap; }
 .chip.public, .chip.passed { color: var(--ok); background: var(--ok-bg); }
 .chip.draft, .chip.partial { color: var(--warn); background: var(--warn-bg); }
-.chip.running, .chip.work { color: var(--run); background: var(--run-bg); }
+.chip.running, .chip.work, .chip.preview { color: var(--run); background: var(--run-bg); }
 .chip.work .dot { width: 7px; height: 7px; }
 .chip.test { color: var(--dim); background: var(--dim-bg); }
 .chip.none { color: var(--bad); background: var(--bad-bg); }
@@ -181,6 +181,9 @@ ul.items li::marker { color: var(--pc); }
 .count { font-size: 13px; color: var(--muted); font-variant-numeric: tabular-nums; }
 
 .feed { display: grid; gap: 10px; }
+.iphone-journal { display: grid; gap: 10px; }
+.iphone-journal h2 { margin: 0; font-family: var(--display); font-size: 19px; font-weight: 650; }
+.iphone-journal p { margin: 0; }
 .entry {
   --pc: var(--c-all);
   background: var(--surface); border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px;
@@ -271,9 +274,10 @@ body { margin: 0; }
   const glyph = id => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${G[id]}</svg>`;
   const TEST = { passed: "Стресс-тест пройден", running: "Стресс-тест идёт" };
   // public — вышла, можно скачать; work — черновик новее всего вышедшего; test — черновик, который так и не вышел
-  const STATUS = { work: "В работе", test: "Тестовая сборка", archive: "Архивная сборка" };
+  const STATUS = { work: "В работе", preview: "Проверочная сборка", test: "Тестовая сборка", archive: "Архивная сборка" };
   const HINT = {
     work: "собрана и проходит проверку — скачать можно будет, когда выйдет для всех",
+    preview: "проверена автоматически, отдельной публичной загрузки нет",
     test: "не выходила для всех — её изменения вошли в следующие версии",
     archive: "предыдущая тестовая версия в открытом архиве, не последний стабильный релиз"
   };
@@ -341,6 +345,7 @@ body { margin: 0; }
       </div></section>`;
     }
     const t = outOf(p.key), w = wipOf(p.key);
+    const recent = p.id === "iphone" ? shownIPhonePreviews() : [];
     const changes = r => `<ul class="items">${(r.items || []).map(i => `<li>${esc(i)}</li>`).join("")}</ul>${r.note ? `<div class="note">${esc(r.note)}</div>` : ""}`;
     if (!t && !w) return `<section class="hero" style="--pc: var(${p.c})"><div class="side"><div class="eyebrow">${p.name}</div><div class="bigver">скоро</div>
       <div class="explain">Версия для ${p.name} уже собирается и проверяется — как только выйдет, она появится здесь с кнопкой «Скачать».</div></div>
@@ -360,12 +365,13 @@ body { margin: 0; }
     </section>`;
     return `<section class="hero" style="--pc: var(${p.c})">
       <div class="side">
-        <div class="eyebrow">Последняя версия · ${p.name}</div>
+        <div class="eyebrow">${p.id === "iphone" ? "Последний публичный релиз" : "Последняя версия"} · ${p.name}</div>
         <div class="bigver">${esc(t.version)}</div>
         ${t.test ? `<div class="chips">${chipTest(t.test)}</div>` : ""}
         ${when(t) ? `<div class="meta">${when(t)}</div>` : ""}
         <div class="actions-row">${downloads(t, true)}</div>
         <div class="explain">${esc(p.how)}${t.page && (t.downloads || []).length ? ` · <a href="${esc(t.page)}" target="_blank" rel="noopener">все файлы релиза</a>` : ""}</div>
+        ${recent.length ? `<div class="meta iphone-journal-summary">В дневнике ниже: ${recent.map(r => esc(r.version)).join(" и ")}</div>` : ""}
         ${t.testNote ? `<div class="explain">${esc(t.testNote)}</div>` : ""}
         ${w ? `<div class="soonline">${chipStatus("work", "готовится " + esc(w.version))}${chipTest(w.test)}<span>что в ней будет — в списке ниже</span></div>` : ""}
       </div>
@@ -373,25 +379,23 @@ body { margin: 0; }
     </section>`;
   }
 
-  // Candidate notes do not change the latest public release or its download links.
+  // Check builds come from the version feed; don't replace the stable release
+  // or its download. A future stable release automatically leaves these in history.
+  function shownIPhonePreviews() {
+    if (st.q || (st.sel !== "all" && st.sel !== "iphone")) return [];
+    const stable = outOf("iPhone");
+    return ofOS("iPhone")
+      .filter(r => r.status === "preview" && (!stable || cmpVer(r.version, stable.version) > 0))
+      .sort((a, b) => String(b.date).localeCompare(String(a.date)) || newest(a, b))
+      .slice(0, 2);
+  }
   function nextIPhoneBuild() {
-    if (st.sel !== "all" && st.sel !== "iphone") return "";
-    if (rows.some(r => r.platform === "iPhone" && r.version === "20.13" && isOut(r))) return "";
-    return `<section class="hero" style="--pc: var(--c-iphone)" aria-labelledby="iphone-next-title">
-      <div class="side">
-        <div class="eyebrow">Дневник разработчика · iPhone</div>
-        <div class="chips"><span class="chip work"><span class="dot work"></span>В работе</span></div>
-        <div class="meta">9 декабря 2026</div>
-        <div class="explain">Публичный релиз пока не вышел.</div>
-      </div>
-      <div class="main">
-        <h2 id="iphone-next-title">Что нового в следующей версии для iPhone</h2>
-        <ul class="items">
-          <li>В расписании видно настоящий номер пары. Если день начинается со второй, так и будет написано.</li>
-          <li>У подключённой группы приложение и сайт «Отметки» открывают один журнал посещаемости.</li>
-          <li>В профиле появились ссылки на сервисы Арктики и настройка титульного листа с предпросмотром A4 и экспортом в Word и PDF.</li>
-        </ul>
-      </div>
+    const previews = shownIPhonePreviews();
+    if (!previews.length) return "";
+    return `<section class="iphone-journal" aria-labelledby="iphone-next-title">
+      <h2 id="iphone-next-title">Свежие проверочные сборки iPhone</h2>
+      <p class="explain">Это записи дневника; публичного скачивания у этих сборок нет.</p>
+      ${previews.map(entry).join("")}
     </section>`;
   }
 
@@ -419,16 +423,18 @@ body { margin: 0; }
     const p = PL.find(x => x.id === st.sel);
     const hit = rows.filter(r => (!p.key || r.platform === p.key) && match(r));
     if (p.key && !ofOS(p.key).length) return "";
+    const pinned = new Set(shownIPhonePreviews());
+    const unpinned = hit.filter(r => !pinned.has(r));
     let feed;
     if (!hit.length) feed = `<div class="empty"><strong>Ничего не нашлось</strong>Попробуй другое слово.</div>`;
     else if (!p.key && !st.q) {
       feed = OS.map(o => {
-        const l = hit.filter(r => r.platform === o.key).sort(newest);
+        const l = unpinned.filter(r => r.platform === o.key).sort(newest);
         if (!l.length) return "";
         return `<div class="group" style="--pc: var(${o.c})"><span class="glyph">${glyph(o.id)}</span><h3>${o.name}</h3>${l.length > GROUP ? `<button class="btn ghost" data-sel="${o.id}">Все ${l.length} →</button>` : ""}</div>` + l.slice(0, GROUP).map(entry).join("");
       }).join("");
     } else {
-      const l = hit.sort((a, b) => p.key ? newest(a, b) : OS.findIndex(o => o.key === a.platform) - OS.findIndex(o => o.key === b.platform) || newest(a, b));
+      const l = unpinned.sort((a, b) => p.key ? newest(a, b) : OS.findIndex(o => o.key === a.platform) - OS.findIndex(o => o.key === b.platform) || newest(a, b));
       feed = l.slice(0, st.shown).map(entry).join("") + (l.length > st.shown ? `<div class="pager"><button class="btn" data-more>Показать ещё ${Math.min(PAGE, l.length - st.shown)}</button></div>` : "");
     }
     return `<section class="histhead">
@@ -443,6 +449,7 @@ body { margin: 0; }
     return `<section class="legend" aria-label="Что значат пометки">
       <div><span class="chip public">Вышла</span><span>можно скачать</span></div>
       <div>${chipStatus("work")}<span>${HINT.work}</span></div>
+      ${rows.some(r => r.status === "preview") ? `<div>${chipStatus("preview")}<span>${HINT.preview}</span></div>` : ""}
       <div>${chipStatus("test")}<span>${HINT.test}</span></div>
       <div>${chipStatus("archive")}<span>${HINT.archive}</span></div>
     </section>`;

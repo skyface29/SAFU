@@ -156,7 +156,9 @@ for entry in previews:
     plat, v = key
     best[key] = {"platform": plat, "version": v, "build": entry["build"],
                  "date": entry["date"], "draft": True, "preview": True,
-                 "page": "", "downloads": []}
+                 "checked": entry.get("checked") is True, "page": "", "downloads": []}
+    if entry.get("pr"):
+        best[key]["pullRequest"] = f"https://github.com/{REPO}/pull/{entry['pr']}"
     extra_notes[key] = entry
 
 rows = []
@@ -174,16 +176,18 @@ for (plat, v), rel in best.items():
     rows.append(rel)
 
 # public — вышла, скачать можно; work — самый новый черновик, новее всего вышедшего: над ним идёт работа;
+# preview — проверочная сборка с записью в дневнике без публичной загрузки;
 # test — черновик, который так и не вышел для всех: его изменения вошли в следующие версии
 newest = {}
 for plat in PLATFORMS:
     mine = sorted((r for r in rows if r["platform"] == plat), key=lambda r: [int(x) for x in r["version"].split(".")], reverse=True)
     for r in mine:
-        r["status"] = "archive" if r.pop("archive", False) else "test" if r["draft"] else "public"
-    active = next((r for r in mine if r["status"] != "archive"), None)
+        r["status"] = ("archive" if r.pop("archive", False) else "preview" if r.pop("checked", False)
+                       else "test" if r["draft"] else "public")
+    active = next((r for r in mine if r["status"] not in ("archive", "preview")), None)
     if active:
         newest[plat] = active
-        if active["draft"]:
+        if active["draft"] and active["status"] != "preview":
             active["status"] = "work"
 
 
