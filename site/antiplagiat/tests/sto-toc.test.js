@@ -94,6 +94,7 @@ const site=process.env.STO_TEST_SITE||path.resolve(__dirname,'..','..');
     const fixtures={
       generated:p('Тестовый отчёт')+br+body,
       cached:cached(''),
+      simplePage:cached('').replace(number('Chapter_1','27')+'</w:hyperlink>','</w:hyperlink><w:r><w:tab/></w:r><w:fldSimple w:instr=" PAGEREF Chapter_1 \\h "><w:r><w:t>27</w:t></w:r></w:fldSimple>'),
       omitted:cached('\\n "1-1"'),
       custom:cached('\\p " · "'),
       // Two appearances of the same name must not be trusted as one target.
@@ -115,6 +116,7 @@ const site=process.env.STO_TEST_SITE||path.resolve(__dirname,'..','..');
       endIds:ns(doc,'bookmarkEnd').map(b=>attr(b,'id')),
       toc:ns(doc,'instrText').filter(n=>/^\s*TOC\b/i.test(n.textContent)).map(n=>n.textContent),
       refresh:ns(settings,'updateFields').map(n=>attr(n,'val')),
+      simple:ns(doc,'fldSimple').map(n=>({cmd:attr(n,'instr')?.trim(),text:plain(n),dirty:attr(n,'dirty')})),
       links:ns(doc,'hyperlink').map(n=>({
         name:attr(n,'anchor'),text:plain(n),
         cmd:ns(n,'instrText').map(e=>e.textContent.trim()),dirty:ns(n,'fldChar').map(e=>attr(e,'dirty')),
@@ -166,6 +168,10 @@ const site=process.env.STO_TEST_SITE||path.resolve(__dirname,'..','..');
   if(process.env.STO_NATIVE_TOC_OUTPUT)await fs.writeFile(process.env.STO_NATIVE_TOC_OUTPUT,rendered);
   console.log('native Word TOC: 4 linked headings, 4 refreshable PAGE REF fields, 0 fabricated numbers; browser download and repeat');
 
+  const simpleDoc=await docInfo(await download(Buffer.from(nativeCases.simplePage),'Реферат с готовым оглавлением.docx'));
+  assert.deepEqual(simpleDoc.simple,[{cmd:'PAGEREF Chapter_1 \\h',text:'',dirty:'true'}]);
+  assert.match(await page.locator('#stoTocRefresh').innerText(),/Только номера страниц/);
+  assert.equal(simpleDoc.links[1].name,'Chapter_1');
   for(const name of ['cached','omitted','custom','ambiguous']){
     const bytes=await page.evaluate(async b=>[...new Uint8Array(await (await Formatter.formatDocx(new Uint8Array(b).buffer)).blob.arrayBuffer())],nativeCases[name]);
     const snapshot=await docInfo(bytes);

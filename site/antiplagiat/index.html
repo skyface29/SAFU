@@ -162,8 +162,9 @@ h1 em{font-style:normal;background:var(--aurora);background-size:200% 100%;-webk
 @keyframes stoMotionConfirm{0%{opacity:0;transform:scale(.62)}65%{opacity:1;transform:scale(1.10)}100%{opacity:1;transform:scale(1)}}
 #stoGo[aria-busy="true"]{opacity:1}
 #stoGo[aria-busy="true"] svg{display:none}
+#stoGo[aria-busy="true"]::before{content:"";position:static;inset:auto;display:inline-block;width:16px;height:16px;border:2px solid currentColor;border-right-color:transparent;border-radius:50%;margin-right:8px;vertical-align:-3px;background:none;opacity:1;animation:stoMotionSpin .75s linear infinite}
 .sto-motion-icon{flex:none;width:42px;height:42px;color:var(--ok);overflow:visible}
-.sto-processing .sto-motion-icon{width:24px;height:24px;color:var(--accent)}
+.sto-processing .sto-motion-icon{width:34px;height:34px;color:var(--accent)}
 .sto-motion-track{opacity:.22}
 .sto-motion-spin{transform-box:view-box;transform-origin:center;animation:stoMotionSpin 1s linear infinite}
 .sto-motion-ring{stroke-dasharray:1;stroke-dashoffset:0;animation:stoMotionDraw .62s cubic-bezier(.2,.8,.2,1) both}
@@ -1741,7 +1742,7 @@ function syncStoGo(){
 }
 function stoReveal(el,block='center'){
   // Viewport movement must not interrupt a conversion in an embedded browser.
-  try { el.scrollIntoView({block,behavior:'auto'}); } catch { try{ el.scrollIntoView(); }catch{} }
+  try { el.scrollIntoView({block,behavior:'instant'}); } catch { try{ el.scrollIntoView(); }catch{} }
 }
 function stoResultMode(ready){
   $('stoFmt').classList.toggle('is-ready',ready);
@@ -2093,7 +2094,6 @@ async function stoRun(){
   stoRunning = true;
   const btn = $('stoGo');
   btn.disabled = true; btn.setAttribute('aria-busy','true'); btn.firstChild.textContent='Оформляю…'; $('stoErr').textContent = '';
-  const started=performance.now();
   const res=$('stoRes');
   res.innerHTML='<p class="muted sto-processing" role="status"><svg class="sto-motion-icon" viewBox="0 0 42 42" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.5"><circle class="sto-motion-track" cx="21" cy="21" r="16"/><circle class="sto-motion-spin" cx="21" cy="21" r="16" stroke-dasharray="26 75" stroke-linecap="round"/></svg>Оформляю документ…</p>';
   if(document.body.dataset.mode==='sto') stoReveal(res.firstElementChild,'nearest');
@@ -2108,13 +2108,14 @@ async function stoRun(){
       });
     }
     await stoPaint();
+    const visibleSince=performance.now();
     try{ await STO.titleP; }catch(e){}
     const buf = await STO.file.arrayBuffer();
     const r = await Formatter.formatDocx(buf, { profile: 'safu', binding: $('stoBind').checked, toc: $('stoToc').checked,
       typography: $('stoTypo').checked, unwrap: !StoInput.isPdf(STO.source || STO.file), size: $('stoSmall').checked ? 12 : 14, titleXml: STO.useTitle ? StoTools.titleXml(titleData()) : null,
       dropHeader: !!(STO.useTitle && STO.header && !STO.fileTitle) });
     // Keep fast operations perceptible without extending already slow ones.
-    const left=280-(performance.now()-started);
+    const left=520-(performance.now()-visibleSince);
     if(left>0 && document.visibilityState==='visible' && !matchMedia('(prefers-reduced-motion: reduce)').matches)
       await new Promise(resolve=>setTimeout(resolve,left));
     if(STO.url) URL.revokeObjectURL(STO.url);
@@ -2128,7 +2129,8 @@ async function stoRun(){
       '<div class="sto-result-nav"><button class="link" id="stoEditSetup" type="button" aria-expanded="false">Изменить вид или титул</button>' +
       '<button class="link" id="stoNewFile" type="button">Другой файл</button></div></header>' +
       '<div class="sto-dl"><a class="primary" id="stoDl" href="'+STO.url+'" download="'+esc(name)+'">'+(locked ? 'Скачать DOCX · '+payFrom('fmt') : 'Скачать DOCX')+'</a>' +
-      '<button class="btn" id="stoPdf" type="button">PDF / печать</button></div>';
+      '<button class="btn" id="stoPdf" type="button">PDF / печать</button></div>' +
+      (r.stats?.tocRefresh ? '<p class="muted" id="stoTocRefresh">В DOCX: щёлкни по оглавлению в Word и выбери «Обновить таблицу → Только номера страниц». В PDF номера рассчитываются при печати.</p>' : '');
     const result=STO.last={blob:r.blob,report:r.report,notes:r.notes,ins:null};
     const td=titleData(), K=WorkKinds.KINDS[STO.kind], tt=StoTools.TITLE_TYPES[td.type] || {};
     const initialIssues=STO.before?.issues.length || 0;
