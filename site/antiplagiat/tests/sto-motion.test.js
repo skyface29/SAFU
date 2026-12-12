@@ -4,7 +4,8 @@ const assert=require('node:assert/strict');
 const fs=require('node:fs/promises');
 const http=require('node:http');
 const path=require('node:path');
-const {chromium}=require('playwright');
+const {chromium,webkit}=require('playwright');
+const useWebKit=process.env.STO_MOTION_ENGINE==='webkit';
 const root=path.resolve(process.env.STO_TEST_SITE || path.join(__dirname,'..','..'));
 const MIME='application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 
@@ -22,10 +23,11 @@ const MIME='application/vnd.openxmlformats-officedocument.wordprocessingml.docum
   await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
   let browser;
   try{
-    browser=await chromium.launch(process.env.CHROME ? {executablePath:process.env.CHROME} : {});
+    browser=useWebKit ? await webkit.launch() : await chromium.launch(process.env.CHROME ? {executablePath:process.env.CHROME} : {});
     const base='http://127.0.0.1:'+server.address().port;
-    for(const [width,motion] of [[390,'no-preference'],[1280,'no-preference'],[390,'reduce']]){
-      const context=await browser.newContext({viewport:{width,height:844},reducedMotion:motion});
+    const sizes=useWebKit ? [[390,'no-preference'],[390,'reduce']] : [[390,'no-preference'],[1280,'no-preference'],[390,'reduce']];
+    for(const [width,motion] of sizes){
+      const context=await browser.newContext({viewport:{width,height:844},reducedMotion:motion,...(useWebKit?{isMobile:true,hasTouch:true,deviceScaleFactor:3}:{})});
       await context.route('**/*',route=>route.request().url().startsWith(base+'/')&&route.request().method()==='GET'?route.continue():route.abort());
       const page=await context.newPage(), errors=[];
       page.on('pageerror',err=>errors.push(err.message));
@@ -126,7 +128,7 @@ const MIME='application/vnd.openxmlformats-officedocument.wordprocessingml.docum
       assert.equal(await processing.count(),0);
       assert.equal(await heading.count(),0);
       assert.deepEqual(errors,[]);
-      console.log(width+' px '+motion+': actual formatting, processing and completion states, failed operation recovery, independent source export');
+      console.log(browser.browserType().name()+' '+width+' px '+motion+': actual formatting, processing and completion states, failed operation recovery, independent source export');
       await context.close();
     }
   }finally{await browser?.close();await new Promise(r=>server.close(r));}
