@@ -14,7 +14,11 @@ const sample = async (page, landscape = false) => Buffer.from(await page.evaluat
   const br = '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
   const para = text => '<w:p><w:r><w:t>'+text+'</w:t></w:r></w:p>';
   const table = '<w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc>'+para('Не менять таблицу.')+'</w:tc></w:tr></w:tbl>';
-  const original = await StoTools.docxFromBody(title+br+para('Табл.1.1.Текст нельзя переписывать.')+table);
+  const dynamicPage = '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>' +
+    '<w:r><w:instrText> NU</w:instrText></w:r><w:r><w:instrText>MPAGES </w:instrText></w:r>' +
+    '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>2</w:t></w:r>' +
+    '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>';
+  const original = await StoTools.docxFromBody(title+br+para('Табл.1.1.Текст нельзя переписывать.')+table+(landscape?dynamicPage:''));
   const entries = await Formatter.unzip(await original.arrayBuffer());
   const main = entries.find(entry => entry.name === 'word/document.xml');
   const xml = new DOMParser().parseFromString(new TextDecoder().decode(main.data),'application/xml');
@@ -67,6 +71,7 @@ const sample = async (page, landscape = false) => Buffer.from(await page.evaluat
       const modal = page.getByRole('dialog',{name:'DOCX → PDF без правок'});
       const frame = modal.frameLocator('iframe');
       await frame.locator('#print:enabled').waitFor();
+      assert.equal((await frame.locator('#tip').textContent()).includes('Автоматические номера страниц могут не отобразиться'),landscape);
       assert.equal(await modal.locator('iframe').getAttribute('sandbox'),'allow-scripts allow-modals');
       assert.equal(await modal.locator('iframe').evaluate(iframe => iframe.contentDocument),null);
       assert.equal(await frame.getByText('Оригинальный титульный лист').evaluate(node => getComputedStyle(node).color),'rgb(0, 90, 255)');

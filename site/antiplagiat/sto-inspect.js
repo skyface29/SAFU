@@ -107,6 +107,8 @@ const RULE_META = {
   'Заголовок: без пустых строк': ['4.2.8', 'Удалите пустые абзацы рядом с заголовком и задайте интервалы в его свойствах.'],
   'Заголовок: без подчёркивания': ['4.2.1, 4.2.5', 'Уберите подчёркивание заголовка.'],
   'Заголовок: интервал 1,5': ['4.2.7', 'Установите полуторный межстрочный интервал.'],
+  'Приложение: оформление заголовка': ['4.16.4', 'Для строки названия после обозначения и вида приложения: по центру, одинарный интервал, 12 пт после, без отступа.'],
+  'Ссылка на отсутствующий источник': ['4.14.5', 'Сверьте номер в квадратных скобках с нумерацией списка источников.'],
   'Приложение: с новой страницы': ['4.16.3', 'Начинайте каждое приложение с новой страницы.'],
   'Название таблицы: оформление': ['4.9.4, 4.9.6', 'Используйте кегль основного текста, одинарный интервал и по 6 пт до и после.'],
   'Сноска: оформление': ['4.10.9, 4.10.11', 'Для текста сноски: 10 пт, одинарный интервал, выравнивание по ширине; начинайте с абзацного отступа.'],
@@ -270,6 +272,7 @@ async function inspect(buf, opts) {
     if (R.some(x => !/times new roman|pt astra serif|tempora|courier|consolas|mono/i.test(x.font))) bad('Шрифт Times New Roman', '«' + (t.length > 60 ? t.slice(0, 57) + '…' : t) + '»', 'Times New Roman / PT Astra Serif / Tempora LGS', [...new Set(R.map(x => x.font))].join(', '), p);
   }
   let inBib = false, inApp = false;
+  const citationParas = [];
   for (let i = start; i < P.length; i++) {
     const p = P[i], t = texts[i]; if (!t) continue;
     const pr = props[i], low = t.toLowerCase().replace(/[.:\s]+$/, '');
@@ -318,7 +321,23 @@ async function inspect(buf, opts) {
       /* п. 4.2.1: полужирный, без абзацного отступа, интервал после 12 пт */
       ok('Заголовок раздела: полужирный'); if (!R.every(x => x.bold)) bad('Заголовок раздела: полужирный', where, 'полужирный', 'обычное начертание', p);
       ok('Заголовок раздела: без отступа'); if (Math.abs(cm(pr.firstLine + pr.left)) > .06) bad('Заголовок раздела: без отступа', where, 'без абзацного отступа', cm(pr.firstLine) + ' см', p);
-      ok('Заголовок раздела: интервал 12 пт после'); if (Math.abs(pr.after - 240) > 20) bad('Заголовок раздела: интервал 12 пт после', where, '12 пт', (pr.after / 20) + ' пт', p);
+      if (!app) {
+        ok('Заголовок раздела: интервал 12 пт после');
+        if (Math.abs(pr.after - 240) > 20) bad('Заголовок раздела: интервал 12 пт после', where, '12 пт', (pr.after / 20) + ' пт', p);
+      } else {
+        // §4.16.4 applies to the actual heading after "(справочное)" etc.,
+        // not to the separate designation line "Приложение А".
+        const n = texts.findIndex((value, j) => j > i && !!value);
+        const title = /^\((?:обязательное|рекомендуемое|справочное)\)$/i.test(texts[n] || '') ?
+          texts.findIndex((value, j) => j > n && !!value) : -1;
+        if (title >= 0 && !STRUCT.test(texts[title]) && !/^приложение\s/i.test(texts[title])) {
+          const pp = props[title];
+          ok('Приложение: оформление заголовка');
+          if (pp.jc !== 'center' || pp.line !== 1 || Math.abs(pp.after - 240) > 20 || Math.abs(pp.firstLine + pp.left) > 5)
+            bad('Приложение: оформление заголовка', '«' + texts[title].slice(0, 60) + '»', 'центр, одинарный, 12 пт после, без отступа',
+              pp.jc + ', ' + pp.line + ', ' + (pp.after / 20) + ' пт после', P[title]);
+        }
+      }
       if (app) { ok('Приложение: с новой страницы'); if (!startsPage(i)) bad('Приложение: с новой страницы', where, 'с новой страницы', 'не с новой страницы', p);
         const am = t.match(/^приложение\s+([А-ЯA-Z])/i); if (am && /[ЕЗЙОЧЬЫЪ]/.test(am[1].toUpperCase())) warn('Приложение: допустимое обозначение', where, 'кроме Е, З, Й, О, Ч, Ь, Ы, Ъ', 'буква ' + am[1]); }
       continue;
@@ -375,6 +394,7 @@ async function inspect(buf, opts) {
     if (/^листинг\s+\d/i.test(t) && t.length < 120) continue;
     /* основной текст, списки, источники */
     const main = R.filter(x => !x.sup);
+    if (!inBib && !listItem && !R.some(x => mono(x.font)) && t.length >= 24) citationParas.push({t,where});
     ok('Цвет основного текста');
     if (main.some(x => x.color && !/^(?:auto|000000)$/i.test(x.color))) bad('Цвет основного текста', where, 'чёрный', 'задан другой цвет', p);
     ok('Кегль основного текста');
@@ -403,6 +423,30 @@ async function inspect(buf, opts) {
     ok('Сокращения: «и т. д.»'); if (/и\s+т\.д\./i.test(t)) warn('Сокращения: «и т. д.»', where, 'и т. д.', 'и т.д.');
     ok('Сокращения: «и т. п.»'); if (/и\s+т\.п\./i.test(t)) warn('Сокращения: «и т. п.»', where, 'и т. п.', 'и т.п.');
     ok('Сокращения: недопустимые сокращения'); { const m = t.match(/(?:^|[^а-яёa-z])(т\.\s?н\.|вм\.|т\.\s?о\.|напр\.|т\.\s?ч\.|п\.\s?ч\.)/i); if (m) warn('Сокращения: недопустимые сокращения', where, 'без «' + m[1] + '»', 'недопустимое сокращение'); }
+  }
+
+  // Warn only if a recognizable bibliography is filled and all entries make up
+  // a unique visible sequence. Skip author-date, list fields, ranges and ambiguous blocks.
+  const bibHead = texts.findIndex((t,i) => i >= start && /^(?:список использованных источников|список литературы|библиографический список)$/i.test(t)
+    && !isTocParagraph(P[i],props[i],body));
+  if (bibHead >= 0) {
+    const section = [];
+    for (let i=bibHead+1; i < P.length; i++) {
+      if (STRUCT.test(texts[i]) || /^приложение\s+[а-яa-z0-9]{1,2}(?:\s|$)/i.test(texts[i])) break;
+      if (texts[i]) section.push(texts[i]);
+    }
+    const ids = section.map(t => t.match(/^(\d{1,4})[.)]?\s+(?=[А-ЯЁA-Z])(?=.*(?:18|19|20)\d{2}\b)/u)?.[1]);
+    if (ids.length && ids.every((id,i) => Number(id) === i+1)) {
+      ok('Ссылки на номера источников');
+      const known = new Set(ids), reported = new Set();
+      for (const {t,where} of citationParas) {
+        for (const m of t.matchAll(/(?<=[а-яё»)]\s)\[(\d{1,4})(?:,\s*с\.\s*\d{1,5})?\](?=[.;,!?]|$)/giu)) {
+          if (known.has(m[1]) || reported.has(m[1])) continue;
+          reported.add(m[1]);
+          warn('Ссылка на отсутствующий источник',where,'номер из списка использованных источников',m[0]+' — номера нет в списке');
+        }
+      }
+    }
   }
 
   /* 3. таблицы: положение и текст в ячейках (п. 4.9.7, 4.9.10). Титульный лист пропускаем — у него своя форма. */

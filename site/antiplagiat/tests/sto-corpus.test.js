@@ -182,8 +182,46 @@ const layouts=['no-styles','wrong-font','table-caption','math','split-runs','man
           doc.documentElement.textContent.includes('Авторский титульник'))
           bad.push([fixture[0],'failed replacement, changed city anchor, or lost original body']);
       }
+      {
+        const firstMath='<w:p><m:oMath xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"><m:r><m:t>x_after_cover</m:t></m:r></m:oMath></w:p>';
+        const titleAndMath=authored+para('Архангельск 2026')+firstMath+ending;
+        const {doc}=await inspectCover(titleAndMath,{titleXml:StoTools.titleXml(coverType)});
+        const math=doc.getElementsByTagNameNS('http://schemas.openxmlformats.org/officeDocument/2006/math','oMath')[0];
+        if(math?.textContent!=='x_after_cover')
+          bad.push(['equation directly after title','equation must not be discarded as an empty cover line']);
+      }
+      const smallTable=rows=>'<w:tbl><w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>'+
+        rows.map(t=>'<w:tr><w:tc>'+para(t)+'</w:tc></w:tr>').join('')+'</w:tbl>';
+      const tableCover=['Северный (Арктический) федеральный университет','РЕФЕРАТ',
+        'На тему: Авторский титульник','Выполнил: Тестов Иван Иванович','Руководитель: Примеров Пётр Петрович'];
+      const hardBreak='<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+      const verifyTable=smallTable(['Измеренные данные','MARKER_TBL_A','MARKER_TBL_B']);
+      for(const fixture of [
+        ['city after table',smallTable(tableCover)+para('Архангельск 2026')+hardBreak],
+        ['city inside table',smallTable([...tableCover,'Архангельск 2026'])+hardBreak],
+        ['cover table without city',smallTable(tableCover)+hardBreak]
+      ]){
+        const {doc}=await inspectCover(fixture[1]+ending+verifyTable,{titleXml:StoTools.titleXml(coverType)});
+        const txt=doc.documentElement.textContent;
+        const tables=[...doc.getElementsByTagNameNS(W,'tbl')];
+        if(txt.includes('Авторский титульник') || !txt.includes(coverType.topic) ||
+          (txt.match(/РЕФЕРАТ/gu)||[]).length!==1 ||
+          !tables.some(t=>t.textContent.includes('MARKER_TBL_A')&&t.textContent.includes('MARKER_TBL_B')))
+          bad.push([fixture[0],'duplicated template or lost the body table']);
+      }
+      for(const fixture of [
+        smallTable([...tableCover,'MARKER_COVER_WITH_BODY','Архангельск 2026']),
+        smallTable(tableCover)+smallTable(['MARKER_COVER_WITH_BODY'])+para('Архангельск 2026')
+      ]){
+        const {doc,res}=await inspectCover(fixture+hardBreak+ending,{titleXml:StoTools.titleXml(coverType)});
+        if(!doc.documentElement.textContent.includes('MARKER_COVER_WITH_BODY') ||
+          doc.documentElement.textContent.includes(coverType.topic) ||
+          !res.notes.some(x=>x.includes('текст вне полей')))
+          bad.push(['mixed cover and author content inside or after a table','the source table must not be deleted']);
+      }
+      const tableCoverFile=Array.from(new Uint8Array(await build(smallTable(tableCover)+hardBreak+ending+verifyTable)));
       const unclearFile=Array.from(new Uint8Array(await build(unclear)));
-      return {report,bad,ambiguous,file,cover,unclearFile};
+      return {report,bad,ambiguous,file,cover,unclearFile,tableCoverFile};
     },{named,layouts});
     console.log(JSON.stringify({report:result.report,bad:result.bad,ambiguity:result.ambiguous},null,2));
     const formatButton=p.locator('#stoGo');
@@ -241,6 +279,22 @@ const layouts=['no-styles','wrong-font','table-caption','math','split-runs','man
       },data);
       assert.match(doc,/Авторский титульник/);
       assert.match(doc,/Авторская строка перед первым заголовком/);
+      assert.equal(doc.match(/РЕФЕРАТ/g)?.length,1);
+    });
+    await ui('a compact title table is replaced once, preserving the body table in the actual download',async()=>{
+      await load('#stoFile','Реферат с табличным титулом.docx',result.tableCoverFile);
+      await p.waitForFunction(()=>/Реферат/i.test(document.querySelector('#kFound').textContent) && !document.querySelector('#stoGo').disabled);
+      await formatButton.click();
+      const [dl]=await Promise.all([p.waitForEvent('download'),p.locator('#stoDl').click()]);
+      const data=Array.from(await fs.readFile(await dl.path()));
+      const doc=await p.evaluate(async bytes=>{
+        const parts=await Formatter.unzip(new Uint8Array(bytes).buffer);
+        const xml=new TextDecoder().decode(parts.find(x=>x.name==='word/document.xml').data);
+        return new DOMParser().parseFromString(xml,'application/xml').documentElement.textContent;
+      },data);
+      assert.match(doc,/Авторский титульник/);
+      assert.match(doc,/MARKER_TBL_A/);
+      assert.match(doc,/MARKER_TBL_B/);
       assert.equal(doc.match(/РЕФЕРАТ/g)?.length,1);
     });
     assert.deepEqual(errors,[]);

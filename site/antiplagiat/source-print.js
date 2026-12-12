@@ -7,6 +7,28 @@ const status = document.getElementById('status');
 const print = document.getElementById('print');
 print.onclick = () => window.print();
 
+const wordNS = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+const pageInstruction = text => /^\s*(?:PAGE|NUMPAGES|SECTIONPAGES)(?=\s|\\|$)/i.test(text);
+function hasPageField(doc) {
+  const running = [];
+  for (const node of doc.getElementsByTagNameNS(wordNS, '*')) {
+    if (node.localName === 'fldSimple' && pageInstruction(node.getAttributeNS(wordNS, 'instr') || '')) return true;
+    if (node.localName === 'fldChar') {
+      const mode = node.getAttributeNS(wordNS,'fldCharType');
+      if (mode === 'begin') running.push('');
+      else if (running.length && (mode === 'end' || mode === 'separate')) {
+        if (pageInstruction(running[running.length - 1])) return true;
+        if (mode === 'end') running.pop();
+        else running[running.length - 1] = ' ';
+      }
+    } else if (node.localName === 'instrText' && running.length) {
+      running[running.length - 1] += node.textContent;
+    }
+  }
+  return false;
+}
+
+
 async function render(bytes, name) {
   // Validate actual deflated byte counts/CRC before letting the viewer consume the archive.
   // Never run Formatter.formatDocx, STO counters, paywall or reporting in this path.
@@ -15,8 +37,16 @@ async function render(bytes, name) {
   if (!main || !entries.some(entry => entry.name === '[Content_Types].xml')) throw Error('Это не DOCX.');
   const documentXml = new DOMParser().parseFromString(new TextDecoder().decode(main.data), 'application/xml');
   if (documentXml.documentElement.localName !== 'document' ||
-      documentXml.documentElement.namespaceURI !== 'http://schemas.openxmlformats.org/wordprocessingml/2006/main') {
+      documentXml.documentElement.namespaceURI !== wordNS) {
     throw Error('Не удалось прочитать DOCX.');
+  }
+
+  const pageFields = hasPageField(documentXml) || entries.some(entry =>
+    /^word\/(?:header|footer)[^/]*\.xml$/i.test(entry.name) &&
+    hasPageField(new DOMParser().parseFromString(new TextDecoder().decode(entry.data), 'application/xml'))
+  );
+  if (pageFields) {
+    document.getElementById('tip').append(' Автоматические номера страниц могут не отобразиться. Если нужны точные номера и разбивка на страницы, сохрани PDF в Word или LibreOffice.');
   }
 
   const styles = document.createElement('div');

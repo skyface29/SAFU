@@ -34,6 +34,8 @@ jobs:
           npx playwright install --with-deps chromium
       - name: DOCX → PDF без правок
         run: node site/antiplagiat/tests/source-pdf.test.js
+      - name: СТО — единицы измерения, ссылки и приложения
+        run: node site/antiplagiat/tests/sto-qa-conformance.test.js
       - name: В браузере — вид работы, склейка, титул, страница
         run: |
           node site/antiplagiat/tests/sto.test.js

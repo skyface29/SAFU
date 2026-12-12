@@ -35,6 +35,26 @@ const types={'.js':'text/javascript','.mjs':'text/javascript','.html':'text/html
       p.on('pageerror',e=>errors.push(e.stack));
       if (process.env.STO_INLINE_DEBUG) { p.on('console',m=>console.log('CONSOLE',m.type(),m.text())); p.on('requestfailed',r=>console.log('FAILED',r.url(),r.failure())); }
       await p.goto(origin+'/antiplagiat/#sto');
+      if(viewport.width===1240){
+        // The Word preview schedules a tab measurement after rendering.
+        // Paged preview can detach a tab between render and that callback.
+        await p.evaluate(async()=>{
+          await loadScript('vendor/jszip.min.js');
+          await loadScript('vendor/docx-preview.min.js?v=sto-tab-guard');
+          const file=await StoTools.docxFromBody('<w:p><w:r><w:t>Оглавление</w:t><w:tab/><w:t>1</w:t></w:r></w:p>');
+          const host=document.createElement('div');
+          document.body.append(host);
+          try{
+            await window.docx.renderAsync(await file.arrayBuffer(),host,null,{experimental:true});
+            const tab=host.querySelector('span[class$="-tab-stop"]');
+            if(!tab)throw new Error('Synthetic preview has no tab');
+            tab.remove();
+            await new Promise(resolve=>setTimeout(resolve,750));
+          }finally{host.remove();}
+        });
+        assert.deepEqual(errors,[]);
+        console.log('✓ detached document tabs do not cause an uncaught preview error');
+      }
       const sample=await p.evaluate(async()=>{
         const para=(text,heading=false)=>'<w:p>'+(heading?'<w:pPr><w:pStyle w:val="Heading1"/></w:pPr>':'')+'<w:r><w:t>'+text+'</w:t></w:r></w:p>';
         const content=Array.from({length:38},(_,i)=>para('Абзац '+(i+1)+' с текстом учебной работы. Исходные параметры, условия эксперимента и наблюдения учитывались в одинаковом порядке.')).join('');

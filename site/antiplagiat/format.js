@@ -326,7 +326,9 @@ function rep(st, re, to) {
   out += st.s.slice(last); own.push(...st.own.slice(last));
   st.s = out; st.own = own; return st;
 }
-function fixTypography(p, stats, bib) {
+// п. 4.7.3.3: только слитная величина из закрытого списка единиц в обычном тексте.
+const JOINED_UNIT = /(?<=^|[ \u00a0(«])([-+−]?\d+(?:[.,]\d+)?)(кг|км|мм|см|мин|Вт|кВт|Гц)(?=$|[\s,;:!?)»]|\.(?![\p{L}\p{N}_.\/\\]))/gu;
+function fixTypography(p, stats, bib, plainUnits = false) {
   const ts = ownTexts(p);
   if (!ts.length) return;
   const st = joined(ts), orig = st.s;
@@ -339,6 +341,7 @@ function fixTypography(p, stats, bib) {
   rep(st, /([(\[«]) +/g, '$1');
   if (!bib) { rep(st, /([а-яё]{2}[»)]?[.!?])(?=[А-ЯЁ][а-яё])/g, '$1 '); rep(st, /([а-яё]),(?=[а-яё])/g, '$1, '); }
   rep(st, /(\S) +[-—] +(?=\S)/g, '$1 – '); rep(st, /(\S) -- (?=\S)/g, '$1 – ');
+  if (cyr && plainUnits && !/(?:https?:\/\/|www\.|[@`])/i.test(st.s)) rep(st, JOINED_UNIT, '$1' + NB + '$2');
   if (cyr) nbsp(st);
   if (cyr && st.s.includes('"')) {
     const s0 = st.s;
@@ -927,7 +930,15 @@ async function formatOnce(buf, opts) {
   {
     // титул кончается строкой «Архангельск 2026»: всё, что после неё, уже работа (иначе можно потерять текст при замене титула)
     const j = B.slice(0, titleEnd).findIndex(b => b.localName === 'p' && CITY_YEAR.test(info.get(b).text));
-    if (j >= 0) { titleEnd = j + 1; while (titleEnd < B.length && B[titleEnd].localName === 'p' && !info.get(B[titleEnd]).text && !hasDrawing(B[titleEnd])) titleEnd++; }
+    if (j >= 0) {
+      titleEnd = j + 1;
+      const isSpacer = b => b.localName === 'p' && !info.get(b).text && !hasDrawing(b) && !hasMath(b) &&
+        !['fldChar', 'fldSimple', 'bookmarkStart', 'commentRangeStart', 'footnoteReference', 'endnoteReference']
+          .some(n => b.getElementsByTagNameNS(W, n).length);
+      // A paragraph without ordinary text need not be empty: an equation,
+      // reference or field immediately after the city belongs to the work.
+      while (titleEnd < B.length && isSpacer(B[titleEnd])) titleEnd++;
+    }
   }
   {
     // титульный лист короткий: если до первого заголовка уже идёт обычный текст, титул кончается на разрыве страницы перед ним (или его нет)
@@ -940,12 +951,41 @@ async function formatOnce(buf, opts) {
   }
   // The first recognized heading is a styling boundary, not permission to
   // delete that whole prefix: a short introduction can precede the heading.
+  const institutionClue = /министерств|университет|высшая школа|(?:^|\s)сафу(?=[\s.,]|$)/iu;
+  const namedCoverClue = /^титульный лист$/iu;
+  const authorClue = /^(?:выполнил(?:а|и)?|проверил(?:а|и)?|преподаватель|студент(?:ка)?|руководитель)(?=[\s:]|$)|(?:группа|шифр)\s+\S/iu;
+  const workTitleClue = /^(?:курсовая работа|курсовой проект|реферат|эссе|контрольная работа|(?:лабораторная|практическая) работа|доклад|расч[её]тно-графическая работа|отч[её]т)(?=[\s:.№]|$)/iu;
+  const coverLabel = /^(?:выполнил[аи]?|проверил[аи]?|преподаватель|студент(?:ка)?|руководитель|курс|группа|шифр)\s*[:№]/iu;
+  const fullName = /^[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+(?:вич|вна)\s*$/u;
+  // Some Word templates build a cover out of a compact, often borderless
+  // table. Read its cells only with multiple independent cover clues; a
+  // manuscript table is still content, not part of a disposable title.
+  const tableCoverLines = (b, i) => {
+    if (i > 12 || b.localName !== 'tbl' || b.getElementsByTagNameNS(W, 'tbl').length ||
+        hasDrawing(b) || hasMath(b) || b.getElementsByTagNameNS(W, 'fldChar').length) return [];
+    const rows = kids(b, 'tr');
+    if (!rows.length || rows.length > 24 || rows.some(r => !kids(r, 'tc').length || kids(r, 'tc').length > 2)) return [];
+    const lines = [...b.getElementsByTagNameNS(W, 'p')].map(p => paraText(p).replace(/\s+/gu, ' ').trim()).filter(Boolean);
+    return lines.length <= 30 && lines.every(t => t.length <= 250) &&
+      lines.some(t => institutionClue.test(t) || namedCoverClue.test(t)) &&
+      lines.some(t => workTitleClue.test(t)) && lines.some(t => authorClue.test(t)) ? lines : [];
+  };
   const sourceFront = B.slice(0, titleEnd);
-  const titleClues = sourceFront.map(b => info.get(b).text || '');
-  const institution = /министерств|университет|высшая школа|(?:^|\s)сафу(?=[\s.,]|$)/iu.test(titleClues.join(' '));
-  const namedCover = titleClues.some(t => /^титульный лист$/iu.test(t));
-  const authorAt = titleClues.findIndex(t => /^(?:выполнил|выполнила|проверил|преподаватель|студент|руководитель)(?=[\s:]|$)|(?:группа|шифр)\s+\S/iu.test(t));
-  const cityAt = sourceFront.findIndex(b => b.localName === 'p' && CITY_YEAR.test(info.get(b).text));
+  const titleClues = sourceFront.map((b, i) => b.localName === 'tbl' ? tableCoverLines(b, i) : [info.get(b).text || '']);
+  const allTitleClues = titleClues.flat();
+  const institution = institutionClue.test(allTitleClues.join(' '));
+  const namedCover = allTitleClues.some(t => namedCoverClue.test(t));
+  const authorAt = titleClues.findIndex(lines => lines.some(t => authorClue.test(t)));
+  const cityAt = titleClues.findIndex(lines => CITY_YEAR.test(lines[lines.length - 1] || ''));
+  const possibleTableCover = titleClues.findIndex((lines, i) => sourceFront[i].localName === 'tbl' && lines.length);
+  const knownCoverMetadata = t => coverLabel.test(t) || fullName.test(t) || CITY_YEAR.test(t);
+  const coverTableHasBody = possibleTableCover >= 0 && (
+    titleClues.some((lines, i) => sourceFront[i].localName === 'tbl' && lines.length &&
+      lines.slice(lines.findIndex(t => authorClue.test(t)) + 1).some(t => !knownCoverMetadata(t))) ||
+    (cityAt > possibleTableCover && sourceFront.slice(possibleTableCover + 1, cityAt).some((b, i) =>
+      b.localName !== 'p' || hasDrawing(b) || hasMath(b) ||
+      titleClues[possibleTableCover + i + 1].some(t => t && !knownCoverMetadata(t))))
+  );
   // Keep the cover boundary separately from the numbering boundary: a malformed
   // manual contents page may not be recognized as the start of numbering.
   let coverAnchor = cityAt >= 0 && (institution || namedCover) ? sourceFront[cityAt] : null;
@@ -953,6 +993,13 @@ async function formatOnce(buf, opts) {
     if (!(institution || namedCover) || (!coverAnchor && authorAt < 0)) {
       titleEnd = 0;
       notes.push('Старый титульный блок не опознан однозначно: вводный текст сохранён после нового титульного листа.');
+    } else if (coverTableHasBody) {
+      opts.titleXml = null;
+      notes.push('Исходный титульный лист сохранён: найден текст вне полей табличного шаблона.');
+    } else if (coverAnchor?.localName === 'tbl') {
+      // The city/year was found in the last cell of a recognized cover table;
+      // replace just that table and its preceding cover paragraphs.
+      titleEnd = cityAt + 1;
     } else if (!coverAnchor) {
       // Only remove paragraphs on the cover side of an explicit page boundary.
       // A soft/rendered break never authorizes deleting content.
@@ -960,20 +1007,24 @@ async function formatOnce(buf, opts) {
         const x = kid(kid(b, 'pPr'), 'pageBreakBefore');
         return !!x && !['0', 'false', 'off'].includes(attr(x, 'val'));
       };
-      const coverLabel = /^(?:выполнил[аи]?|проверил[аи]?|преподаватель|студент(?:ка)?|руководитель|курс|группа|шифр)\s*[:№]/iu;
-      const fullName = /^[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+(?:вич|вна)\s*$/u;
       // A late page break is not enough: after the first author line only
       // explicit cover metadata and blank separators may precede the cut.
       const hasBody = b => b.localName !== 'p' || hasDrawing(b) || hasMath(b) ||
         (info.get(b).text && !coverLabel.test(info.get(b).text) && !fullName.test(info.get(b).text));
-      const hardCut = sourceFront.findIndex((b, i) => {
-        if (b.localName !== 'p' || i <= authorAt || sourceFront.slice(authorAt + 1, i).some(hasBody)) return false;
+      let hardCut = -1;
+      for (let i = authorAt + 1; i < sourceFront.length; i++) {
+        const b = sourceFront[i];
+        if (b.localName !== 'p') break;
         const sect = kid(kid(b, 'pPr'), 'sectPr');
         const nextPage = sect && !['continuous', 'nextColumn'].includes(attr(kid(sect, 'type'), 'val'));
         const empty = !info.get(b).text && !hasDrawing(b) && !hasMath(b);
-        return pageBefore(b) || (empty && (nextPage ||
-          [...b.getElementsByTagNameNS(W, 'br')].some(e => attr(e, 'type') === 'page')));
-      });
+        if (pageBefore(b) || (empty && (nextPage ||
+          [...b.getElementsByTagNameNS(W, 'br')].some(e => attr(e, 'type') === 'page')))) {
+          hardCut = i;
+          break;
+        }
+        if (hasBody(b)) break;
+      }
       if (hardCut >= 0) titleEnd = hardCut;
       else {
         opts.titleXml = null;
@@ -1241,9 +1292,16 @@ async function formatOnce(buf, opts) {
         if (list) { const ind = ensure(pPr, 'ind'); setAttrs(ind, { left: 0, start: null, hanging: null, firstLine: Math.round(prof.indent * TW_CM), right: 0, firstLineChars: null, leftChars: null, hangingChars: null }); }
         else setIndent(pPr, prof.indent, 0);
         setJc(pPr, 'both');
-        runsOf(p, r => setRun(r, prof, size, {}));
+        const plainUnits = opts.typography && opts.profile === 'safu' && !hasMath(p) && !hasDrawing(p) &&
+          !monoShare(p) && !['hyperlink', 'fldSimple', 'fldChar', 'instrText'].some(tag => p.getElementsByTagNameNS(W, tag).length);
+        runsOf(p, r => {
+          const font = kid(kid(r, 'rPr'), 'rFonts');
+          // Keep explicit inline code identifiable for later formatting passes.
+          const inlineCode = MONO.test((attr(font, 'ascii') || '') + ' ' + (attr(font, 'hAnsi') || ''));
+          setRun(r, prof, size, { keepFont: inlineCode });
+        });
         dropLeadingTabs(p);
-        if (opts.typography) { if (stripLead(p, /^[•·▪●◦][\s\u00a0]*/)) { const t0 = ownTexts(p).find(t => t.textContent) || ownTexts(p)[0]; if (t0) t0.textContent = '- ' + t0.textContent; } fixTypography(p, stats); }
+        if (opts.typography) { if (stripLead(p, /^[•·▪●◦][\s\u00a0]*/)) { const t0 = ownTexts(p).find(t => t.textContent) || ownTexts(p)[0]; if (t0) t0.textContent = '- ' + t0.textContent; } fixTypography(p, stats, false, plainUnits); }
         if (nx && nx.kind === 'figure') ensure(pPr, 'keepNext');
       }
     }
