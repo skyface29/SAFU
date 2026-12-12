@@ -11,9 +11,9 @@ const {chromium}=require('playwright');
     const result=await page.evaluate(()=>{
       const W='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
       const p=(s,h,style)=>'<w:p>'+(h||style?'<w:pPr><w:pStyle w:val="'+(style||'Heading'+h)+'"/></w:pPr>':'')+'<w:r><w:t>'+s+'</w:t></w:r></w:p>';
-      const documentPlan=source=>ZashitaPlan.documentPlan([{
+      const documentPlan=(source,extra=[])=>ZashitaPlan.documentPlan([{
         name:'word/document.xml',data:new TextEncoder().encode('<w:document xmlns:w="'+W+'"><w:body>'+source+'</w:body></w:document>')
-      }]);
+      },...extra]);
       const assemble=(body,minutes=3)=>ZashitaPlan.assemble({topic:'Учебный пример'},documentPlan(body),minutes);
       const table=rows=>'<w:tbl>'+rows.map(r=>'<w:tr>'+r.map((v,j)=>'<w:tc>'+
         (j===0&&v==='Слитая метка'?'<w:tcPr><w:gridSpan w:val="2"/></w:tcPr>':'')+p(v)+'</w:tc>').join('')+'</w:tr>').join('')+'</w:tbl>';
@@ -52,8 +52,19 @@ const {chromium}=require('playwright');
       const signed=assemble(p('Выводы')+p('Температура первого режима: −5 °C.')+p('Температура первого режима: +5 °C.'));
       const uncertainty=p('Выводы')+p('По двум запускам производство достигло 44 событий в минуту.')+
         p('Длительность измеренного цикла составила 18 секунд.')+p('Однако параметры не проверяли в реальной эксплуатации.');
+      const imageParts=id=>[
+        {name:'word/_rels/document.xml.rels',data:new TextEncoder().encode('<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="'+id+'" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="media/swatch.png"/></Relationships>')},
+        {name:'word/media/swatch.png',data:Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2gAAAAASUVORK5CYII='),c=>c.charCodeAt(0))}
+      ];
+      const graphic='<w:p><w:r><w:drawing xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><a:blip r:embed="rIdImage"/></w:drawing></w:r></w:p>';
+      const nativePDF=documentPlan(p('Study of processing times in a repeatable experiment')+graphic+
+        p('Figure 1. Measurements of processing time')+p('Source measurements were checked against the experimental log.'),imageParts('rIdImage'));
+      const logo=documentPlan(p('A university document')+graphic+p('Figure 1. University logo')+p('Subsequent prose describes a repeatable controlled experiment.'),imageParts('rIdImage'));
+      const frontFigure=documentPlan(p('Выполнила: Имя на титуле')+graphic+p('Рисунок 1. Титульная иллюстрация')+
+        p('Последующий основной текст подробно описывает метод работы с измерительным стендом.'),imageParts('rIdImage'));
       const summary=deck=>({text:deck.speech.text,words:deck.speech.words,slides:deck.slides,warnings:deck.warnings});
       return {long:summary(long),onlyAbstract:summary(onlyAbstract),unlabeled:summary(unlabeled),flattened:summary(flattened),pivotal,
+        nativeFigure:nativePDF.figures.map(f=>f.caption),logoFigures:logo.figures.length,frontFigures:frontFigure.figures.length,
         boundaries:summary(boundaries),signed:summary(signed),caveats:[3,5].map(minutes=>summary(assemble(uncertainty,minutes)))};
     });
     const deck=result.long, noteResults=deck.slides.filter(s=>s.kind==='result');
@@ -82,6 +93,9 @@ const {chromium}=require('playwright');
       assert.match(resultNotes,/18 секунд/u);
       assert.match(resultNotes,/не проверяли в реальной эксплуатации/u);
     }
-    console.log('✓ 8 cases: front matter excluded, late evidence prioritized, line breaks never glue digits, signed values preserved, caveats retained in 3/5 min');
+    assert.deepEqual(result.nativeFigure,['Figure 1. Measurements of processing time']);
+    assert.equal(result.logoFigures,0);
+    assert.equal(result.frontFigures,0);
+    console.log('✓ 11 cases: includes authentic early PDF figure but no logos/front figures, preserves source numbers and caveats');
   } finally { await browser.close(); }
 })().catch(err=>{console.error(err);process.exitCode=1;});

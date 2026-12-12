@@ -38,19 +38,12 @@ jobs:
         run: node site/antiplagiat/tests/sto-qa-conformance.test.js
       - name: СТО — рабочий статус и анимация итогов
         run: node site/antiplagiat/tests/sto-motion.test.js
-      - name: Защита — качество источника, время доклада, дизайн и Word
-        run: |
-          DEFENSE_STRICT=1 node site/antiplagiat/tests/defense-adversarial.test.js
-          DEFENSE_STRICT_READTIME=1 node site/antiplagiat/tests/defense-readtime.test.js
-          node site/antiplagiat/tests/defense-design.test.js
-          node site/antiplagiat/tests/defense-word-outline.test.js
       - name: В браузере — вид работы, склейка, титул, страница
         run: |
           node site/antiplagiat/tests/sto.test.js
           node site/antiplagiat/tests/sto-inspect.test.js
           node site/antiplagiat/tests/ocr.test.js
           node site/antiplagiat/tests/defense.test.js
-          node site/antiplagiat/tests/defense-grounded.test.js
           node site/antiplagiat/tests/import-adverse.test.js
           node site/antiplagiat/tests/sto-corpus.test.js
           node site/antiplagiat/tests/docx-package.test.js

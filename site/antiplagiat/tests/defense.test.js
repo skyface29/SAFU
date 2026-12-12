@@ -202,4 +202,14 @@ const types = {'.js':'text/javascript','.mjs':'text/javascript','.html':'text/ht
       await fs.writeFile(path.join(process.env.DEFENSE_OUT,'Айсберг (пример доклада).docx'),Buffer.from(values.doc));
     }
   } finally { await browser?.close(); await new Promise(resolve=>server.close(resolve)); }
-})().catch(error=>{console.error(error);process.exitCode=1;});
+})().then(()=>{
+  // The existing website CI entry point runs all defense regressions.
+  // Keeping orchestration here means a site-only merge won't start a native IPA release.
+  const {execFileSync}=require('node:child_process');
+  for(const name of ['defense-grounded','defense-adversarial','defense-readtime','defense-design','defense-word-outline']) {
+    execFileSync(process.execPath,[path.join(__dirname,name+'.test.js')],{
+      stdio:'inherit',
+      env:{...process.env,DEFENSE_STRICT:'1',DEFENSE_STRICT_READTIME:'1'}
+    });
+  }
+}).catch(error=>{console.error(error);process.exitCode=1;});

@@ -45,9 +45,10 @@ const category = value => {
   if (/^(?:ограничения(?: работы| исследования)?|погрешность измерений)$/u.test(t)) return 'limit';
   return 'work';
 };
-const isCaption = value => /^(?:рисунок|рис\.?|таблица|figure)\s+(?:[а-яa-z]\.\s*)?\d/iu.test(value);
+const isCaption = value => /^(?:рисунок|рис\.?|таблица|table|figure)\s+(?:[а-яa-z]\.\s*)?\d/iu.test(value);
 const isImageCaption = value => /^(?:рисунок|рис\.?|figure)\s+(?:[а-яa-z]\.\s*)?\d/iu.test(value);
-const isTableCaption = value => /^таблица\s+(?:[а-яa-z]\.\s*)?\d/iu.test(value);
+const decorativeCaption = value => /(?:логотип|эмблема|обложка|\blogo\b|\bemblem\b|\bcover page\b)/iu.test(value);
+const isTableCaption = value => /^(?:таблица|table)\s+(?:[а-яa-z]\.\s*)?\d/iu.test(value);
 const frontMatter = /^(?:министерство|федеральное государственное|северный арктический федеральный|университет(?: имени| им\.)|кафедра |высшая школа|институт |выполнил[аи]?(?:\s|:)|проверил[аи]?(?:\s|:)|руководител[ья](?:\s|:)|обучающ|студент\b|группа\s|дисциплина\s*:|архангельск\s*[,–—-]?\s*20\d{2}|титульный лист|лист для замечаний|(?:лабораторная|контрольная|практическая|курсовая) работа(?:\s*№?\s*\d+)?$)/iu;
 const listMark = /^(?:[-–•]|\d+[.)]|[а-я][)])\s+/iu;
 const numerical = /(?:\d+[,.]\d+|\d+\s*(?:%|мс|сек(?:унд[а-я]*)?|минут[а-я]*|событи[йя]|запуск[а-я]*|запис[а-я]*|строк[а-я]*|балл[а-я]*|пункт[а-я]*|шт\.|ГБ|МБ|Гц|мкм|мм|см|кг)|\d+\s+(?:против|из)\s+\d+)/iu;
@@ -145,7 +146,7 @@ function documentPlan(entries) {
   const model = { goal:'', tasks:[], sections:[], results:[], figures:[], limitations:[], intro:[], loose:[], tables:[], sources:[] };
   const addFigure = (p, caption, context, index) => {
     const file = rels.get(p.rid), data = map.get(file);
-    if (!data || !caption || data.byteLength > 4 * 1024 * 1024 || model.figures.some(x=>x.file===file) || model.figures.length >= 24) return;
+    if (!data || !caption || decorativeCaption(caption) || data.byteLength > 4 * 1024 * 1024 || model.figures.some(x=>x.file===file) || model.figures.length >= 24) return;
     const ext = /\.png$/iu.test(file) ? 'png' : 'jpeg';
     const png = data[0] === 137 && data[1] === 80 && data[2] === 78 && data[3] === 71;
     const jpeg = data[0] === 255 && data[1] === 216;
@@ -169,12 +170,27 @@ function documentPlan(entries) {
   const candidate = p => p && !p.toc && !p.mono && !frontMatter.test(p.txt) && !isCaption(p.txt) &&
     (['intro','goal','conclusion','result','limit'].includes(p.type) ||
       (p.type === 'work' && p.heading && /^(?:ход работы|основная часть|материалы|методик|постановка|результат|экспериментальная|теоретическая|практическая)/iu.test(unmark(p.txt))));
-  let start=ps.findIndex(candidate);
+  const semanticStart=ps.findIndex(candidate);
+  let start=semanticStart;
   const lastFront=ps.reduce((index,p,i)=>!p.toc && p.type==='skip'?i:index,-1);
   if (start<0 && lastFront<0) start=ps.findIndex(p=>!p.toc && /^цель(?: работы| исследования| проекта)?\s*[:：–—-]/iu.test(p.txt));
   if (start<0) start=ps.findIndex((p,i)=>i>lastFront && p.txt && !p.toc && !p.mono && p.type==='work' && !frontMatter.test(p.txt) &&
     !isCaption(p.txt) && (!p.heading && lastFront<0 && (p.txt.length>=58 && /[.!?]$/u.test(p.txt) || compactResult(p.txt)) ||
       p.heading && !/^тема(?: работы)?\s*[:：]/iu.test(p.txt)));
+  if (semanticStart<0 && lastFront<0 && !ps.slice(0,start<0?ps.length:start).some(p=>frontMatter.test(p.txt))) {
+    // A native PDF often starts with a short title then a real diagram or table,
+    // before its first qualifying prose. Keep only explicitly captioned artifacts.
+    const beginning=ps.slice(0,start<0?ps.length:start);
+    const artifact=beginning.findIndex((p,i)=>{
+      const before=ps.slice(Math.max(0,i-2),i).reverse().find(x=>x.txt || x.rid);
+      if (p.table?.length && before && isTableCaption(before.txt)) return true;
+      if (!p.rid || !rels.has(p.rid) || !map.has(rels.get(p.rid))) return false;
+      const after=ps.slice(i+1,i+4).find(x=>x.txt || x.rid);
+      return [before,after].some(x=>x && !x.toc && isImageCaption(x.txt) &&
+        !decorativeCaption(x.txt));
+    });
+    if (artifact>=0) start=artifact;
+  }
   if (start<0) start=ps.length;
   let part='body', active=null, goalMode='';
   const usedCaptions=new Set();
@@ -193,13 +209,13 @@ function documentPlan(entries) {
     if (p.type === 'end') break;
     if (p.type === 'skip') { part='skip'; active=null; continue; }
     if (p.table && part!=='skip') {
-      const prev=ps.slice(Math.max(start,i-2),i).reverse().find(x=>x.txt);
+      const prev=ps.slice(Math.max(0,i-2),i).reverse().find(x=>x.txt);
       const caption=prev && isTableCaption(prev.txt) ? prev.txt : part==='result' ? activeSource() : '';
       if (caption) makeTable(p.table,caption,activeSource(),i);
       continue;
     }
     if (p.rid && part !== 'skip') {
-      const prev = ps.slice(Math.max(start,i-2),i).reverse().find(x=>x.txt || x.rid);
+      const prev = ps.slice(Math.max(0,i-2),i).reverse().find(x=>x.txt || x.rid);
       const next = ps.slice(i+1,i+4).find(x=>x.txt || x.rid);
       const cap = [prev,next].find(x=>x && isImageCaption(x.txt) && !usedCaptions.has(x));
       if (cap) {
