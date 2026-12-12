@@ -1,0 +1,151 @@
+name: iPhone feature verification
+on:
+  push:
+    branches: [verify/ios-schedule-settings]
+    paths: ['ios-verification/**', '.github/workflows/ios-feature-verification.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: iphone-feature-verification
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Apply source changes to the confirmed iPhone archive
+        run: |
+          echo 'af187015492d3a4606d592ef930f0c60c263b62029e0fc5d447db4a39aedfdec  SAFU.zip' | shasum -a 256 -c
+          unzip -q SAFU.zip
+          for patch in "$PWD"/ios-verification/*.patch; do
+            (cd SAFU && patch --dry-run --batch -p1 < "$patch" && patch --batch -p1 < "$patch")
+          done
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("SAFU/project.yml")
+          s = p.read_text()
+          for old, new in [('MARKETING_VERSION: "20.12"', 'MARKETING_VERSION: "20.13"'), ('CURRENT_PROJECT_VERSION: "162"', 'CURRENT_PROJECT_VERSION: "163"')]:
+              assert s.count(old) == 1, old
+              s = s.replace(old, new)
+          p.write_text(s)
+          p = Path("SAFU/Sources/Developer.swift")
+          s = p.read_text()
+          marker = '        ChangelogEntry(version: "20.12", items: ['
+          assert s.count(marker) == 1 and 'version: "20.13"' not in s
+          notes = [
+              'Расписание показывает настоящий номер пары, даже если день начинается со второй или третьей.',
+              'Приложение и сайт «Отметки» открывают общий журнал посещаемости для подключённых групп.',
+              'В профиле появились ссылки на сервисы Арктики.',
+              'Титульный лист можно настроить, посмотреть в формате A4 и сохранить в Word или PDF.',
+          ]
+          entry = '        ChangelogEntry(version: "20.13", items: [\n' + ''.join('            "' + line + '",\n' for line in notes) + '        ]),\n'
+          p.write_text(s.replace(marker, entry + marker))
+          PY
+          zip -qrX SAFU-candidate.zip SAFU -x '*.DS_Store' -x '__MACOSX*'
+          unzip -tq SAFU-candidate.zip
+      - name: Shared attendance protocol using only synthetic offline data
+        run: node ios-verification/mock-shared-journal.cjs
+      - name: Source regression tests
+        working-directory: SAFU
+        run: |
+          for test in scripts/test-pair-numbers.sh scripts/test-shared-attendance.sh scripts/test-title-page.sh; do
+            if [ -f "$test" ]; then bash "$test"; fi
+          done
+      - run: brew install xcodegen
+      - name: Compile the iPhone app and widget
+        env:
+          YANDEX_MAPKIT_KEY: ${{ secrets.YANDEX_MAPKIT_KEY }}
+        working-directory: SAFU
+        run: |
+          xcodegen generate
+          set -o pipefail
+          xcodebuild -project SAFU.xcodeproj -scheme SAFU -configuration Release -sdk iphoneos \
+            -destination 'generic/platform=iOS' SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" YANDEX_MAPKIT_KEY="$YANDEX_MAPKIT_KEY" build 2>&1 | tee "$GITHUB_WORKSPACE/iphone-build.log"
+      - name: Package and verify unsigned iPhone IPA
+        working-directory: SAFU
+        run: |
+          set -euo pipefail
+          apps=(build/Release-iphoneos/*.app)
+          test "${#apps[@]}" -eq 1
+          app="${apps[0]}"
+          test -d "$app"
+          plist="$app/Info.plist"
+          executable="$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$plist")"
+          version="$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$plist")"
+          build="$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$plist")"
+          test "$(/usr/libexec/PlistBuddy -c 'Print DTPlatformName' "$plist")" = iphoneos
+          test -x "$app/$executable"
+          xcrun lipo "$app/$executable" -verify_arch arm64
+          widgets=("$app"/PlugIns/*.appex)
+          test -d "${widgets[0]}"
+          if codesign -dv "$app" >/dev/null 2>&1 || [ -e "$app/embedded.mobileprovision" ]; then
+            echo "Expected unsigned app without a provisioning profile"
+            exit 1
+          fi
+          stage="$(mktemp -d)"
+          mkdir -p "$stage/Payload"
+          dest="$stage/Payload/$(basename "$app")"
+          ditto --norsrc --noextattr --noacl "$app" "$dest"
+          find "$dest" \( -name .DS_Store -o -name "._*" \) -delete
+          xattr -cr "$dest" || true
+          if [ -n "$(find "$dest" -type l -print -quit)" ]; then
+            echo "Unexpected symlink in the iPhone app bundle"
+            exit 1
+          fi
+          for p in "$dest/Info.plist" "$dest"/PlugIns/*.appex/Info.plist; do
+            plutil -convert xml1 "$p"
+            plutil -lint "$p"
+          done
+          ipa="Arktika-${version}-${build}-unsigned.ipa"
+          bundle="Payload/$(basename "$app")"
+          (cd "$stage" && zip -qX "$GITHUB_WORKSPACE/$ipa" Payload/ "$bundle/" "$bundle/Info.plist" && zip -qrX "$GITHUB_WORKSPACE/$ipa" Payload)
+          unzip -tq "$GITHUB_WORKSPACE/$ipa"
+          unzip -q "$GITHUB_WORKSPACE/$ipa" -d "$stage/check"
+          plutil -lint "$stage/check/$bundle/Info.plist"
+          xcrun lipo "$stage/check/$bundle/$executable" -verify_arch arm64
+          shasum -a 256 "$GITHUB_WORKSPACE/$ipa"
+          echo "Unsigned iOS arm64 IPA verified: $ipa"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: arktika-iphone-unsigned
+          path: 'Arktika-*-unsigned.ipa'
+          if-no-files-found: error
+          retention-days: 7
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: iphone-candidate-source-and-log
+          path: |
+            SAFU-candidate.zip
+            iphone-build.log
+          if-no-files-found: warn
+  stage-release-source:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/verify/ios-schedule-settings'
+    needs: verify
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: claude/iphone-release-20-13
+      - uses: actions/download-artifact@v4
+        with:
+          name: iphone-candidate-source-and-log
+          path: /tmp/arktika-verified
+      - name: Record the exact tested source on the iPhone release branch
+        run: |
+          set -euo pipefail
+          echo 'af187015492d3a4606d592ef930f0c60c263b62029e0fc5d447db4a39aedfdec  SAFU.zip' | sha256sum -c
+          ZIP=/tmp/arktika-verified/SAFU-candidate.zip
+          unzip -tq "$ZIP"
+          unzip -p "$ZIP" SAFU/project.yml | grep -Fx '    MARKETING_VERSION: "20.13"'
+          cp "$ZIP" SAFU.zip
+          git add -- SAFU.zip
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit -m 'Stage verified Arktika 20.13 iPhone source'
+          git push origin HEAD:refs/heads/claude/iphone-release-20-13

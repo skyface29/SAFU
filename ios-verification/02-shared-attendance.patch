@@ -1,0 +1,595 @@
+--- a/Sources/Attendance.swift
++++ b/Sources/Attendance.swift
+@@ -320,6 +320,8 @@
+     @State private var showExcuses = false
+     @State private var showExchange = false
+     @State private var showSite = false
++    @State private var showLocal = false
++    @AppStorage("otmetki.code") private var linkedCode = ""
+     @State private var rollCall: LessonSlot?
+     @State private var share: ShareItem?
+     @State private var copiedFrom: String?
+@@ -341,7 +343,37 @@
+     private var current: LessonSlot? { selected ?? initial ?? recent.first }
+ 
+     var body: some View {
++        Group {
++            if !linkedCode.isEmpty || showSite {
++                SiteAttendanceView(initialSlot: initial, showsDismiss: false, openLocal: {
++                    if linkedCode.isEmpty { showSite = false } else { showLocal = true }
++                })
++            } else {
++                localBody
++            }
++        }
++        .sheet(isPresented: $showLocal) {
++            NavigationStack {
++                localBody.toolbar {
++                    ToolbarItem(placement: .cancellationAction) { Button("Готово") { showLocal = false } }
++                }
++            }
++        }
++    }
++
++    private var localBody: some View {
+         List {
++            Section {
++                if linkedCode.isEmpty {
++                    Button { showSite = true } label: {
++                        menuRow("Общий журнал с сайтом", "globe", .teal, nil)
++                    }
++                }
++                Label("Локальный журнал", systemImage: "iphone")
++            } footer: {
++                Text("Локальные записи остаются на этом iPhone и не отправляются на сайт.")
++            }
++
+             if attendance.students.isEmpty {
+                 Section {
+                     VStack(alignment: .leading, spacing: 10) {
+@@ -474,14 +506,6 @@
+                 }
+             }
+ 
+-            Section {
+-                Button { showSite = true } label: {
+-                    menuRow("Сайт старост: общие отметки", "globe", .teal, UserDefaults.standard.string(forKey: "otmetki.code")?.isEmpty == false ? "подключён" : nil)
+-                }
+-            } footer: {
+-                Text("Подключи группу с arktika-app.ru/otmetki по коду: отметки станут общими с сайтом, замом, куратором и студентами. Там же отметки «опоздал» и «перезачёт».")
+-            }
+-
+             if !attendance.students.isEmpty {
+                 Section {
+                     Button { showExcuses = true } label: {
+@@ -518,7 +542,6 @@
+                     Button { showMonth = true } label: { Label("Рапортичка за месяц", systemImage: "doc.richtext") }
+                     Button { showExcuses = true } label: { Label("Справки", systemImage: "cross.case") }
+                     Button { showExchange = true } label: { Label("Обмен отметками", systemImage: "arrow.left.arrow.right") }
+-                    Button { showSite = true } label: { Label("Сайт старост", systemImage: "globe") }
+                 } label: {
+                     Image(systemName: "person.3.fill")
+                 }
+@@ -539,9 +562,6 @@
+         .sheet(isPresented: $showExchange) {
+             NavigationStack { AttendanceExchangeView() }.environmentObject(attendance)
+         }
+-        .sheet(isPresented: $showSite) {
+-            NavigationStack { SiteAttendanceView() }
+-        }
+         .sheet(item: $share) { ShareSheet(items: $0.items) }
+         .fullScreenCover(item: Binding(get: { rollCall.map { RollCallTarget(slot: $0) } }, set: { rollCall = $0?.slot })) { t in
+             RollCallView(slot: t.slot).environmentObject(attendance)
+--- a/Sources/SiteAttendance.swift
++++ b/Sources/SiteAttendance.swift
+@@ -92,17 +92,20 @@
+ }
+ 
+ enum OtmetkiError: LocalizedError {
+-    case message(String), http(Int, String), offline
++    case message(String), http(Int, String), offline, writeUnconfirmed, conflict
+     var errorDescription: String? {
+         switch self {
+         case .message(let m): return m
+         case .http(_, let m): return m
+         case .offline: return "Нет связи с сервером отметок"
++        case .writeUnconfirmed: return "Сервер не подтвердил операцию. Обнови журнал перед повтором."
++        case .conflict: return "Запись изменилась на сайте или на другом устройстве. Обнови журнал и проверь отметки."
+         }
+     }
+     var status: Int { if case .http(let s, _) = self { return s }; return 0 }
+ }
+ 
++@MainActor
+ enum OtmetkiAPI {
+     static let bases = ["https://functions.yandexcloud.net/d4e8m5ak49b1ggo0cbkh",   // функция Yandex
+                         "https://otmetki-api.zarubin-kirillcka.workers.dev/"]         // тот же сервер напрямую
+@@ -126,13 +129,23 @@
+                 let (data, resp) = try await URLSession.shared.data(for: req)
+                 let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                 let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+-                if code >= 200 && code < 300 { current = i; return j }
++                if code >= 200 && code < 300 {
++                    if body != nil, (j["ok"] as? Int) != 1 { throw OtmetkiError.writeUnconfirmed }
++                    current = i; return j
++                }
+                 let err = OtmetkiError.http(code, (j["error"] as? String) ?? "ошибка \(code)")
+-                if code >= 500 { last = err; continue }
++                if code >= 500 {
++                    if body != nil { throw OtmetkiError.writeUnconfirmed }
++                    last = err; continue
++                }
+                 throw err
++            } catch is CancellationError {
++                throw CancellationError()
+             } catch let e as OtmetkiError {
+                 throw e
+             } catch {
++                if Task.isCancelled { throw CancellationError() }
++                if body != nil { throw OtmetkiError.writeUnconfirmed }
+                 last = OtmetkiError.offline
+             }
+         }
+@@ -158,6 +171,7 @@
+     var t: String, e: String, subj: String, kind: String, teacher: String, sub: String
+     var saved: [String: SiteMark]?
+     var savedBy: String?
++    var revision: String? = nil
+     var id: String { key }
+ }
+ 
+@@ -175,6 +189,8 @@
+     @Published var items: [SiteLessonItem]?
+     @Published var error: String?
+     @Published var loading = false
++    @Published private(set) var writing = false
++    private var generation = UUID()
+     private var keys: OtmetkiCrypto.GroupKeys?
+     private var lessons: [String: [String: Any]] = [:]     // ключ пары → расшифрованный объект сайта
+ 
+@@ -196,16 +212,21 @@
+     }
+ 
+     /// Подключение: проверяем код, читаем список группы
+-    func connect(_ raw: String, who w: String) async throws {
++    func connect(_ raw: String, who w: String, preferred: Date? = nil) async throws {
+         let c = OtmetkiCrypto.normCode(raw)
+         guard c.count == 15 else { throw OtmetkiError.message("В коде группы 15 символов, сейчас \(c.count)") }
+         let k = OtmetkiCrypto.groupKeys(c)
+-        _ = try await readMeta(k)
++        let m = try await readMeta(k)
++        try Task.checkCancellation()
+         code = c; who = w
+-        await load()
++        await load(preferred: preferred, metadata: m)
+     }
+ 
+-    func disconnect() { code = ""; keys = nil; meta = [:]; roster = []; items = nil; lessons = [:] }
++    func disconnect() {
++        guard !writing else { return }
++        generation = UUID()
++        code = ""; keys = nil; meta = [:]; roster = []; items = nil; lessons = [:]; error = nil; loading = false
++    }
+ 
+     private func readMeta(_ k: OtmetkiCrypto.GroupKeys) async throws -> [String: Any] {
+         do {
+@@ -217,13 +238,17 @@
+         }
+     }
+ 
+-    func load() async {
+-        guard !code.isEmpty else { return }
++    func load(preferred: Date? = nil, metadata: [String: Any]? = nil) async {
++        guard !code.isEmpty, !loading, !writing else { return }
++        let epoch = generation
+         loading = true; error = nil
+-        defer { loading = false }
++        defer { if generation == epoch { loading = false } }
+         do {
+             let k = OtmetkiCrypto.groupKeys(code)
+-            let m = try await readMeta(k)
++            let m: [String: Any]
++            if let metadata { m = metadata } else { m = try await readMeta(k) }
++            try Task.checkCancellation()
++            guard generation == epoch else { return }
+             keys = k; meta = m
+             roster = (m["roster"] as? [[String: Any]] ?? []).compactMap {
+                 guard let id = $0["id"] as? String, let n = $0["n"] as? String, let t = $0["t"] as? String else { return nil }
+@@ -231,35 +256,69 @@
+             }
+             // неделя назад + сегодня, по Москве — как на сайте
+             let now = Date()
+-            let days = (0...7).map { Self.mskString(now.addingTimeInterval(Double($0 - 7) * 86400), "yyyy-MM-dd") }
+-            let months = Array(Set(days.map { String($0.prefix(7)) }))
++            let today = Self.mskString(now, "yyyy-MM-dd")
++            let target = preferred.flatMap { abs($0.timeIntervalSince(now)) < 400 * 86400 ? Self.mskString($0, "yyyy-MM-dd") : nil }
++            var days = (0...7).map { Self.mskString(now.addingTimeInterval(Double($0 - 7) * 86400), "yyyy-MM-dd") }
++            if let target, !days.contains(target) { days.append(target); days.sort() }
++            let months = Set(days.map { String($0.prefix(7)) }).sorted()
+             var all: [String: [String: Any]] = [:]
+             for mo in months {
+-                let r = try await OtmetkiAPI.call("month", ["g": k.gid, "m": mo])
+-                for (key, v) in r["items"] as? [String: String] ?? [:] {
+-                    guard let wrap = try? JSONSerialization.jsonObject(with: Data(v.utf8)) as? [String: Any],
+-                          let g = wrap["g"] as? String, let les = try? OtmetkiCrypto.dec(k.key, g) as? [String: Any] else { continue }
+-                    all[key] = les
+-                }
++                let r = try await readMonth(k, month: mo)
++                try Task.checkCancellation()
++                guard generation == epoch else { return }
++                all.merge(r) { _, recent in recent }
+             }
+             lessons = all
+-            let today = days.last!, soon = Self.mskString(now.addingTimeInterval(3600), "HH:mm")
++            let soonDate = now.addingTimeInterval(3600)
++            let soon = Self.mskString(soonDate, "yyyy-MM-dd") > today ? "23:59" : Self.mskString(soonDate, "HH:mm")
+             var out: [SiteLessonItem] = []
+             for d in days {
+-                for x in await dayItems(d) where x.saved != nil || d < today || x.t <= soon { out.append(x) }
+-            }
+-            items = out.reversed()
++                let entries = await dayItems(d)
++                try Task.checkCancellation()
++                guard generation == epoch else { return }
++                for x in entries where d == target || x.saved != nil || d < today || x.t <= soon { out.append(x) }
++            }
++            items = Array(out.reversed())
++        } catch is CancellationError {
++            return
+         } catch {
++            guard generation == epoch else { return }
+             self.error = error.localizedDescription
+             if items == nil { items = [] }
+         }
+     }
+ 
++    private func readMonth(_ k: OtmetkiCrypto.GroupKeys, month: String) async throws -> [String: [String: Any]] {
++        let r = try await OtmetkiAPI.call("month", ["g": k.gid, "m": month])
++        guard let encrypted = r["items"] as? [String: String] else {
++            throw OtmetkiError.message("Сервер вернул неполный журнал")
++        }
++        return try encrypted.mapValues { v in
++            guard let wrap = try JSONSerialization.jsonObject(with: Data(v.utf8)) as? [String: Any],
++                  let group = wrap["g"] as? String,
++                  let lesson = try OtmetkiCrypto.dec(k.key, group) as? [String: Any] else {
++                throw OtmetkiError.message("Не получилось прочитать отметки журнала")
++            }
++            return lesson
++        }
++    }
++
++    /// Optimistic preflight; the existing protocol has no atomic compare-and-set.
++    private func checkRevision(_ x: SiteLessonItem, key k: OtmetkiCrypto.GroupKeys, expected: String?) async throws {
++        let month = try await readMonth(k, month: String(x.date.prefix(7)))
++        guard try month[x.key].map(Self.revision) == expected else { throw OtmetkiError.conflict }
++    }
++
++    private static func revision(_ lesson: [String: Any]) throws -> String {
++        let canonical = try JSONSerialization.data(withJSONObject: lesson, options: [.sortedKeys])
++        return Data(SHA256.hash(data: canonical)).base64EncodedString()
++    }
++
+     private func item(key: String, date: String, from les: [String: Any]) -> SiteLessonItem {
+         SiteLessonItem(key: key, date: date, t: les["t"] as? String ?? "", e: les["e"] as? String ?? "",
+                        subj: les["subj"] as? String ?? "", kind: les["kind"] as? String ?? "",
+                        teacher: les["teacher"] as? String ?? "", sub: les["sub"] as? String ?? "",
+-                       saved: Self.marks(les), savedBy: les["by"] as? String)
++                       saved: Self.marks(les), savedBy: les["by"] as? String, revision: try? Self.revision(les))
+     }
+     private static func marks(_ les: [String: Any]) -> [String: SiteMark] {
+         var out: [String: SiteMark] = [:]
+@@ -323,8 +382,12 @@
+     }
+ 
+     /// Сохранить пару так же, как сайт: шифр для старост + часть каждого студента + подгруппа в meta
+-    func save(_ x: SiteLessonItem, marks: [String: SiteMark]) async throws {
++    func save(_ x: SiteLessonItem, marks: [String: SiteMark], expected: String?) async throws {
+         guard let k = keys else { throw OtmetkiError.message("Группа не открыта") }
++        guard !writing, !loading else { throw OtmetkiError.message("Подожди завершения синхронизации") }
++        writing = true
++        defer { writing = false }
++        try await checkRevision(x, key: k, expected: expected)
+         var les = lessons[x.key] ?? ["d": x.date, "t": x.t, "e": x.e, "subj": x.subj, "kind": x.kind, "teacher": x.teacher, "sub": x.sub]
+         les.removeValue(forKey: "_k")
+         les["marks"] = marks.mapValues { $0.rawValue }
+@@ -343,7 +406,9 @@
+         let ids = marks.filter { $0.value != .r || was0.contains($0.key) }.map { $0.key }.sorted()
+         var newMeta: [String: Any]?
+         if !x.sub.isEmpty && !ids.isEmpty && ids.count < roster.count && was0.sorted() != ids {
+-            var m = meta, s = subs
++            let remote = try await readMeta(k)
++            guard try Self.revision(remote) == Self.revision(meta) else { throw OtmetkiError.conflict }
++            var m = remote, s = subs
+             s[x.sub] = ids; m["subs"] = s
+             m["updated"] = Int(Date().timeIntervalSince1970 * 1000)
+             let md = try OtmetkiCrypto.enc(k.key, m)
+@@ -353,14 +418,22 @@
+         _ = try await OtmetkiAPI.call("put", body: ["g": k.gid, "w": k.w, "items": items])
+         lessons[x.key] = les
+         if let newMeta { meta = newMeta }
+-        if let i = items_index(x.key) { self.items?[i].saved = marks; self.items?[i].savedBy = who }
++        if let i = items_index(x.key) {
++            self.items?[i].saved = marks
++            self.items?[i].savedBy = who
++            self.items?[i].revision = try? Self.revision(les)
++        }
+     }
+ 
+     func delete(_ x: SiteLessonItem) async throws {
+-        guard let k = keys else { return }
++        guard let k = keys else { throw OtmetkiError.message("Группа не открыта") }
++        guard !writing, !loading else { throw OtmetkiError.message("Подожди завершения синхронизации") }
++        writing = true
++        defer { writing = false }
++        try await checkRevision(x, key: k, expected: x.revision)
+         _ = try await OtmetkiAPI.call("del", body: ["g": k.gid, "w": k.w, "k": x.key])
+         lessons[x.key] = nil
+-        if let i = items_index(x.key) { self.items?[i].saved = nil; self.items?[i].savedBy = nil }
++        if let i = items_index(x.key) { self.items?[i].saved = nil; self.items?[i].savedBy = nil; self.items?[i].revision = nil }
+     }
+ 
+     private func items_index(_ key: String) -> Int? { items?.firstIndex { $0.key == key } }
+@@ -384,6 +457,16 @@
+     @StateObject private var model = SiteAttendanceModel()
+     @Environment(\.dismiss) private var dismiss
+     @Environment(\.openURL) private var openURL
++    @Environment(\.scenePhase) private var scenePhase
++    let initialSlot: LessonSlot?
++    let showsDismiss: Bool
++    var openLocal: (() -> Void)?
++
++    init(initialSlot: LessonSlot? = nil, showsDismiss: Bool = true, openLocal: (() -> Void)? = nil) {
++        self.initialSlot = initialSlot
++        self.showsDismiss = showsDismiss
++        self.openLocal = openLocal
++    }
+     @State private var codeInput = ""
+     @State private var whoInput = "Староста"
+     @State private var busy = false
+@@ -392,6 +475,12 @@
+     @State private var draft: [String: SiteMark] = [:]
+     @State private var base: [String: SiteMark] = [:]
+     @State private var confirmUnlink = false
++    @State private var pendingDelete: SiteLessonItem?
++    @State private var draftRevision: String?
++    @State private var needsReview = false
++    private var dirty: Bool { draft != base }
++    private var locked: Bool { busy || model.loading || model.writing }
++    private var preferredDay: Date? { initialSlot?.start }
+     private let roles = ["Староста", "Зам старосты", "Куратор"]
+ 
+     var body: some View {
+@@ -401,23 +490,44 @@
+         .navigationTitle(model.code.isEmpty ? "Сайт старост" : model.name)
+         .navigationBarTitleDisplayMode(.inline)
+         .toolbar {
+-            ToolbarItem(placement: .cancellationAction) { Button("Готово") { dismiss() } }
++            if showsDismiss { ToolbarItem(placement: .cancellationAction) { Button("Готово") { dismiss() }.disabled(model.writing) } }
+             if !model.code.isEmpty {
+                 ToolbarItem(placement: .primaryAction) {
+                     Menu {
+-                        Button { Task { await model.load() } } label: { Label("Обновить", systemImage: "arrow.clockwise") }
++                        Button { Task { await model.load(preferred: preferredDay) } } label: { Label("Обновить с сайта", systemImage: "arrow.clockwise") }
++                        if let openLocal {
++                            Button(action: openLocal) { Label("Локальный журнал", systemImage: "iphone") }.disabled(locked)
++                        }
+                         Button { openURL(OtmetkiAPI.siteURL) } label: { Label("Открыть сайт", systemImage: "safari") }
+-                        Button(role: .destructive) { confirmUnlink = true } label: { Label("Отключить сайт", systemImage: "link.badge.plus") }
++                        Button(role: .destructive) { confirmUnlink = true } label: { Label("Отключить сайт", systemImage: "link.badge.plus") }.disabled(locked)
+                     } label: { Image(systemName: "ellipsis.circle") }
+                 }
+             }
+         }
+         .confirmationDialog("Отключить сайт?", isPresented: $confirmUnlink, titleVisibility: .visible) {
+-            Button("Отключить", role: .destructive) { model.disconnect(); selected = nil }
++            Button("Отключить", role: .destructive) { model.disconnect(); selected = nil; draft = [:]; base = [:] }
+         } message: {
+             Text("Отметки на сайте останутся. Посещаемость в приложении снова будет только на этом телефоне.")
+         }
+-        .task { if !model.code.isEmpty && model.items == nil { await model.load() } }
++        .confirmationDialog("Удалить отметки этой пары с сайта?", isPresented: Binding(
++            get: { pendingDelete != nil },
++            set: { if !$0 { pendingDelete = nil } }
++        ), titleVisibility: .visible, presenting: pendingDelete) { x in
++            Button("Удалить", role: .destructive) {
++                Task {
++                    do {
++                        try await model.delete(x)
++                        if let revised = current, revised.key == x.key { reset(revised) }
++                    } catch { handleWriteError(error) }
++                }
++            }
++        } message: { _ in
++            Text("Отметки пропадут из общего журнала и из личных ссылок студентов.")
++        }
++        .task { if !model.code.isEmpty && model.items == nil { await model.load(preferred: preferredDay) } }
++        .onChange(of: scenePhase) { phase in
++            if phase == .active && !model.code.isEmpty { Task { await model.load(preferred: preferredDay) } }
++        }
+     }
+ 
+     // MARK: подключение
+@@ -434,16 +544,18 @@
+                     .textInputAutocapitalization(.characters)
+                     .autocorrectionDisabled()
+             }
+-            Section("Кто ты в группе") {
+-                Picker("Роль", selection: $whoInput) { ForEach(roles, id: \.self) { Text($0 == "Зам старосты" ? "Зам" : $0).tag($0) } }
++            Section("Подпись в журнале") {
++                Picker("Подпись", selection: $whoInput) { ForEach(roles, id: \.self) { Text($0 == "Зам старосты" ? "Зам" : $0).tag($0) } }
+                     .pickerStyle(.segmented)
++                Text("Доступ к записи даёт код группы. Подпись только показывает, кто отметил.")
++                    .font(.caption).foregroundStyle(.secondary)
+             }
+             if let connectError { Section { Text(connectError).foregroundStyle(.red) } }
+             Section {
+                 Button {
+                     busy = true; connectError = nil
+                     Task {
+-                        do { try await model.connect(codeInput, who: whoInput); Haptics.success() }
++                        do { try await model.connect(codeInput, who: whoInput, preferred: preferredDay); Haptics.success() }
+                         catch { connectError = error.localizedDescription }
+                         busy = false
+                     }
+@@ -452,6 +564,9 @@
+                 }
+                 .disabled(busy || codeInput.isEmpty)
+                 Button { openURL(OtmetkiAPI.siteURL) } label: { Label("Группы ещё нет — создать на сайте", systemImage: "safari") }
++                if let openLocal {
++                    Button(action: openLocal) { Label("Открыть локальный журнал", systemImage: "iphone") }.disabled(busy)
++                }
+             } footer: {
+                 Text("Отметки, сделанные в приложении раньше, никуда не денутся.")
+             }
+@@ -460,16 +575,33 @@
+ 
+     // MARK: группа
+ 
+-    private var current: SiteLessonItem? { model.items?.first { $0.key == selected } ?? model.items?.first }
++    private var current: SiteLessonItem? {
++        if let selected { return model.items?.first { $0.key == selected } }
++        guard let initialSlot else { return model.items?.first }
++        let date = SiteAttendanceModel.mskString(initialSlot.start, "yyyy-MM-dd")
++        let time = SiteAttendanceModel.mskString(initialSlot.start, "HH:mm")
++        let subject = EventText.cleanSubject(initialSlot.lesson.subject).subject.lowercased()
++        let matches = (model.items ?? []).filter {
++            $0.date == date && $0.t == time && EventText.cleanSubject($0.subj).subject.lowercased() == subject
++        }
++        // Never choose an arbitrary subgroup for a scheduled lesson.
++        return matches.count == 1 ? matches.first : nil
++    }
+ 
+     private var groupView: some View {
+         List {
+             if let e = model.error {
+                 Section { Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+             }
+-            Section("Пары за неделю") {
++            Section {
++                Label("Общий журнал с сайтом", systemImage: "link.circle.fill").foregroundStyle(.teal)
++            } footer: {
++                Text("Отметки в приложении и на сайте хранятся в одном журнале.")
++            }
++            Section("Пары") {
+                 if model.items == nil { HStack { ProgressView(); Text("Загружаю…").foregroundStyle(.secondary) } }
+-                else if model.items?.isEmpty == true { Text("За неделю пар нет. Пару можно добавить на сайте вручную.").foregroundStyle(.secondary) }
++                else if model.items?.isEmpty == true { Text("Пар не найдено. Пару можно добавить на сайте вручную.").foregroundStyle(.secondary) }
++                else if initialSlot != nil && current == nil { Text("Проверь день и подгруппу, затем выбери пару вручную.").foregroundStyle(.secondary) }
+                 ScrollView(.horizontal, showsIndicators: false) {
+                     HStack(spacing: 8) {
+                         ForEach(model.items ?? []) { x in
+@@ -490,6 +622,7 @@
+                                             in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                             }
+                             .buttonStyle(.plain)
++                            .disabled(locked)
+                         }
+                     }
+                 }
+@@ -499,18 +632,52 @@
+                 lessonSection(x)
+             }
+         }
+-        .refreshable { await model.load() }
+-        .onChange(of: model.items) { _ in if let x = current, selected == nil || draft.isEmpty { reset(x) } }
++        .refreshable { await model.load(preferred: preferredDay) }
++        .onChange(of: model.items) { _ in
++            if let x = current {
++                if !dirty || selected == nil { reset(x) }
++                else if x.revision != draftRevision { needsReview = true }
++            }
++        }
++        .onAppear { if let x = current, selected == nil { reset(x) } }
+     }
+ 
+-    private func pick(_ x: SiteLessonItem) { selected = x.key; reset(x) }
+-    private func reset(_ x: SiteLessonItem) { draft = model.startMarks(x); base = draft }
++    private func pick(_ x: SiteLessonItem) { reset(x) }
++    private func reset(_ x: SiteLessonItem) {
++        selected = x.key
++        draft = model.startMarks(x); base = draft
++        draftRevision = x.revision
++        needsReview = false
++    }
++
++    private func handleWriteError(_ error: Error) {
++        if let e = error as? OtmetkiError {
++            switch e {
++            case .conflict, .writeUnconfirmed: needsReview = true
++            default: break
++            }
++        }
++        model.error = "Операция не подтверждена: " + error.localizedDescription
++    }
+ 
+     @ViewBuilder
+     private func lessonSection(_ x: SiteLessonItem) -> some View {
+         let on = model.roster.filter { draft[$0.id] == .p || draft[$0.id] == .l }.count
+         let tot = on + model.roster.filter { draft[$0.id] == .a || draft[$0.id] == .e }.count
+-        let unsaved = draft != (x.saved ?? [:])
++        let unsaved = dirty
++        if needsReview {
++            Section {
++                Button("Обновить с сайта и сбросить черновик", role: .destructive) {
++                    Task {
++                        await model.load(preferred: preferredDay)
++                        if model.error == nil, let refreshed = current { reset(refreshed) }
++                    }
++                }
++                .disabled(locked)
++            } footer: {
++                Text("Сверь отметки с сайтом, чтобы не перезаписать чужие изменения.")
++            }
++        }
+         Section {
+             HStack {
+                 VStack(alignment: .leading, spacing: 2) {
+@@ -536,11 +703,15 @@
+             }
+             .buttonStyle(.borderless)
+             .font(.subheadline.weight(.semibold))
++            .disabled(locked || needsReview)
+             Button {
+                 busy = true
+                 Task {
+-                    do { try await model.save(x, marks: draft); base = draft; Haptics.success() }
+-                    catch { model.error = "Не сохранилось: " + error.localizedDescription }
++                    do {
++                        try await model.save(x, marks: draft, expected: draftRevision)
++                        if let revised = current, revised.key == x.key { reset(revised) }
++                        Haptics.success()
++                    } catch { handleWriteError(error) }
+                     busy = false
+                 }
+             } label: {
+@@ -556,7 +727,7 @@
+                 .opacity(busy || (!unsaved && x.saved != nil) ? 0.5 : 1)
+             }
+             .buttonStyle(.plain)
+-            .disabled(busy || (!unsaved && x.saved != nil))
++            .disabled(locked || needsReview || (!unsaved && x.saved != nil))
+             .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+         } footer: {
+             if let by = x.savedBy { Text("Отметил: \(by.lowercased())") }
+@@ -587,6 +758,7 @@
+                         }
+                         .buttonStyle(.plain)
+                         .accessibilityLabel(m.title)
++                        .disabled(locked || needsReview)
+                     }
+                 }
+             }
+@@ -596,9 +768,10 @@
+ 
+         if x.saved != nil {
+             Section {
+-                Button(role: .destructive) {
+-                    Task { do { try await model.delete(x); reset(x) } catch { model.error = error.localizedDescription } }
+-                } label: { Label("Удалить пару из журнала", systemImage: "trash") }
++                Button(role: .destructive) { pendingDelete = x } label: {
++                    Label("Удалить пару из журнала", systemImage: "trash")
++                }
++                .disabled(locked || needsReview)
+             }
+         }
+     }

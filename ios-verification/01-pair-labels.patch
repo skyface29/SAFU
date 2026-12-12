@@ -1,0 +1,108 @@
+--- a/Shared/Schedule.swift
++++ b/Shared/Schedule.swift
+@@ -218,6 +218,10 @@
+     let end: Date
+     let address: String
+     var note: String = ""
++    // Только подтверждённый номер для интерфейса; lesson.pair остаётся для совместимой логики.
++    var displayPair: Int? = nil
++
++    var pairCaption: String? { displayPair.map { "\($0)-я пара" } }
+ 
+     var key: String { "\(Int(start.timeIntervalSince1970))-\(lesson.subject)-\(lesson.room)" }
+ 
+@@ -258,6 +262,16 @@
+             if diff < bestDiff { bestDiff = diff; best = i + 1 }
+         }
+         return best
++    }
++
++    /// Внешнее событие не содержит номера. Подтверждаем только точное совпадение
++    /// с университетскими звонками в московской зоне, не ближайший слот.
++    static func confirmedPair(for date: Date) -> Int? {
++        var cal = Calendar(identifier: .gregorian)
++        guard let moscow = TimeZone(identifier: "Europe/Moscow") else { return nil }
++        cal.timeZone = moscow
++        let start = cal.dateComponents([.hour, .minute], from: date)
++        return times.firstIndex { $0.0 == start.hour && $0.1 == start.minute }.map { $0 + 1 }
+     }
+ 
+     static func label(_ pair: Int) -> String {
+@@ -319,7 +333,8 @@
+                     return LessonSlot(lesson: Lesson(subject: e.subject, kind: e.kind,
+                                                      weekday: weekday(of: e.start), pair: Bells.pair(for: e.start),
+                                                      room: loc.room, building: loc.address, teacher: teacher),
+-                                      start: e.start, end: e.end, address: loc.address, note: e.note)
++                                      start: e.start, end: e.end, address: loc.address, note: e.note,
++                                      displayPair: Mirror.mirrorOnly(data.ruzInstitution) ? nil : Bells.confirmedPair(for: e.start))
+                 }
+                 .filterMySubgroup(data)
+         }
+@@ -336,7 +351,7 @@
+         }
+         let result: [LessonSlot] = matching.compactMap { l in
+             guard let iv = Bells.interval(pair: l.pair, on: day) else { return nil }
+-            return LessonSlot(lesson: l, start: iv.0, end: iv.1, address: address(for: l, in: data))
++            return LessonSlot(lesson: l, start: iv.0, end: iv.1, address: address(for: l, in: data), displayPair: l.pair)
+         }
+         return result.sorted { $0.start < $1.start }
+     }
+--- a/Sources/ScheduleView.swift
++++ b/Sources/ScheduleView.swift
+@@ -865,8 +865,9 @@
+             VStack(alignment: .leading, spacing: 2) {
+                 Text(hm(slot.start)).font(.subheadline.weight(.bold)).monospacedDigit()
+                 Text(hm(slot.end)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+-                if !compact {
+-                    Text("\(slot.lesson.pair) пара").font(.caption2).foregroundStyle(.secondary)
++                if let pairCaption = slot.pairCaption {
++                    Text(pairCaption).font(.caption2).foregroundStyle(.secondary)
++                        .fixedSize(horizontal: false, vertical: true)
+                 }
+             }
+             .frame(width: 50, alignment: .leading)
+@@ -1012,7 +1013,7 @@
+                         KindBadge(kind: slot.lesson.kind, size: 12)
+                         Text(slot.lesson.subject)
+                             .font(.system(.title2, design: .rounded).weight(.bold))
+-                        Text("\(dateText) · \(hm(slot.start))–\(hm(slot.end)) · \(slot.lesson.pair) пара")
++                        Text([dateText, "\(hm(slot.start))–\(hm(slot.end))", slot.pairCaption].compactMap { $0 }.joined(separator: " · "))
+                             .font(.subheadline)
+                             .foregroundStyle(.secondary)
+                     }
+--- /dev/null
++++ b/scripts/test-pair-numbers.sh
+@@ -0,0 +1,33 @@
++#!/usr/bin/env bash
++# Regression test for Bells itself, on macOS or Linux with a Swift toolchain.
++set -euo pipefail
++app="$(cd "$(dirname "$0")/.." && pwd)"
++work="$(mktemp -d)"
++trap 'rm -rf "$work"' EXIT
++{
++  echo 'import Foundation'
++  # Compile the actual implementation; do not keep a second copy of the bells table.
++  sed -n '/^enum Bells {$/,/^}$/p' "$app/Shared/Schedule.swift"
++  cat <<'SWIFT'
++let iso = ISO8601DateFormatter()
++let cases: [(String, Int?)] = [
++    ("2026-12-09T05:20:00Z", 1), // 08:20 Moscow
++    ("2026-12-09T07:10:00Z", 2), // first displayed lesson, still second bell
++    ("2026-12-09T09:00:00Z", 3),
++    ("2026-12-09T11:30:00Z", 4), // third bell can be absent, still fourth bell
++    ("2026-12-09T13:15:00Z", 5),
++    ("2026-12-09T15:00:00Z", 6),
++    ("2026-12-09T16:45:00Z", 7),
++    ("2026-12-09T07:09:00Z", nil),
++    ("2026-12-09T10:00:00Z", nil), // 13:00 Moscow, outside the table
++]
++for (input, expected) in cases {
++    let date = iso.date(from: input)!
++    let result = Bells.confirmedPair(for: date)
++    precondition(result == expected, "\(input): expected \(String(describing: expected)), got \(String(describing: result))")
++}
++print("PASS: verified all seven bells, gap days, off-grid starts, and Moscow time-zone conversion")
++SWIFT
++} > "$work/check.swift"
++TZ=Europe/Berlin swift "$work/check.swift"
++TZ=Asia/Vladivostok swift "$work/check.swift"

@@ -1,0 +1,689 @@
+--- a/Sources/ProfileView.swift
++++ b/Sources/ProfileView.swift
+@@ -15,6 +15,7 @@
+     @AppStorage("animations") private var animations = true
+     @AppStorage("web.light") private var webLight = true
+     @State private var confirmClearSchedule = false
++    @State private var showProductLinks = false
+     @AppStorage("user.name") private var userName = ""
+     @AppStorage("backup.last") private var lastBackup: Double = 0
+     @AppStorage("notify.digest") private var digest = true
+@@ -217,6 +218,13 @@
+                 }
+ 
+                 Section("Учёба") {
++                    if !TeacherMode.isOn {
++                        NavigationLink {
++                            ReportView()
++                        } label: {
++                            Label("Титульный лист", systemImage: "doc.text")
++                        }
++                    }
+                     NavigationLink {
+                         MailNotifyView()
+                     } label: {
+@@ -385,6 +393,19 @@
+                 }
+ 
+                 Section {
++                    Button { showProductLinks = true } label: {
++                        LabeledContent {
++                            Image(systemName: "chevron.right")
++                                .font(.footnote.weight(.semibold))
++                                .foregroundStyle(.tertiary)
++                                .accessibilityHidden(true)
++                        } label: {
++                            Label("Продукты", systemImage: "square.grid.2x2")
++                        }
++                        .contentShape(Rectangle())
++                    }
++                    .buttonStyle(.plain)
++                    .accessibilityHint("Показывает сайты и инструменты Арктики")
+                     NavigationLink {
+                         DeveloperView()
+                     } label: {
+@@ -436,6 +457,7 @@
+             .background(AmbientBackground())
+             .pausesAmbientWhileScrolling()
+             .navigationTitle("Профиль")
++            .sheet(isPresented: $showProductLinks) { ArktikaProductsSheet() }
+             .confirmationDialog("Удалить все пары?", isPresented: $confirmClearSchedule, titleVisibility: .visible) {
+                 Button("Удалить", role: .destructive) { schedule.clearAll() }
+             }
+@@ -443,6 +465,77 @@
+     }
+ }
+ 
++private struct ArktikaProductsSheet: View {
++    @Environment(\.dismiss) private var dismiss
++
++    private struct Product: Identifiable {
++        let title: String
++        let detail: String
++        let icon: String
++        let path: String
++        var id: String { path }
++        var url: URL {
++            // Fixed first-party destinations, sourced from this repository's deployed Pages paths.
++            URL(string: "https://arktika-app.ru" + path)!
++        }
++    }
++
++    private let study: [Product] = [
++        .init(title: "Расписание", detail: "Пары и группы САФУ", icon: "calendar", path: "/raspisanie/"),
++        .init(title: "Отметки", detail: "Посещаемость для старост и заместителей", icon: "checklist", path: "/otmetki/"),
++        .init(title: "Справочник", detail: "Ответы со ссылками на положения САФУ", icon: "book.closed", path: "/spravka/")
++    ]
++
++    private let documents: [Product] = [
++        .init(title: "Айсберг", detail: "Проверка работы на совпадения", icon: "magnifyingglass", path: "/antiplagiat/#check"),
++        .init(title: "Оформление по СТО", detail: "Титульный лист и оформление документа", icon: "doc.text", path: "/antiplagiat/#sto"),
++        .init(title: "Защита", detail: "Слайды, речь и вопросы", icon: "person.and.background.dotted", path: "/antiplagiat/#zashita")
++    ]
++
++    private let app = Product(title: "Арктика", detail: "Скачать для других устройств и посмотреть версии", icon: "snowflake", path: "/")
++
++    var body: some View {
++        NavigationStack {
++            List {
++                Section("Приложение") { row(app) }
++                Section("Учёба") { ForEach(study) { row($0) } }
++                Section("Документы") { ForEach(documents) { row($0) } }
++            }
++            .listStyle(.insetGrouped)
++            .navigationTitle("Продукты")
++            .navigationBarTitleDisplayMode(.inline)
++            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } } }
++        }
++        .presentationDragIndicator(.visible)
++    }
++
++    private func row(_ product: Product) -> some View {
++        Link(destination: product.url) {
++            HStack(spacing: 12) {
++                Image(systemName: product.icon)
++                    .font(.body.weight(.medium))
++                    .foregroundStyle(Color.accentColor)
++                    .frame(minWidth: 29)
++                    .accessibilityHidden(true)
++                VStack(alignment: .leading, spacing: 3) {
++                    Text(product.title).font(.body.weight(.semibold)).foregroundStyle(.primary)
++                    Text(product.detail).font(.subheadline).foregroundStyle(.secondary)
++                }
++                Spacer(minLength: 4)
++                Image(systemName: "arrow.up.right")
++                    .font(.footnote.weight(.medium))
++                    .foregroundStyle(.tertiary)
++                    .accessibilityHidden(true)
++            }
++            .padding(.vertical, 3)
++            .contentShape(Rectangle())
++        }
++        .buttonStyle(.plain)
++        .accessibilityElement(children: .combine)
++        .accessibilityHint("Открывает сайт")
++    }
++}
++
+ struct InfoRow: View {
+     let icon: String
+     let text: String
+--- a/Sources/Tools.swift
++++ b/Sources/Tools.swift
+@@ -3,6 +3,7 @@
+ import MapKit
+ import CoreLocation
+ import QuickLook
++import PDFKit
+ import UserNotifications
+ import PhotosUI
+ import VisionKit
+@@ -1807,7 +1808,8 @@
+ struct ReportView: View {
+     @EnvironmentObject private var schedule: ScheduleStore
+     @AppStorage("report.student") private var student = ""
+-    @AppStorage("group") private var group = ""
++    @AppStorage("group") private var profileGroup = ""
++    @AppStorage("report.groupOverride") private var groupOverride: String?
+     @AppStorage("report.supervisor") private var supervisor = ""
+     @AppStorage("report.position") private var position = ""
+     @AppStorage("report.school") private var school = ""
+@@ -1815,165 +1817,429 @@
+     @AppStorage("report.number") private var number = "1"
+     @AppStorage("report.discipline") private var discipline = ""
+     @AppStorage("report.topic") private var topic = ""
++    @AppStorage("report.direction") private var direction = ""
++    @AppStorage("report.course") private var course = ""
++    @AppStorage("report.feminine") private var feminine = false
++    @AppStorage("report.city") private var city = "Архангельск"
++    @AppStorage("report.year") private var year = ""
++    @AppStorage("report.practiceKind") private var practiceKind = ""
++    @AppStorage("report.practiceType") private var practiceType = ""
++    @AppStorage("report.practicePlace") private var practicePlace = ""
++    @AppStorage("report.practiceFrom") private var practiceFrom = ""
++    @AppStorage("report.practiceTo") private var practiceTo = ""
+     @State private var preview: URL?
+     @State private var created: URL?
++    @State private var previewDraft: ReportDraft?
++    @State private var error: String?
+ 
+-    private let kinds = ["Лабораторная работа", "Практическая работа", "Курсовая работа", "Реферат", "Отчёт по практике"]
++    private var group: Binding<String> {
++        Binding(get: { groupOverride ?? profileGroup }, set: { groupOverride = $0 })
++    }
++
++    private var draft: ReportDraft {
++        let type = ReportKind(rawValue: kind) ?? .lab
++        return ReportDraft(type: type, number: number, school: school, discipline: discipline, topic: topic,
++                           student: student, group: group.wrappedValue, direction: direction, course: course,
++                           supervisor: supervisor, position: position, feminine: feminine, city: city, year: year,
++                           practiceKind: practiceKind, practiceType: practiceType, practicePlace: practicePlace,
++                           practiceFrom: practiceFrom, practiceTo: practiceTo)
++    }
+ 
+     var body: some View {
+         Form {
+-            Section("Работа") {
+-                Picker("Вид", selection: $kind) {
+-                    ForEach(kinds.indices, id: \.self) { i in Text(kinds[i]).tag(i) }
+-                }
+-                if kind < 2 {
+-                    TextField("Номер", text: $number).keyboardType(.numberPad)
+-                }
+-                TextField("Дисциплина", text: $discipline)
+-                let subs = ScheduleQuery.subjects(schedule.data)
+-                if !subs.isEmpty {
+-                    Menu {
+-                        ForEach(subs, id: \.self) { s in Button(s) { discipline = s } }
+-                    } label: {
+-                        Label("Выбрать из расписания", systemImage: "list.bullet")
++            Section {
++                Button {
++                    previewDraft = draft
++                } label: {
++                    Label {
++                        VStack(alignment: .leading, spacing: 4) {
++                            Text("Предпросмотр A4").font(.headline)
++                            Text(draft.type.label + (draft.footer.isEmpty ? "" : " · " + draft.footer))
++                                .font(.subheadline)
++                                .foregroundStyle(.secondary)
++                        }
++                    } icon: {
++                        Image(systemName: "doc.text.magnifyingglass")
+                     }
+                 }
+-                TextField("Тема", text: $topic, axis: .vertical)
+-            }
+-            Section("Студент") {
+-                TextField("ФИО", text: $student)
+-                TextField("Группа", text: $group).keyboardType(.numberPad)
+-                TextField("Высшая школа", text: $school, axis: .vertical)
++            } footer: {
++                Text("Титульный лист собирается на этом iPhone. Данные не отправляются на сайт.")
+             }
++            workSection
++            studentSection
+             Section("Руководитель") {
+-                TextField("ФИО", text: $supervisor)
+-                TextField("Должность (например, доцент)", text: $position)
++                TextField("ФИО руководителя", text: $supervisor)
++                TextField("Должность", text: $position, axis: .vertical)
++            }
++            Section("Город и год") {
++                TextField("Город", text: $city)
++                TextField("Год (\(ReportDraft.currentYear))", text: $year).keyboardType(.numberPad)
+             }
+             Section {
+-                Button {
+-                    create()
+-                } label: {
+-                    Label("Создать титульник .docx", systemImage: "doc.badge.plus")
+-                        .font(.headline)
++                Button { export(pdf: false) } label: {
++                    Label("Сохранить в Word (.docx)", systemImage: "doc.badge.plus")
++                }
++                Button { export(pdf: true) } label: {
++                    Label("Сохранить PDF", systemImage: "doc.richtext")
+                 }
+-                if let u = created {
+-                    Button { preview = u } label: { Label("Посмотреть", systemImage: "eye") }
+-                    ShareLink(item: u) { Label("Отправить / открыть в Word", systemImage: "square.and.arrow.up") }
++                if let created {
++                    Button { preview = created } label: { Label("Открыть файл", systemImage: "eye") }
++                    ShareLink(item: created) { Label("Поделиться файлом", systemImage: "square.and.arrow.up") }
+                 }
+             } footer: {
+-                Text("Файл сохраняется в «Файлы › Отчёты». Шрифт Times New Roman 14, поля по СТО. Сверь с методичкой преподавателя: на кафедрах бывают свои требования.")
++                Text(draft.problem ?? "Файлы сохраняются в «Файлы → Отчёты». Перед сдачей сверь титул с методичкой преподавателя.")
+             }
+         }
+-        .navigationTitle("Титульник")
++        .navigationTitle("Титульный лист")
++        .onAppear { if ReportKind(rawValue: kind) == nil { kind = ReportKind.lab.rawValue } }
++        .sheet(item: $previewDraft) { ReportPreview(draft: $0) }
+         .filePreview($preview)
++        .alert("Не удалось сохранить титульный лист", isPresented: Binding(
++            get: { error != nil }, set: { if !$0 { error = nil } }
++        )) {
++            Button("OK") { error = nil }
++        } message: {
++            Text(error ?? "")
++        }
++        .onChange(of: draft) { _, _ in created = nil }
++    }
++
++    private var workSection: some View {
++        Section("Работа") {
++            Picker("Вид", selection: $kind) {
++                ForEach(ReportKind.allCases) { type in Text(type.label).tag(type.rawValue) }
++            }
++            if draft.type.numbered { TextField("Номер работы", text: $number).keyboardType(.numberPad) }
++            TextField("Высшая школа / институт / колледж", text: $school, axis: .vertical)
++            Menu {
++                ForEach(HigherSchool.all) { item in Button(item.full) { school = item.full } }
++            } label: {
++                Label("Выбрать подразделение САФУ", systemImage: "building.columns")
++            }
++            if draft.type == .practiceReport {
++                TextField("Вид практики", text: $practiceKind)
++                TextField("Тип практики", text: $practiceType)
++                TextField("Место прохождения", text: $practicePlace, axis: .vertical)
++                TextField("Начало практики", text: $practiceFrom)
++                TextField("Окончание практики", text: $practiceTo)
++            } else {
++                TextField("Дисциплина", text: $discipline)
++                let subjects = ScheduleQuery.subjects(schedule.data)
++                if !subjects.isEmpty {
++                    Menu {
++                        ForEach(subjects, id: \.self) { subject in Button(subject) { discipline = subject } }
++                    } label: {
++                        Label("Выбрать дисциплину из расписания", systemImage: "calendar")
++                    }
++                }
++                TextField("Тема", text: $topic, axis: .vertical)
++            }
++        }
++    }
++
++    private var studentSection: some View {
++        Section("Обучающийся") {
++            TextField("ФИО обучающегося", text: $student)
++            Picker("Подпись", selection: $feminine) {
++                Text("Выполнил обучающийся").tag(false)
++                Text("Выполнила обучающаяся").tag(true)
++            }
++            TextField("Направление / специальность", text: $direction, axis: .vertical)
++            TextField("Курс", text: $course).keyboardType(.numberPad)
++            TextField("Группа", text: group)
++            if groupOverride != nil {
++                Button("Использовать группу из профиля") { groupOverride = nil }
++            }
++        }
+     }
+ 
+-    private func create() {
+-        let workTitle: String
+-        switch kind {
+-        case 0: return makeWith("ЛАБОРАТОРНАЯ РАБОТА № \(number)")
+-        case 1: return makeWith("ПРАКТИЧЕСКАЯ РАБОТА № \(number)")
+-        case 2: workTitle = "КУРСОВАЯ РАБОТА"
+-        case 3: workTitle = "РЕФЕРАТ"
+-        default: workTitle = "ОТЧЁТ ПО ПРАКТИКЕ"
+-        }
+-        makeWith(workTitle)
+-    }
+-
+-    private func makeWith(_ workTitle: String) {
+-        let year = Calendar.current.component(.year, from: Date())
+-        let data = DocxBuilder.titlePage(school: school, workTitle: workTitle, discipline: discipline, topic: topic,
+-                                         student: student, group: group, supervisor: supervisor,
+-                                         position: position, year: year)
++    private func export(pdf: Bool) {
++        let current = draft
++        if let problem = current.problem { error = problem; return }
+         let dir = FileService.root.appendingPathComponent("Отчёты", isDirectory: true)
+-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+-        let short = kind < 2 ? "\(kind == 0 ? "ЛР" : "ПР")_\(number)" : kinds[kind]
+-        let name = "Титульник \(short)\(discipline.isEmpty ? "" : " — \(discipline.prefix(30))").docx"
+-            .replacingOccurrences(of: "/", with: "-")
+-        let url = FileService.uniqueURL(in: dir, name: name)
+         do {
+-            try data.write(to: url)
++            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
++            let url = FileService.uniqueURL(in: dir, name: current.filename + (pdf ? ".pdf" : ".docx"))
++            let checkedPDF = try ReportPDF.render(current)
++            let bytes = pdf ? checkedPDF : DocxBuilder.titlePage(current)
++            try bytes.write(to: url, options: .atomic)
+             created = url
+-            preview = url
+             Haptics.success()
+         } catch {
+-            created = nil
++            self.error = error.localizedDescription
++        }
++    }
++}
++
++private struct ReportPreview: View {
++    let draft: ReportDraft
++    @Environment(\.dismiss) private var dismiss
++    var body: some View {
++        NavigationStack {
++            Group {
++                if let data = try? ReportPDF.render(draft), let document = PDFDocument(data: data) {
++                    ReportPDFPreview(document: document)
++                        .accessibilityLabel("Предпросмотр титульного листа")
++                } else {
++                    ContentUnavailableView("Текст не помещается на A4", systemImage: "doc.badge.ellipsis",
++                                           description: Text("Сократи длинные поля."))
++                }
++            }
++            .navigationTitle("Предпросмотр A4")
++            .navigationBarTitleDisplayMode(.inline)
++            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } } }
++        }
++    }
++}
++
++private struct ReportPDFPreview: UIViewRepresentable {
++    let document: PDFDocument
++    func makeUIView(context: Context) -> PDFView {
++        let view = PDFView()
++        view.displayMode = .singlePage
++        view.autoScales = true
++        view.document = document
++        return view
++    }
++    func updateUIView(_ uiView: PDFView, context: Context) {}
++}
++
++enum ReportKind: Int, CaseIterable, Identifiable, Equatable {
++    // Первые пять номеров уже записаны в настройках установленных приложений.
++    case lab = 0, practical, courseWork, referat, practiceReport, essay, test, calculation, courseProject, talk
++
++    var id: Int { rawValue }
++    var numbered: Bool { self == .lab || self == .practical }
++    var label: String {
++        switch self {
++        case .lab: return "Лабораторная работа"
++        case .practical: return "Практическая работа"
++        case .courseWork: return "Курсовая работа"
++        case .referat: return "Реферат"
++        case .practiceReport: return "Отчёт по практике"
++        case .essay: return "Эссе"
++        case .test: return "Контрольная работа"
++        case .calculation: return "Расчётно-графическая работа"
++        case .courseProject: return "Курсовой проект"
++        case .talk: return "Доклад"
+         }
+     }
+ }
+ 
++struct ReportLine {
++    var text: String
++    var size: Int = 14
++    var bold = false
++    var rightBlock = false
++    var alignLeft = false
++    var spaceBefore = 0
++    var spaceAfter = 0
++}
++
++struct ReportDraft: Equatable, Identifiable {
++    var id: String { heading + footer }
++    var type: ReportKind
++    var number, school, discipline, topic: String
++    var student, group, direction, course: String
++    var supervisor, position: String
++    var feminine: Bool
++    var city, year: String
++    var practiceKind, practiceType, practicePlace, practiceFrom, practiceTo: String
++
++    static var currentYear: Int { Calendar(identifier: .gregorian).component(.year, from: Date()) }
++
++    static func clean(_ s: String) -> String {
++        s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
++    }
++
++    private func clean(_ s: String) -> String { Self.clean(s) }
++
++    var heading: String {
++        if type == .practiceReport { return "ОТЧЁТ" }
++        let title = type.label.uppercased()
++        let n = clean(number).trimmingCharacters(in: CharacterSet(charactersIn: "№ "))
++        return type.numbered && !n.isEmpty ? title + " № " + n : title
++    }
++
++    var footer: String {
++        let c = clean(city)
++        return (c.isEmpty ? "Архангельск" : c) + " " + (clean(year).isEmpty ? String(Self.currentYear) : clean(year))
++    }
++
++    var filename: String {
++        let suffix = type == .practiceReport ? practicePlace : discipline
++        let rejected = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:?*\"<>|"))
++        let safe = clean(suffix).components(separatedBy: rejected).filter { !$0.isEmpty }.joined(separator: "-")
++        return "Титульный лист" + (safe.isEmpty ? "" : " - " + String(safe.prefix(54)))
++    }
++
++    var problem: String? {
++        let y = clean(year)
++        if !y.isEmpty && (y.count != 4 || !(1900...2200).contains(Int(y) ?? 0)) {
++            return "Укажи четырёхзначный год или оставь поле пустым."
++        }
++        let lines = self.lines
++        if lines.contains(where: { $0.text.count > ($0.rightBlock ? 185 : 260) }) || clean(city).count > 65 {
++            return "Сократи длинные поля, чтобы титульный лист поместился на A4."
++        }
++        return nil
++    }
++
++    var lines: [ReportLine] {
++        let quoted: (String) -> String = { raw in
++            let value = Self.clean(raw).trimmingCharacters(in: CharacterSet(charactersIn: "\"«»"))
++            return value.isEmpty ? "____________________________" : "«" + value + "»"
++        }
++        let filled: (String) -> String = { raw in
++            let s = Self.clean(raw)
++            return s.isEmpty ? "_______________________" : s
++        }
++        var result: [ReportLine] = [
++            .init(text: "МИНИСТЕРСТВО НАУКИ И ВЫСШЕГО ОБРАЗОВАНИЯ РОССИЙСКОЙ ФЕДЕРАЦИИ", size: 12),
++            .init(text: "федеральное государственное автономное образовательное учреждение высшего образования", size: 12),
++            .init(text: "«Северный (Арктический) федеральный университет имени М.В. Ломоносова»", size: 14, bold: true, spaceAfter: 12),
++            .init(text: filled(school)),
++            .init(text: "(наименование высшей школы / филиала / института / колледжа)", size: 10),
++            .init(text: heading, size: 16, bold: true, spaceBefore: 48, spaceAfter: 8)
++        ]
++        if type == .practiceReport {
++            result += [
++                .init(text: "о прохождении практики", bold: true, spaceAfter: 12),
++                .init(text: "Вид практики: " + filled(practiceKind), alignLeft: true),
++                .init(text: "Тип практики: " + filled(practiceType), alignLeft: true),
++                .init(text: "Место прохождения практики: " + filled(practicePlace), alignLeft: true),
++                .init(text: "Срок прохождения: с " + filled(practiceFrom) + " по " + filled(practiceTo), alignLeft: true, spaceAfter: 20)
++            ]
++        } else {
++            result += [
++                .init(text: "По дисциплине " + quoted(discipline), spaceAfter: 5),
++                .init(text: "На тему " + quoted(topic), bold: !clean(topic).isEmpty, spaceAfter: 24)
++            ]
++        }
++        result += [
++            .init(text: feminine ? "Выполнила обучающаяся:" : "Выполнил обучающийся:", rightBlock: true),
++            .init(text: filled(student), rightBlock: true)
++        ]
++        if !clean(direction).isEmpty { result.append(.init(text: clean(direction), rightBlock: true)) }
++        if !clean(course).isEmpty { result.append(.init(text: "Курс: " + clean(course), rightBlock: true)) }
++        result += [
++            .init(text: "Группа: " + filled(group), rightBlock: true, spaceAfter: 8),
++            .init(text: type == .practiceReport ? "Руководитель практики от университета:" : "Руководитель:", rightBlock: true),
++            .init(text: filled(supervisor), rightBlock: true)
++        ]
++        if !clean(position).isEmpty { result.append(.init(text: clean(position), rightBlock: true)) }
++        let assessment: String
++        switch type {
++        case .courseWork, .courseProject: assessment = "Отметка о защите: __________"
++        case .practiceReport: assessment = "Отметка о защите отчёта: __________"
++        default: assessment = "Отметка о зачёте: __________"
++        }
++        result += [
++            .init(text: assessment, rightBlock: true, spaceBefore: 12),
++            .init(text: "Дата: __________", rightBlock: true),
++            .init(text: "Подпись руководителя: __________", rightBlock: true)
++        ]
++        return result
++    }
++}
++
++enum ReportPDF {
++    static func render(_ draft: ReportDraft) throws -> Data {
++        let page = CGRect(x: 0, y: 0, width: 595.3, height: 841.9)
++        let left: CGFloat = 85.05, right: CGFloat = 28.35, top: CGFloat = 56.7
++        let bottom: CGFloat = 56.7, offset: CGFloat = 226.8
++        func font(_ line: ReportLine) -> UIFont {
++            UIFont(name: line.bold ? "TimesNewRomanPS-BoldMT" : "TimesNewRomanPSMT", size: CGFloat(line.size))
++                ?? .systemFont(ofSize: CGFloat(line.size), weight: line.bold ? .bold : .regular)
++        }
++        func attributes(_ line: ReportLine) -> [NSAttributedString.Key: Any] {
++            let style = NSMutableParagraphStyle()
++            style.alignment = line.rightBlock || line.alignLeft ? .left : .center
++            style.lineBreakMode = .byWordWrapping
++            style.lineHeightMultiple = 1.15
++            return [.font: font(line), .foregroundColor: UIColor.black, .paragraphStyle: style]
++        }
++        var y = top
++        var rows: [(String, CGRect, [NSAttributedString.Key: Any])] = []
++        for line in draft.lines {
++            let x = left + (line.rightBlock ? offset : 0)
++            let width = page.width - x - right
++            let attr = attributes(line)
++            let height = ceil((line.text as NSString).boundingRect(
++                with: CGSize(width: width, height: page.height), options: [.usesLineFragmentOrigin, .usesFontLeading],
++                attributes: attr, context: nil
++            ).height)
++            y += CGFloat(line.spaceBefore)
++            rows.append((line.text, CGRect(x: x, y: y, width: width, height: height + 1), attr))
++            y += height + CGFloat(line.spaceAfter)
++        }
++        guard y < page.height - bottom - 25 else { throw ReportLayoutError.tooLong }
++        let footer = ReportLine(text: draft.footer)
++        rows.append((footer.text, CGRect(x: left, y: page.height - bottom - 17, width: page.width - left - right, height: 20), attributes(footer)))
++        return UIGraphicsPDFRenderer(bounds: page).pdfData { context in
++            context.beginPage()
++            for (text, rect, attrs) in rows {
++                (text as NSString).draw(with: rect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs, context: nil)
++            }
++        }
++    }
++}
++
++enum ReportLayoutError: LocalizedError {
++    case tooLong
++    var errorDescription: String? { "Текст не помещается на A4. Сократи длинные поля." }
++}
++
+ // MARK: - Сборка .docx (минимальный документ Word без сторонних библиотек)
+ 
+ enum DocxBuilder {
++    private static let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
++    private static let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
++
+     private static func esc(_ s: String) -> String {
+-        s.replacingOccurrences(of: "&", with: "&amp;")
++        let safe = s.unicodeScalars.filter {
++            switch $0.value {
++            case 0x9, 0xA, 0xD, 0x20...0xD7FF, 0xE000...0xFFFD, 0x10000...0x10FFFF: return true
++            default: return false
++            }
++        }
++        return String(String.UnicodeScalarView(safe))
++            .replacingOccurrences(of: "&", with: "&amp;")
+             .replacingOccurrences(of: "<", with: "&lt;")
+             .replacingOccurrences(of: ">", with: "&gt;")
+             .replacingOccurrences(of: "\"", with: "&quot;")
+     }
+ 
+-    private static func p(_ text: String, align: String = "center", bold: Bool = false, size: Int = 28,
+-                          caps: Bool = false, indentLeft: Int = 0) -> String {
+-        let ind = indentLeft > 0 ? "<w:ind w:left=\"\(indentLeft)\"/>" : ""
+-        let b = bold ? "<w:b/><w:bCs/>" : ""
+-        let c = caps ? "<w:caps/>" : ""
++    private static func p(_ line: ReportLine) -> String {
++        let align = line.rightBlock || line.alignLeft ? "left" : "center"
++        let indent = line.rightBlock ? "<w:ind w:left=\"4536\"/>" : ""
++        let bold = line.bold ? "<w:b/><w:bCs/>" : ""
++        let size = line.size * 2
+         return """
+-        <w:p><w:pPr><w:jc w:val="\(align)"/><w:spacing w:before="0" w:after="0" w:line="276" w:lineRule="auto"/>\(ind)</w:pPr>\
+-        <w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>\(b)\(c)\
+-        <w:sz w:val="\(size)"/><w:szCs w:val="\(size)"/></w:rPr><w:t xml:space="preserve">\(esc(text))</w:t></w:r></w:p>
++        <w:p><w:pPr><w:spacing w:before="\(line.spaceBefore * 20)" w:after="\(line.spaceAfter * 20)" w:line="276" w:lineRule="auto"/>\(indent)<w:jc w:val="\(align)"/></w:pPr>        <w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman" w:eastAsia="Times New Roman"/>\(bold)        <w:sz w:val="\(size)"/><w:szCs w:val="\(size)"/></w:rPr><w:t xml:space="preserve">\(esc(line.text))</w:t></w:r></w:p>
+         """
+     }
+ 
+-    private static func blank(_ n: Int) -> String { String(repeating: p(""), count: n) }
+-
+-    static func titlePage(school: String, workTitle: String, discipline: String, topic: String,
+-                          student: String, group: String, supervisor: String, position: String, year: Int) -> Data {
+-        var body = ""
+-        body += p("МИНИСТЕРСТВО НАУКИ И ВЫСШЕГО ОБРАЗОВАНИЯ РОССИЙСКОЙ ФЕДЕРАЦИИ", size: 24)
+-        body += p("федеральное государственное автономное образовательное учреждение высшего образования", size: 24)
+-        body += p("«Северный (Арктический) федеральный университет имени М.В. Ломоносова»", bold: true, size: 24)
+-        body += blank(1)
+-        body += p(school, size: 28)
+-        body += blank(6)
+-        body += p(workTitle, bold: true, size: 32)
+-        body += blank(1)
+-        if !discipline.isEmpty { body += p("по дисциплине «\(discipline)»", size: 28) }
+-        if !topic.isEmpty { body += p("на тему: «\(topic)»", size: 28) }
+-        body += blank(6)
+-        body += p("Выполнил:", align: "left", size: 28, indentLeft: 5103)
+-        body += p("студент группы \(group)", align: "left", size: 28, indentLeft: 5103)
+-        body += p(student, align: "left", size: 28, indentLeft: 5103)
+-        body += blank(1)
+-        body += p("Проверил:", align: "left", size: 28, indentLeft: 5103)
+-        if !position.isEmpty { body += p(position, align: "left", size: 28, indentLeft: 5103) }
+-        body += p(supervisor, align: "left", size: 28, indentLeft: 5103)
+-        body += blank(7)
+-        body += p("Архангельск \(year)", size: 28)
+-
++    static func titlePage(_ draft: ReportDraft) -> Data {
++        let body = draft.lines.map(p).joined()
+         let document = """
+         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+-        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>\(body)\
+-        <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="567" w:bottom="1134" w:left="1701" w:header="709" w:footer="709" w:gutter="0"/></w:sectPr>\
+-        </w:body></w:document>
++        <w:document xmlns:w="\(w)" xmlns:r="\(r)"><w:body>\(body)        <w:sectPr><w:footerReference w:type="first" r:id="rId1"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="567" w:bottom="1134" w:left="1701" w:header="709" w:footer="1000" w:gutter="0"/><w:titlePg/></w:sectPr>        </w:body></w:document>
+         """
+         let contentTypes = """
+         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+-        <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\
+-        <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\
+-        <Default Extension="xml" ContentType="application/xml"/>\
+-        <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>\
+-        </Types>
+-        """
+-        let rels = """
+-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+-        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\
+-        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>\
+-        </Relationships>
++        <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">        <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>        <Default Extension="xml" ContentType="application/xml"/>        <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>        <Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>        </Types>
+         """
++        let relNamespace = "http://schemas.openxmlformats.org/package/2006/relationships"
++        let rootRels = "<Relationships xmlns=\"\(relNamespace)\"><Relationship Id=\"rId1\" Type=\"\(r)/officeDocument\" Target=\"word/document.xml\"/></Relationships>"
++        let documentRels = "<Relationships xmlns=\"\(relNamespace)\"><Relationship Id=\"rId1\" Type=\"\(r)/footer\" Target=\"footer1.xml\"/></Relationships>"
++        let footer = "<w:ftr xmlns:w=\"\(w)\">\(p(ReportLine(text: draft.footer)))</w:ftr>"
+         return ZipWriter.make([
+             ("[Content_Types].xml", Data(contentTypes.utf8)),
+-            ("_rels/.rels", Data(rels.utf8)),
+-            ("word/document.xml", Data(document.utf8))
++            ("_rels/.rels", Data(rootRels.utf8)),
++            ("word/document.xml", Data(document.utf8)),
++            ("word/_rels/document.xml.rels", Data(documentRels.utf8)),
++            ("word/footer1.xml", Data(footer.utf8))
+         ])
+     }
+ }
