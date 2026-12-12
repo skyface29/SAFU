@@ -16,3 +16,6 @@ Apache-2.0 (https://github.com/tesseract-ocr/tessdata_best). Подгружаю�
 Для локального запуска сайта и браузерных тестов сначала из корня репозитория
 запустите node scripts/prepare-pdf-assets.mjs. В GitHub Actions это обязательный
 шаг перед тестами и сборкой сайта. Приложение не обращается к npm из браузера.
+
+The DOCX preview also exposes the existing Word w:tblHeader flag as
+data-docx-repeat-header for the paged formatter, which repeats only author-marked rows.
