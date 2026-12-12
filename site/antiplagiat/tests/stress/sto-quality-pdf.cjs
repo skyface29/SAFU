@@ -109,6 +109,14 @@ async function run(browser,base,tmp,spec,result){
       const orientations=pages.map(p=>p.size[0]>p.size[1]);
       check('pdf-orientation',orientations[0]===false&&orientations.includes(true)&&orientations.at(-1)===false,orientations);
     }
+    if(spec.rows){
+      const rowPrefix=spec.id+'R';
+      const absentHeaders=pages.flatMap((p,i)=>{
+        const text=compact(p.text);
+        return text.includes(rowPrefix)&&!text.includes('Шапкаизмерений')?[i+1]:[];
+      });
+      check('pdf-table-headers',!absentHeaders.length,absentHeaders);
+    }
     if(spec.requireToc){
       check('docx-toc',data.tocLinks===3&&[1,2,3].every(i=>data.bookmarks.includes('target'+i)),{links:data.tocLinks,bookmarks:data.bookmarks});
       const targets=spec.targets.map(({token})=>pages.findIndex(p=>compact(p.text).includes(token)));
