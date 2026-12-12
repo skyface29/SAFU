@@ -2040,6 +2040,23 @@ async function formatOnce(buf, opts) {
         if (!validMark(mark) || link.getAttributeNS(R_NS, 'id')) continue;
         const head = mark.parentNode, x = info.get(head);
         if (!x || x.zone === 'toc' || !['struct', 'head', 'appendix'].includes(x.kind)) continue;
+        // A standard, unlocked PAGEREF is a dynamic page number, not authored
+        // text. Do not retain its definitely pre-formatting cache in the DOCX.
+        // Leave complex/custom/locked fields alone.
+        const simple = [...kids(p, 'fldSimple'), ...kids(link, 'fldSimple')];
+        if (simple.length === 1) {
+          const field = simple[0], command = /^\s*PAGEREF\s+([a-z_][a-z0-9_]{0,39})(?:\s+\\h)?\s*$/i.exec(attr(field, 'instr') || '');
+          const cache = [...field.getElementsByTagNameNS(W, 't')];
+          if (command && command[1].toLowerCase() === name.toLowerCase() &&
+              !/^(?:1|true|on)$/i.test(attr(field, 'fldLock') || '') &&
+              kids(field).every(r => r.localName === 'r' && kids(r).every(c => c.localName === 'rPr' || c.localName === 't')) &&
+              cache.length && cache.every(n => /^\s*\d*\s*$/.test(n.textContent))) {
+            for (const n of cache) n.textContent = '';
+            setAttrs(field, { dirty: 'true' });
+            stats.tocRefresh = true;
+            continue;
+          }
+        }
         const runs = kids(link, 'r');
         if (!runs.length || kids(link).length !== runs.length) continue;
         if (runs.some(r => kid(r, 'tab'))) { addLeader(p); continue; }

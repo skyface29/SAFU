@@ -59,6 +59,7 @@ const MIME='application/vnd.openxmlformats-officedocument.wordprocessingml.docum
       const processing=page.getByRole('status').filter({hasText:'Оформляю документ'});
       await processing.waitFor();
       assert.equal(await action.isDisabled(),true);
+      assert.equal(await action.evaluate(e=>getComputedStyle(e,'::before').animationName),motion==='reduce'?'none':'stoMotionSpin');
       assert.equal(await processing.locator('svg').count(),1,'processing has an animation icon');
       assert.equal(await processing.locator('svg').getAttribute('aria-hidden'),'true');
       assert.equal(await processing.locator('.sto-motion-spin').evaluate(e=>getComputedStyle(e).animationName),motion==='reduce'?'none':'stoMotionSpin');
