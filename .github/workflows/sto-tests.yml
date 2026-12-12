@@ -31,12 +31,16 @@ jobs:
       - name: Playwright
         run: |
           npm i --no-save --no-package-lock playwright@1
-          npx playwright install --with-deps chromium
+          npx playwright install --with-deps chromium webkit
       - name: DOCX → PDF без правок
         run: node site/antiplagiat/tests/source-pdf.test.js
       - name: СТО — единицы измерения, ссылки и приложения
         run: node site/antiplagiat/tests/sto-qa-conformance.test.js
       - name: СТО — рабочий статус и анимация итогов
+        run: node site/antiplagiat/tests/sto-motion.test.js
+      - name: СТО — анимация на узком экране WebKit
+        env:
+          STO_MOTION_ENGINE: webkit
         run: node site/antiplagiat/tests/sto-motion.test.js
       - name: В браузере — вид работы, склейка, титул, страница
         run: |
