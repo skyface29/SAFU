@@ -693,7 +693,7 @@ function buildStyles(stylesDoc) {
 }
 
 /* ============================ главное ============================ */
-function automaticContents(body) {
+function automaticContents(body, repair = true) {
   // Word caches a TOC as a complex field spanning many paragraphs; no TOC
   // instruction is repeated on most of those lines. Only accept a bounded
   // field, so a missing end marker never consumes the rest of the document.
@@ -794,7 +794,7 @@ function automaticContents(body) {
           /^(?:Heading|Заголовок)\s*[1-3]$/i.test(attr(kid(kid(head,'pPr'),'pStyle'),'val') || ''));
       if (named && linked >= 2 && recognized && [...used].some(name => bookmarks.get(name).index === next) &&
           [...used].every(name => bookmarks.get(name).index >= next)) {
-        const p = B[last]; p.appendChild(fld(p.ownerDocument, 'end'));
+        const p = B[last]; if (repair) p.appendChild(fld(p.ownerDocument, 'end'));
         tocRanges[start]++; tocRanges[last + 1]--; repaired++;
       } else {
         damaged = true;
@@ -2241,5 +2241,6 @@ async function formatDocx(buf, opts) {
   } catch (e) { return r1; }   // второй проход — улучшение; если он сломался, отдаём первый
 }
 global.Formatter = { formatDocx, readTitle, PROFILES, zipFiles: zip, unzip, zipInputBytes: ZIP_INPUT_BYTES, normBib, _nbsp: nbsp,
-  continuesLine, unwrapText, docHeader, kindOfLine, KIND_LINES };
+  continuesLine, unwrapText, docHeader, kindOfLine, KIND_LINES,
+  contentsParagraphs: body => automaticContents(body, false) };
 })(typeof window !== 'undefined' ? window : globalThis);
