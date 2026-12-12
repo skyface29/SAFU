@@ -279,7 +279,7 @@ body { margin: 0; }
     work: "собрана и проходит проверку — скачать можно будет, когда выйдет для всех",
     preview: "проверена автоматически, отдельной публичной загрузки нет",
     test: "не выходила для всех — её изменения вошли в следующие версии",
-    archive: "предыдущая тестовая версия в открытом архиве, не последний стабильный релиз"
+    archive: "публичная тестовая сборка; не считается стабильной"
   };
   const PAGE = 30, GROUP = 3;
 
@@ -296,7 +296,13 @@ body { margin: 0; }
   const isOut = r => !r.status || r.status === "public";
   const outOf = key => ofOS(key).find(isOut);
   const wipOf = key => ofOS(key).find(r => r.status === "work");
-  const topOf = key => outOf(key) || wipOf(key);
+  const hasIPA = r => (r.downloads || []).some(a => /\.ipa$/i.test(a.name || ""));
+  const latestIPhoneTest = stable => ofOS("iPhone").find(r =>
+    r.status === "archive" && hasIPA(r) && (!stable || cmpVer(r.version, stable.version) > 0));
+  const topOf = key => {
+    const stable = outOf(key);
+    return (key === "iPhone" && latestIPhoneTest(stable)) || stable || wipOf(key);
+  };
   const plural = (n, a, b, c) => { const m = n % 10, h = n % 100; return m === 1 && h !== 11 ? a : m >= 2 && m <= 4 && (h < 12 || h > 14) ? b : c; };
   const fmtDate = d => {
     const [y, m, day] = String(d || "").split("-").map(Number);
@@ -316,6 +322,7 @@ body { margin: 0; }
       const ver = p.key ? (top ? esc(top.version) : "скоро") : String(rows.length);
       const sub = !p.key ? `${plural(rows.length, "версия", "версии", "версий")} с первой`
         : !top ? "ещё не вышла"
+        : top.status === "archive" ? '<span class="dot public"></span>тестовая сборка'
         : isOut(top) ? `<span class="dot public"></span>${fmtDate(top.date) || "вышла"}` : `<span class="dot work"></span>в работе`;
       return `<button class="tile${p.key && !top ? " soon" : ""}" role="tab" id="t-${p.id}" data-sel="${p.id}" aria-selected="${st.sel === p.id}" tabindex="${st.sel === p.id ? 0 : -1}" style="--pc: var(${p.c})">
         <span class="glyph">${glyph(p.id)}</span><span class="name">${p.short || p.name}</span>
@@ -338,13 +345,16 @@ body { margin: 0; }
         ${OS.map(o => { const t = topOf(o.key), w = wipOf(o.key), last = w || t; return `<tr class="go" data-sel="${o.id}" tabindex="0" style="--pc: var(${o.c})">
           <td><span class="os"><span class="glyph">${glyph(o.id)}</span>${o.name}</span></td>
           <td class="v">${t ? esc(t.version) : '<span class="chip dim">скоро</span>'}</td>
-          <td><div class="chips">${!t ? "" : isOut(t) ? '<span class="chip public">Вышла</span>' : chipStatus("work")}${t && isOut(t) && w ? chipStatus("work", "готовится " + esc(w.version)) : ""}</div></td>
+          <td><div class="chips">${!t ? "" : isOut(t) ? '<span class="chip public">Вышла</span>' : t.status === "archive" ? chipStatus("archive", "Тестовая сборка") : chipStatus("work")}${t && isOut(t) && w ? chipStatus("work", "готовится " + esc(w.version)) : ""}</div></td>
           <td class="meta c-date">${t ? fmtDate(t.date) : ""}</td>
           <td class="c-test">${last && last.test ? chipTest(last.test) : ""}</td></tr>`; }).join("")}
         </tbody></table></div>
       </div></section>`;
     }
-    const t = outOf(p.key), w = wipOf(p.key);
+    const stable = outOf(p.key), next = wipOf(p.key);
+    const t = (p.id === "iphone" && latestIPhoneTest(stable)) || stable;
+    const testBuild = t?.status === "archive";
+    const w = next && (!testBuild || cmpVer(next.version, t.version) > 0) ? next : null;
     const recent = p.id === "iphone" ? shownIPhonePreviews() : [];
     const changes = r => `<ul class="items">${(r.items || []).map(i => `<li>${esc(i)}</li>`).join("")}</ul>${r.note ? `<div class="note">${esc(r.note)}</div>` : ""}`;
     if (!t && !w) return `<section class="hero" style="--pc: var(${p.c})"><div class="side"><div class="eyebrow">${p.name}</div><div class="bigver">скоро</div>
@@ -365,12 +375,14 @@ body { margin: 0; }
     </section>`;
     return `<section class="hero" style="--pc: var(${p.c})">
       <div class="side">
-        <div class="eyebrow">${p.id === "iphone" ? "Последний публичный релиз" : "Последняя версия"} · ${p.name}</div>
+        <div class="eyebrow">${testBuild ? "Новая публичная тестовая сборка" : p.id === "iphone" ? "Последний стабильный релиз" : "Последняя версия"} · ${p.name}</div>
         <div class="bigver">${esc(t.version)}</div>
         ${t.test ? `<div class="chips">${chipTest(t.test)}</div>` : ""}
         ${when(t) ? `<div class="meta">${when(t)}</div>` : ""}
         <div class="actions-row">${downloads(t, true)}</div>
         <div class="explain">${esc(p.how)}${t.page && (t.downloads || []).length ? ` · <a href="${esc(t.page)}" target="_blank" rel="noopener">все файлы релиза</a>` : ""}</div>
+        ${testBuild ? `<div class="explain">IPA без подписи. Это не TestFlight.</div>
+        ${stable ? `<div class="soonline"><span>Стабильная ${esc(stable.version)}</span>${downloads(stable, false)}</div>` : ""}` : ""}
         ${recent.length ? `<div class="meta iphone-journal-summary">В дневнике ниже: ${recent.map(r => esc(r.version)).join(" и ")}</div>` : ""}
         ${t.testNote ? `<div class="explain">${esc(t.testNote)}</div>` : ""}
         ${w ? `<div class="soonline">${chipStatus("work", "готовится " + esc(w.version))}${chipTest(w.test)}<span>что в ней будет — в списке ниже</span></div>` : ""}
