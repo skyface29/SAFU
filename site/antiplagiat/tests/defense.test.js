@@ -127,8 +127,8 @@ const types = {'.js':'text/javascript','.mjs':'text/javascript','.html':'text/ht
     await page.locator('#stoFile').setInputFiles({name:'Сборка.docx',mimeType:'application/vnd.openxmlformats-officedocument.wordprocessingml.document',buffer:data});
     await page.selectOption('#zMinutes','5');
     const themes=page.locator('#zTheme input');
-    assert.equal(await themes.count(),6);
-    assert.deepEqual(await page.locator('#zTheme [data-theme]').evaluateAll(els=>els.map(x=>x.dataset.theme)),['polar','paper','graphite','cobalt','forest','bordeaux']);
+    assert.equal(await themes.count(),7);
+    assert.deepEqual(await page.locator('#zTheme [data-theme]').evaluateAll(els=>els.map(x=>x.dataset.theme)),['polar','paper','graphite','cobalt','forest','bordeaux','protocol']);
     if(process.env.DEFENSE_OUT) {
       await fs.mkdir(process.env.DEFENSE_OUT,{recursive:true});
       await page.locator('.z-theme-field').screenshot({path:path.join(process.env.DEFENSE_OUT,'Айсберг (галерея тем).png')});
@@ -202,4 +202,14 @@ const types = {'.js':'text/javascript','.mjs':'text/javascript','.html':'text/ht
       await fs.writeFile(path.join(process.env.DEFENSE_OUT,'Айсберг (пример доклада).docx'),Buffer.from(values.doc));
     }
   } finally { await browser?.close(); await new Promise(resolve=>server.close(resolve)); }
-})().catch(error=>{console.error(error);process.exitCode=1;});
+})().then(()=>{
+  // The existing website CI entry point runs all defense regressions.
+  // Keeping orchestration here means a site-only merge won't start a native IPA release.
+  const {execFileSync}=require('node:child_process');
+  for(const name of ['defense-grounded','defense-adversarial','defense-readtime','defense-design','defense-word-outline']) {
+    execFileSync(process.execPath,[path.join(__dirname,name+'.test.js')],{
+      stdio:'inherit',
+      env:{...process.env,DEFENSE_STRICT:'1',DEFENSE_STRICT_READTIME:'1'}
+    });
+  }
+}).catch(error=>{console.error(error);process.exitCode=1;});
