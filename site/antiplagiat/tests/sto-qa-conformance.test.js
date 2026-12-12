@@ -107,4 +107,8 @@ const MIME='application/vnd.openxmlformats-officedocument.wordprocessingml.docum
     await page.getByText('Ссылка на отсутствующий источник',{exact:false}).first().waitFor();
     console.log('✓ 390 px: compact physical units split safely, code/formula/URL/file/literal and off switch preserved, orphan reference warned without rewriting, appendix heading checked separately');
   }finally{await browser?.close();await new Promise(r=>server.close(r));}
-})().catch(err=>{console.error(err);process.exitCode=1;});
+})().then(()=>{
+  const {execFileSync}=require('node:child_process');
+  for(const name of ['sto-cover-regression.test.js','sto-toc.test.js'])
+    execFileSync(process.execPath,[path.join(__dirname,name)],{stdio:'inherit'});
+}).catch(err=>{console.error(err);process.exitCode=1;});
