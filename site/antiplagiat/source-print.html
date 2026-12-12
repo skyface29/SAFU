@@ -17,7 +17,9 @@
   @media print{
     #tools{display:none}
     html,body,#pages{background:white;overflow:visible}
+    /* Preserve the source margins on every print fragment, rather than producing a tail-only sheet. */
     #pages section.source-docx{margin:0;box-shadow:none;print-color-adjust:exact;-webkit-print-color-adjust:exact}
+    #pages section.source-docx:only-child:not(:has(>header,>footer)){box-decoration-break:clone;-webkit-box-decoration-break:clone}
     #pages section.source-docx + section.source-docx{break-before:page}
   }
 </style>

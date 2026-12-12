@@ -66,9 +66,18 @@ async function runCase(browser,base,tmp,spec,result) {
       if (checking) {
         const payload = q.postData() || '';
         let generic = false;
-        if (url.origin === base && url.pathname === '/pulse' && payload.length < 150) {
-          try { const keys = Object.keys(JSON.parse(payload)).sort().join(','); generic = keys === 'm,p,s'; } catch {}
-        } else if (url.origin === base && url.pathname === '/pay' && !payload) generic = true;
+        if (url.origin === base && payload.length < 150) {
+          try {
+            const data = JSON.parse(payload);
+            const keys = Object.keys(data).sort().join(',');
+            const browserId = x => typeof x === 'string' && (x === '' || /^[a-z0-9_-]{8,40}$/i.test(x));
+            if (url.pathname === '/pulse') generic =
+              (keys === 'm,p,s' && data.p === 'antiplagiat' && [0,1].includes(data.m) && browserId(data.s)) ||
+              (keys === 'ev,s' && data.ev === 'sto-count' && browserId(data.s)) ||
+              (keys === 'ev' && data.ev === 'check-count');
+            else if (url.pathname === '/pay') generic = keys === 'action' && data.action === 'plans';
+          } catch {}
+        }
         if (!generic) blocked.push({path:url.pathname,method:q.method(),bytes:Buffer.byteLength(payload)});
       }
       return route.abort();
