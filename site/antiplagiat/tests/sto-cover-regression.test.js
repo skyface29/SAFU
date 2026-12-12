@@ -80,6 +80,93 @@ const MIME='application/vnd.openxmlformats-officedocument.wordprocessingml.docum
     assert.equal(reopened.student,'Студент Н. Н.','an author name equal to a role is not discarded');
     assert.equal(reopened.topic,'Сравнение времени обработки файлов');
     console.log(findings.length+' cover boundary regressions plus generated-title metadata round-trip');
+    // Exercise the same failure class as the original 48-row report on every
+    // run. Generate it here so CI never needs a private file or a binary asset.
+    const expected={topic:'Сравнение времени обработки файлов',group:'ТЕСТ-01',
+      student:'Студент Н. Н.',teacher:'Преподаватель Н. Н.'};
+    const fixture=await page.evaluate(async data=>{
+      const t=text=>'<w:r><w:t>'+text+'</w:t></w:r>';
+      const p=(body,props='')=>'<w:p>'+(props?'<w:pPr>'+props+'</w:pPr>':'')+body+'</w:p>';
+      const center='<w:jc w:val="center"/>';
+      const line=(text,props='')=>p(t(text),props);
+      const tc=body=>'<w:tc>'+body+'</w:tc>';
+      const tr=(cells,props='')=>'<w:tr>'+(props?'<w:trPr>'+props+'</w:trPr>':'')+
+        cells.map(tc).join('')+'</w:tr>';
+      const tbl=rows=>'<w:tbl>'+rows+'</w:tbl>';
+      const field=type=>'<w:r><w:fldChar w:fldCharType="'+type+'"/></w:r>';
+      const instr=code=>'<w:r><w:instrText xml:space="preserve"> '+code+' </w:instrText></w:r>';
+      const titles=['Введение','1 Методика','2 Результаты','3 Обсуждение','Заключение','Приложение А'];
+      const toc=line('Содержание')+titles.map((title,i)=>p(
+        (i===0?field('begin')+instr('TOC \\o "1-3" \\h')+field('separate'):'')+
+        '<w:hyperlink w:anchor="sect'+i+'">'+t(title)+field('begin')+instr('PAGEREF sect'+i)+
+        field('separate')+t(String(i+3))+field('end')+'</w:hyperlink>'+
+        (i===titles.length-1?field('end'):''),'<w:pageBreakBefore/><w:outlineLvl w:val="0"/>')).join('');
+      const cover=line('Учебная лаборатория вычислительных систем',center)+
+        line('Практическая работа № 7',center)+line(data.topic,center)+
+        tbl(tr([line('Выполнил: '+data.student)+line('Группа: '+data.group),line('Проверил: '+data.teacher)]))+
+        line('Архангельск 2026',center)+p('<w:r><w:br w:type="page"/></w:r>');
+      const table=tbl(tr(Array.from({length:8},(_,i)=>line('Колонка '+(i+1))),'<w:tblHeader/>')+
+        Array.from({length:48},(_,i)=>tr([line('CASE-'+String(i+1).padStart(2,'0')),
+          ...Array.from({length:7},(_,j)=>line(String((i+1)*100+j+1)))])).join(''));
+      const sect=landscape=>p('','<w:sectPr><w:type w:val="nextPage"/><w:pgSz w:w="'+
+        (landscape?'16838" w:h="11906" w:orient="landscape':'11906" w:h="16838')+'"/></w:sectPr>');
+      const body=titles.map((title,i)=>p('<w:bookmarkStart w:id="'+i+'" w:name="sect'+i+'"/>'+
+        t(title)+'<w:bookmarkEnd w:id="'+i+'"/>')+line('Проверочный абзац раздела '+(i+1)+'.')+
+        (i===2?sect(false)+table+sect(true):'')).join('');
+      return [...new Uint8Array(await (await StoTools.docxFromBody(cover+toc+body+line('КОНЕЦ ДОКУМЕНТА'))).arrayBuffer())];
+    },expected);
+
+    const format=async (name,buffer)=>{
+      await page.locator('#stoFile').setInputFiles({name,mimeType:MIME,buffer});
+      await page.locator('#stoKind').waitFor();
+      if(await page.locator('#kConfirm').isVisible())await page.locator('#kConfirm').click();
+      const open=await page.evaluate(()=>Object.fromEntries(['topic','group','student','teacher'].map(k=>
+        [k,document.getElementById('t'+k[0].toUpperCase()+k.slice(1)).value])));
+      assert.deepEqual(open,expected,'title metadata populated from upload');
+      await page.locator('#stoGo').click();
+      await page.locator('#stoReady .sto-summary').waitFor();
+      // This test uses the local no-payment path, never a production billing API.
+      assert.equal(await page.evaluate(()=>payLocked('format',STO.source||STO.file)),false);
+      const pending=page.waitForEvent('download');
+      await page.locator('#stoDl').click();
+      const download=await pending;
+      const file=await download.path();
+      return {name:download.suggestedFilename(),buffer:await fs.readFile(file)};
+    };
+
+    for(let i=0, input={name:'Практическая работа № 7.docx',buffer:Buffer.from(fixture)};i<2;i++){
+      input=await format(input.name,input.buffer);
+      assert.match(input.name,/\.docx$/i);
+      const checked=await page.evaluate(async bytes=>{
+        const W='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+        const [main]=await Formatter.unzip(new Uint8Array(bytes).buffer,'word/document.xml');
+        const doc=new DOMParser().parseFromString(new TextDecoder().decode(main.data),'application/xml');
+        const nodes=(n,tag)=>[...n.getElementsByTagNameNS(W,tag)];
+        const val=(n,k)=>n.getAttributeNS(W,k);
+        const text=n=>nodes(n,'t').map(t=>t.textContent).join('');
+        const paras=nodes(doc,'p').map(text);
+        const cached=nodes(doc,'p').filter(p=>nodes(p,'hyperlink').some(h=>/^sect\d+$/.test(val(h,'anchor'))));
+        const repeaters=nodes(doc,'tr').filter(tr=>nodes(tr,'tblHeader').length);
+        const rows=nodes(doc,'tr').map(tr=>nodes(tr,'tc').map(text)).filter(r=>/^CASE-\d{2}$/.test(r[0]));
+        const cell=(n,prefix)=>paras.filter(p=>p.includes(prefix+n)).length;
+        return {old:paras.includes('Учебная лаборатория вычислительных систем'),
+          titles:paras.filter(p=>p.startsWith('МИНИСТЕРСТВО НАУКИ')).length,
+          topics:cell('Сравнение времени обработки файлов','«'), ends:paras.filter(p=>p==='КОНЕЦ ДОКУМЕНТА').length,
+          toc:paras.filter(p=>/^(?:содержание|оглавление)$/iu.test(p.trim())).length,
+          tocFields:nodes(doc,'instrText').filter(n=>/^TOC\b/i.test(n.textContent.trim())).length,cached:cached.length,
+          cacheBreaks:cached.filter(p=>nodes(p,'pageBreakBefore').length||nodes(p,'outlineLvl').length).length,
+          directions:nodes(doc,'pgSz').map(n=>val(n,'orient')||'portrait'),
+          repeats:repeaters.length,anchors:nodes(doc,'bookmarkStart').filter(n=>/^sect\d+$/.test(val(n,'name'))).length,rows};
+      },[...input.buffer]);
+      const {rows,directions,...structure}=checked;
+      assert.deepEqual(structure,{old:false,titles:1,topics:1,ends:1,toc:1,tocFields:1,cached:6,cacheBreaks:0,repeats:1,anchors:6},'structure pass '+(i+1));
+      assert.ok(directions.some((o,j)=>o==='landscape'&&directions[j-1]==='portrait'&&directions[j+1]==='portrait'),
+        'portrait to landscape to portrait preserved');
+      assert.deepEqual(rows,Array.from({length:48},(_,row)=>[
+        'CASE-'+String(row+1).padStart(2,'0'),...Array.from({length:7},(_,col)=>String((row+1)*100+col+1))
+      ]),'48 ordered rows and all 336 data cells survive pass '+(i+1));
+    }
+    console.log('48-row report: real browser download, reopen, second format and download; cover, TOC, page orientation and every table cell preserved');
     if(process.env.STO_COVER_DOCX){
       const file=await fs.readFile(process.env.STO_COVER_DOCX);
       await page.locator('#stoFile').setInputFiles({name:'СТО_сложная_работа_исходник.docx',mimeType:MIME,buffer:file});
