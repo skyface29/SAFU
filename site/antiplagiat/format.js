@@ -938,26 +938,48 @@ async function formatOnce(buf, opts) {
       titleEnd = cut;
     }
   }
-  // Do not discard an author's introduction, data or figure when a document has no real cover.
-  if(opts.titleXml && titleEnd>0) {
-    const front=B.slice(0,titleEnd), texts=front.map(b=>info.get(b).text||''), joined=texts.join(' ');
-    const institution=/министерств|университет|высшая школа|(?:^|\s)сафу(?=[\s.,]|$)/iu.test(joined);
-    const namedCover=texts.some(t=>/^титульный лист$/iu.test(t));
-    const city=texts.some(t=>CITY_YEAR.test(t));
-    const author=texts.some(t=>/^(?:выполнил|выполнила|проверил|преподаватель|студент|руководитель)(?=[\s:]|$)|(?:группа|шифр)\s+\S/iu.test(t));
-    const confirmed=(institution&&(city||author))||(namedCover&&(city||author));
-    if(!confirmed){
-      titleEnd=0;
-      notes.push('Старый титульный блок не опознан однозначно: вводный текст сохранён после нового титульного листа.');
-    }
-  }
+  // The first recognized heading is a styling boundary, not permission to
+  // delete that whole prefix: a short introduction can precede the heading.
+  const sourceFront = B.slice(0, titleEnd);
+  const titleClues = sourceFront.map(b => info.get(b).text || '');
+  const institution = /министерств|университет|высшая школа|(?:^|\s)сафу(?=[\s.,]|$)/iu.test(titleClues.join(' '));
+  const namedCover = titleClues.some(t => /^титульный лист$/iu.test(t));
+  const authorAt = titleClues.findIndex(t => /^(?:выполнил|выполнила|проверил|преподаватель|студент|руководитель)(?=[\s:]|$)|(?:группа|шифр)\s+\S/iu.test(t));
+  const cityAt = sourceFront.findIndex(b => b.localName === 'p' && CITY_YEAR.test(info.get(b).text));
   // Keep the cover boundary separately from the numbering boundary: a malformed
   // manual contents page may not be recognized as the start of numbering.
-  let coverAnchor = null;
-  if (titleEnd > 0) {
-    const front=B.slice(0,titleEnd);
-    if(front.some(b=>/министерств|университет|высшая школа|(?:^|\s)сафу(?=[\s.,]|$)/iu.test(info.get(b)?.text||'')))
-      coverAnchor=front.find(b=>b.localName==='p' && CITY_YEAR.test(info.get(b)?.text||'')) || null;
+  let coverAnchor = cityAt >= 0 && (institution || namedCover) ? sourceFront[cityAt] : null;
+  if (opts.titleXml && titleEnd > 0) {
+    if (!(institution || namedCover) || (!coverAnchor && authorAt < 0)) {
+      titleEnd = 0;
+      notes.push('Старый титульный блок не опознан однозначно: вводный текст сохранён после нового титульного листа.');
+    } else if (!coverAnchor) {
+      // Only remove paragraphs on the cover side of an explicit page boundary.
+      // A soft/rendered break never authorizes deleting content.
+      const pageBefore = b => {
+        const x = kid(kid(b, 'pPr'), 'pageBreakBefore');
+        return !!x && !['0', 'false', 'off'].includes(attr(x, 'val'));
+      };
+      const coverLabel = /^(?:выполнил[аи]?|проверил[аи]?|преподаватель|студент(?:ка)?|руководитель|курс|группа|шифр)\s*[:№]/iu;
+      const fullName = /^[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+\s+[А-ЯЁ][а-яё-]+(?:вич|вна)\s*$/u;
+      // A late page break is not enough: after the first author line only
+      // explicit cover metadata and blank separators may precede the cut.
+      const hasBody = b => b.localName !== 'p' || hasDrawing(b) || hasMath(b) ||
+        (info.get(b).text && !coverLabel.test(info.get(b).text) && !fullName.test(info.get(b).text));
+      const hardCut = sourceFront.findIndex((b, i) => {
+        if (b.localName !== 'p' || i <= authorAt || sourceFront.slice(authorAt + 1, i).some(hasBody)) return false;
+        const sect = kid(kid(b, 'pPr'), 'sectPr');
+        const nextPage = sect && !['continuous', 'nextColumn'].includes(attr(kid(sect, 'type'), 'val'));
+        const empty = !info.get(b).text && !hasDrawing(b) && !hasMath(b);
+        return pageBefore(b) || (empty && (nextPage ||
+          [...b.getElementsByTagNameNS(W, 'br')].some(e => attr(e, 'type') === 'page')));
+      });
+      if (hardCut >= 0) titleEnd = hardCut;
+      else {
+        opts.titleXml = null;
+        notes.push('Исходный титульный лист сохранён: не найдена надёжная граница между ним и текстом работы.');
+      }
+    }
   }
   let zone = 'title';
   B.forEach((b, i) => {
@@ -1039,7 +1061,9 @@ async function formatOnce(buf, opts) {
       return;
     }
     const p = b, pPr = pPrOf(p);
-    drop(pPr, 'framePr');
+    // A cover can use a margin-anchored frame for its city/year (including
+    // a title made by Айсберг itself). This is intentional page positioning.
+    if (!(b === coverAnchor && x.zone === 'title')) drop(pPr, 'framePr');
     switch (x.kind) {
       case 'empty': {
         if (x.zone === 'title') return;
@@ -1450,7 +1474,21 @@ async function formatOnce(buf, opts) {
     const hasTitle = numStart > 0;
     let beforeNumbersEnd = null;
     if (numStart > 0 && hasTitle) {
-      const prev = B[numStart - 1];
+      let prev = B[numStart - 1];
+      // A section attached directly to a floating city paragraph may move
+      // its frame to the next page (Writer does). End the section on a small
+      // normal paragraph, as the title constructor already does.
+      const framedBoundary = prev === coverAnchor && kid(kid(prev, 'pPr'), 'framePr');
+      if (framedBoundary) {
+        const holder = mk(doc, 'p');
+        prev.parentNode.insertBefore(holder, prev.nextSibling);
+        const hp = pPrOf(holder);
+        const sp = ensure(hp, 'spacing');
+        setAttrs(sp, { before: 0, after: 0, line: 20, lineRule: 'exact' });
+        const sect = kid(kid(prev, 'pPr'), 'sectPr');
+        if (sect) hp.appendChild(sect);
+        prev = holder;
+      }
       const prevSect = prev.localName === 'p' && kid(kid(prev, 'pPr'), 'sectPr');
       if (!prevSect) {
         // разрыв раздела: на титуле (и реферате) номеров нет, нумерация сквозная
@@ -1464,7 +1502,7 @@ async function formatOnce(buf, opts) {
         beforeNumbersEnd = holder;
         drop(pPrOf(B[numStart]), 'pageBreakBefore');
         removePageBreaks(holder);
-        if (!paraText(holder).trim() && !hasDrawing(holder)) setSpacing(hp, 0, 0, 1);
+        if (!paraText(holder).trim() && !hasDrawing(holder) && !framedBoundary) setSpacing(hp, 0, 0, 1);
       } else {
         drop(pPrOf(B[numStart]), 'pageBreakBefore');
         // разрыв после титула должен начинать новую страницу, даже если в исходнике он был «на текущей странице»

@@ -85,7 +85,7 @@ async function plainPreview(host, blob, manual) {
   }
 }
 
-function makeFrame(blob, name, printing, onReady, onFail) {
+function makeFrame(blob, name, printing, onReady, onFail, source = false) {
   const frame = el('iframe');
   frame.title = printing ? 'Страницы PDF для печати' : 'Предпросмотр страниц готового документа';
   frame.tabIndex=-1;
@@ -124,8 +124,8 @@ function makeFrame(blob, name, printing, onReady, onFail) {
     }
   };
   window.addEventListener('message',receive);
-  timer=setTimeout(failed,7500);
-  frame.src = 'sto-print.html?viewer=3' + (printing ? '' : '&inline=1');
+  timer=setTimeout(failed,source ? 20000 : 7500);
+  frame.src = source ? 'source-print.html' : 'sto-print.html?viewer=3' + (printing ? '' : '&inline=1');
   return {frame,dispose};
 }
 
@@ -175,10 +175,10 @@ globalThis.StoExport = {
     toggle.onclick=()=> mode==='pages' ? showText(true) : showPages();
     showPages();
   },
-  show(blob, name) {
+  show(blob, name, source = false) {
     if (preview?.open) return;
     preview = el('dialog');
-    preview.setAttribute('aria-label', 'Экспорт PDF');
+    preview.setAttribute('aria-label', source ? 'DOCX → PDF без правок' : 'Экспорт PDF');
     preview.style.cssText = 'width:min(1000px,96vw);height:92vh;max-height:none;box-sizing:border-box;padding:12px;border:0;border-radius:10px;background:white';
     const close = el('button','Закрыть PDF');
     close.type = 'button';
@@ -192,8 +192,8 @@ globalThis.StoExport = {
       loading.remove();
     },()=>{
       host.removeAttribute('aria-busy');
-      host.replaceChildren(el('p','Не удалось открыть печать в браузере. Скачай DOCX и сохрани его как PDF в Word.'));
-    });
+      host.replaceChildren(el('p',source ? 'Не удалось подготовить PDF. Попробуй DOCX поменьше или сохрани файл как PDF в Word.' : 'Не удалось открыть печать в браузере. Скачай DOCX и сохрани его как PDF в Word.'));
+    },source);
     viewer.frame.style.cssText = 'display:block;border:0;width:100%;height:100%';
     host.append(viewer.frame,loading);
     preview.append(close,host);

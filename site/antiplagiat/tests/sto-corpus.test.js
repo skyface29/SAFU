@@ -133,7 +133,57 @@ const layouts=['no-styles','wrong-font','table-caption','math','split-runs','man
         [...(prev?.getElementsByTagNameNS(W,'br')||[])].some(e=>e.getAttributeNS(W,'type')==='page');
       if(!separated || !normalized(doc2.documentElement.textContent).includes('авторское введение должно сохраниться'))
         bad.push(['Отдельный титул с нестандартным оглавлением','потерян разрыв или исходный текст']);
-      return {report,bad,ambiguous,file,cover};
+      const frames='<w:pPr><w:framePr w:vAnchor="margin" w:yAlign="bottom"/></w:pPr>';
+      const authored=para('Северный (Арктический) федеральный университет')+para('РЕФЕРАТ')+
+        para('На тему: Авторский титульник')+para('Выполнил: Тестов Иван Иванович');
+      const ending=para('Введение')+para('Основной текст необходимо сохранить.')+para('Заключение')+para('Готово.');
+      const unframedText='Авторская строка перед первым заголовком.';
+      const unclear=authored+para(unframedText)+ending;
+      const inspectCover=async(source,opts)=>{
+        const res=await Formatter.formatDocx(await build(source),{profile:'safu',toc:false,...opts});
+        const parts=await Formatter.unzip(await res.blob.arrayBuffer());
+        const doc=parser.parseFromString(dec.decode(parts.find(x=>x.name==='word/document.xml').data),'application/xml');
+        return {doc,res,paragraphs:[...doc.getElementsByTagNameNS(W,'p')]};
+      };
+      {
+        const {paragraphs}=await inspectCover(authored+para('Архангельск 2026',frames)+ending);
+        const city=paragraphs.find(x=>x.textContent==='Архангельск 2026');
+        const frame=city?.getElementsByTagNameNS(W,'framePr')[0];
+        if(frame?.getAttributeNS(W,'yAlign')!=='bottom') bad.push(['existing cover','lost bottom city frame']);
+        if(city?.getElementsByTagNameNS(W,'sectPr').length)
+          bad.push(['existing cover','floating city paragraph owns the section break']);
+        const intro=paragraphs.find(x=>x.textContent.toLowerCase()==='введение');
+        if(!intro?.getElementsByTagNameNS(W,'pageBreakBefore').length &&
+          !intro?.previousElementSibling?.getElementsByTagNameNS(W,'sectPr').length)
+          bad.push(['existing cover','lost page boundary']);
+      }
+      for(const source of [
+        unclear,
+        authored+para(unframedText)+'<w:p><w:r><w:br w:type="page"/></w:r></w:p>'+para('Продолжение авторского текста.')+ending
+      ]){
+        const {doc,res}=await inspectCover(source,{titleXml:StoTools.titleXml(coverType)});
+        if(!doc.documentElement.textContent.replace(/\s+/gu,' ').includes(unframedText) ||
+          !doc.documentElement.textContent.includes('Авторский титульник') ||
+          doc.documentElement.textContent.includes(coverType.topic) ||
+          !res.notes.some(x=>x.includes('не найдена надёжная граница')))
+          bad.push(['ambiguous cover','replaced original or lost the short author paragraph']);
+      }
+      for(const fixture of [
+        ['city-year',authored+para('Архангельск 2026')+para(unframedText)+ending],
+        ['page-before',authored+para(unframedText,'<w:pPr><w:pageBreakBefore/></w:pPr>')+ending],
+        ['hard separator',authored+'<w:p><w:r><w:br w:type="page"/></w:r></w:p>'+para(unframedText)+ending]
+      ]){
+        const {doc,paragraphs}=await inspectCover(fixture[1],{titleXml:StoTools.titleXml(coverType)});
+        const city=paragraphs.filter(x=>x.textContent==='Архангельск 2026');
+        if(city.length!==1 ||
+          city[0]?.getElementsByTagNameNS(W,'framePr')[0]?.getAttributeNS(W,'yAlign')!=='bottom' ||
+          !doc.documentElement.textContent.includes(coverType.topic) ||
+          !doc.documentElement.textContent.replace(/\s+/gu,' ').includes(unframedText) ||
+          doc.documentElement.textContent.includes('Авторский титульник'))
+          bad.push([fixture[0],'failed replacement, changed city anchor, or lost original body']);
+      }
+      const unclearFile=Array.from(new Uint8Array(await build(unclear)));
+      return {report,bad,ambiguous,file,cover,unclearFile};
     },{named,layouts});
     console.log(JSON.stringify({report:result.report,bad:result.bad,ambiguity:result.ambiguous},null,2));
     const formatButton=p.locator('#stoGo');
@@ -177,6 +227,21 @@ const layouts=['no-styles','wrong-font','table-caption','math','split-runs','man
       },data);
       assert.match(doc,/ЭССЕ/);
       assert.match(doc,/Данные не должны пропасть/);
+    });
+    await ui('an ambiguous cover keeps the original title and short author paragraph in the downloaded DOCX',async()=>{
+      await load('#stoFile','Реферат без границы.docx',result.unclearFile);
+      await p.waitForFunction(()=>/Реферат/i.test(document.querySelector('#kFound').textContent) && !document.querySelector('#stoGo').disabled);
+      await formatButton.click();
+      const [dl]=await Promise.all([p.waitForEvent('download'),p.locator('#stoDl').click()]);
+      const data=Array.from(await fs.readFile(await dl.path()));
+      const doc=await p.evaluate(async bytes=>{
+        const parts=await Formatter.unzip(new Uint8Array(bytes).buffer);
+        const xml=new TextDecoder().decode(parts.find(x=>x.name==='word/document.xml').data);
+        return new DOMParser().parseFromString(xml,'application/xml').documentElement.textContent;
+      },data);
+      assert.match(doc,/Авторский титульник/);
+      assert.match(doc,/Авторская строка перед первым заголовком/);
+      assert.equal(doc.match(/РЕФЕРАТ/g)?.length,1);
     });
     assert.deepEqual(errors,[]);
     const wrong=result.ambiguous.filter(([, ,confidence])=>confidence>=.85);
