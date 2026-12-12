@@ -3,22 +3,26 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Арктика — дневник разработки</title>
-<meta name="description" content="Неофициальное приложение для студентов САФУ для iPhone, Mac, Android, Windows и Linux: что готово, что в работе и что нового в каждой версии.">
-<meta property="og:title" content="Арктика — дневник разработки">
-<meta property="og:description" content="Что готово, что в работе и что нового в каждой версии: iPhone, Mac, Android, Windows и Linux. Вся история — с первой версии.">
+<title>Арктика САФУ: приложение, версии и загрузки</title>
+<meta name="description" content="Неофициальное приложение для студентов САФУ: расписание, домашние задания, файлы и почта. Скачать сборку для iPhone и посмотреть статус других платформ.">
+<link rel="canonical" href="https://arktika-app.ru/">
+<meta property="og:title" content="Арктика САФУ: приложение, версии и загрузки">
+<meta property="og:description" content="Неофициальное приложение для студентов САФУ: расписание, домашние задания, файлы и почта. Скачать сборку для iPhone и посмотреть статус других платформ.">
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="Арктика">
 <meta property="og:url" content="https://arktika-app.ru/">
 <!-- превью ссылки в Telegram и мессенджерах: крупная картинка 1200×630 -->
-<meta property="og:image" content="https://arktika-app.ru/og.png">
+<meta property="og:image" content="https://arktika-app.ru/share.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
+<meta property="og:locale" content="ru_RU">
+<meta property="og:image:alt" content="Карточка приложения «Арктика»">
+<meta property="og:image:type" content="image/jpeg">
 <meta name="twitter:card" content="summary_large_image">
+<meta name="twitter:image" content="https://arktika-app.ru/share.jpg">
 <meta name="theme-color" content="#0c1626">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Golos+Text:wght@400;500;600&family=JetBrains+Mono:wght@500;700&family=Unbounded:wght@600;700&display=swap">
+<link rel="stylesheet" href="/assets/fonts/arktika.css">
+<link rel="icon" href="/assets/arktika.svg" type="image/svg+xml">
 <style>
 /* Сайт Арктики: выбор системы крупными плитками, под ним последняя версия с загрузкой и вся история лентой */
 :root {
@@ -247,10 +251,70 @@ body { margin: 0; }
 .btn.off:hover { border-color: var(--line); }
 .soonline { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; font-size: 13.5px; color: var(--muted); }
 .soonline button { border: 0; background: none; padding: 0; color: var(--pc); font-weight: 600; }
+
+#app,#release-results { display:grid; gap:22px; min-width:0 }
+.entry {content-visibility:auto;contain-intrinsic-block-size:auto 156px}
+.versions-loading { min-height:min(65vh,480px); align-content:center }
+.projects { display:flex; flex-wrap:wrap; gap:4px 16px; }
+.projects a { display:inline-flex; align-items:center; min-height:32px; }
+.eyebrow,.entry .vtag,.more,.soonline button { color:var(--focus); color:light-dark(color-mix(in srgb,var(--pc,var(--focus)) 68%,#000),color-mix(in srgb,var(--pc,var(--focus)) 64%,#fff)); }
+.tile[aria-selected="true"] { background:linear-gradient(150deg,color-mix(in srgb,var(--pc) 72%,#000),color-mix(in srgb,var(--pc) 58%,#000)); }
+.tile[aria-selected="true"] .sub,.tile.soon[aria-selected="true"] .ver {color:#fff}
+.btn.solid {background:color-mix(in srgb,var(--pc,var(--focus)) 70%,#000);border-color:transparent}
+.skip-link {position:absolute;top:8px;left:8px;z-index:3;transform:translateY(-200%);color:var(--ink);background:var(--surface);padding:10px 14px;border-radius:8px}
+.skip-link:focus {transform:none}
 </style>
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@graph": [
+    {
+      "@type": "WebSite",
+      "@id": "https://arktika-app.ru/#website",
+      "url": "https://arktika-app.ru/",
+      "name": "Арктика",
+      "inLanguage": "ru"
+    },
+    {
+      "@type": "WebPage",
+      "@id": "https://arktika-app.ru/#page",
+      "url": "https://arktika-app.ru/",
+      "name": "Арктика САФУ: приложение, версии и загрузки",
+      "description": "Неофициальное приложение для студентов САФУ: расписание, домашние задания, файлы и почта. Скачать сборку для iPhone и посмотреть статус других платформ.",
+      "inLanguage": "ru",
+      "isPartOf": {
+        "@id": "https://arktika-app.ru/#website"
+      },
+      "mainEntity": {
+        "@id": "https://arktika-app.ru/#app"
+      }
+    },
+    {
+      "@type": "SoftwareApplication",
+      "@id": "https://arktika-app.ru/#app",
+      "url": "https://arktika-app.ru/",
+      "name": "Арктика",
+      "alternateName": "Арктика САФУ",
+      "description": "Неофициальное приложение для студентов САФУ: расписание, домашние задания, файлы и почта. Скачать сборку для iPhone и посмотреть статус других платформ.",
+      "applicationCategory": "EducationalApplication",
+      "operatingSystem": "iOS",
+      "inLanguage": "ru"
+    }
+  ]
+}
+</script>
 </head>
 <body>
-<div id="app"></div>
+<a class="skip-link" href="#app">К списку версий</a>
+<div class="wrap">
+  <header class="top"><div><h1>Арктика</h1><p class="lede">Неофициальное приложение для студентов САФУ: пары, домашка, файлы, почта и сайты вуза. Здесь можно скачать версию для iPhone и посмотреть, что готово для других платформ.</p>
+    <nav class="projects" aria-label="Сервисы Арктики"><a href="/antiplagiat/">Айсберг: проверка, СТО САФУ и защита</a><a href="/raspisanie/">Расписание САФУ</a><a href="/spravka/">Справочник</a></nav>
+  </div></header>
+  <main id="app" tabindex="-1" aria-label="Версии Арктики"><div class="empty versions-loading" role="status" id="versions-placeholder"><strong>Загружаю версии…</strong></div><noscript><style>#versions-placeholder{display:none}</style>Для просмотра всех версий включи JavaScript или открой <a href="https://github.com/skyface29/SAFU/releases">релизы на GitHub</a>.</noscript></main>
+  <footer class="foot" id="release-foot" hidden>
+    Список обновляется сам при каждом выпуске<span id="updated"></span> · <a href="https://github.com/skyface29/SAFU" target="_blank" rel="noopener">исходный код на GitHub</a>
+  </footer>
+</div>
 <script>
 (() => {
   const PL = [
@@ -292,7 +356,8 @@ body { margin: 0; }
   const parts = v => String(v).split(/[^\d]+/).filter(Boolean).map(Number);
   const cmpVer = (a, b) => { const x = parts(a), y = parts(b); for (let i = 0; i < Math.max(x.length, y.length); i++) { const d = (x[i] || 0) - (y[i] || 0); if (d) return d; } return 0; };
   const newest = (a, b) => cmpVer(b.version, a.version) || (b.build || 0) - (a.build || 0);
-  const ofOS = key => rows.filter(r => r.platform === key).sort(newest);
+  let versionsByPlatform = new Map();
+  const ofOS = key => versionsByPlatform.get(key) || [];
   const isOut = r => !r.status || r.status === "public";
   const outOf = key => ofOS(key).find(isOut);
   const wipOf = key => ofOS(key).find(r => r.status === "work");
@@ -304,10 +369,11 @@ body { margin: 0; }
     return (key === "iPhone" && latestIPhoneTest(stable)) || stable || wipOf(key);
   };
   const plural = (n, a, b, c) => { const m = n % 10, h = n % 100; return m === 1 && h !== 11 ? a : m >= 2 && m <= 4 && (h < 12 || h > 14) ? b : c; };
+  const dateFormatter = new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "long", year: "numeric" });
   const fmtDate = d => {
     const [y, m, day] = String(d || "").split("-").map(Number);
     if (!y || !m || !day) return "";
-    return new Date(y, m - 1, day).toLocaleDateString("ru-RU", { day: "numeric", month: "long", year: "numeric" }).replace(" г.", "");
+    return dateFormatter.format(new Date(y, m - 1, day)).replace(" г.", "");
   };
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
   const size = n => n > 0 ? (n / 1048576).toFixed(n > 104857600 ? 0 : 1).replace(".", ",") + " МБ" : "";
@@ -324,7 +390,7 @@ body { margin: 0; }
         : !top ? "ещё не вышла"
         : top.status === "archive" ? '<span class="dot public"></span>тестовая сборка'
         : isOut(top) ? `<span class="dot public"></span>${fmtDate(top.date) || "вышла"}` : `<span class="dot work"></span>в работе`;
-      return `<button class="tile${p.key && !top ? " soon" : ""}" role="tab" id="t-${p.id}" data-sel="${p.id}" aria-selected="${st.sel === p.id}" tabindex="${st.sel === p.id ? 0 : -1}" style="--pc: var(${p.c})">
+      return `<button class="tile${p.key && !top ? " soon" : ""}" role="tab" id="t-${p.id}" aria-controls="release-results" data-sel="${p.id}" aria-selected="${st.sel === p.id}" tabindex="${st.sel === p.id ? 0 : -1}" style="--pc: var(${p.c})">
         <span class="glyph">${glyph(p.id)}</span><span class="name">${p.short || p.name}</span>
         <span class="ver">${ver}</span><span class="sub">${sub}</span></button>`;
     }).join("")}</div>`;
@@ -472,11 +538,11 @@ body { margin: 0; }
     const focusId = keepFocus && document.activeElement && document.activeElement.id;
     const caret = focusId === "q" ? document.activeElement.selectionStart : null;
     const upd = generated ? new Date(generated).toLocaleString("ru-RU", { day: "numeric", month: "long", hour: "2-digit", minute: "2-digit" }) : "";
-    app.innerHTML = `<div class="wrap">
-      <header class="top"><div><h1>Арктика</h1><p class="lede">Неофициальное приложение для студентов САФУ: пары, домашка, файлы, почта и сайты вуза. Выбери свою систему — увидишь последнюю версию, что в ней нового, где скачать и что сейчас в работе.</p></div></header>
-      ${st.failed ? `<div class="empty"><strong>Не получилось загрузить список версий</strong>Обнови страницу через минуту.</div>` : !rows.length ? `<div class="empty"><strong>Загружаю версии…</strong></div>` : picker() + hero() + nextIPhoneBuild() + history() + legend()}
-      <footer class="foot">Список обновляется сам при каждом выпуске${upd ? ` · обновлён ${upd}` : ""} · <a href="https://github.com/skyface29/SAFU" target="_blank" rel="noopener">исходный код на GitHub</a></footer>
-    </div>`;
+    app.innerHTML = st.failed ? `<div class="empty" role="alert"><strong>Не получилось загрузить список версий</strong>Обнови страницу через минуту.</div>` :
+      !rows.length ? `<div class="empty versions-loading" role="status"><strong>Загружаю версии…</strong></div>` :
+      picker() + `<div id="release-results" role="tabpanel" aria-labelledby="t-${st.sel}">${hero() + nextIPhoneBuild() + history() + legend()}</div>`;
+    document.getElementById("release-foot").hidden=false;
+    document.getElementById("updated").textContent=upd ? ` · обновлён ${upd}` : "";
     if (focusId) { const el = document.getElementById(focusId); if (el) { el.focus(); if (caret != null) try { el.setSelectionRange(caret, caret); } catch {} } }
   }
   function select(id, focus) {
@@ -512,9 +578,9 @@ body { margin: 0; }
   });
   window.addEventListener("hashchange", () => { const h = location.hash.slice(1).toLowerCase(); if (PL.some(p => p.id === h) && h !== st.sel) select(h); });
 
-  render();
   fetch("versions.json", { cache: "no-cache" }).then(r => r.ok ? r.json() : Promise.reject(r.status)).then(d => {
-    rows = d.versions || []; generated = d.generated || "";
+    rows = Array.isArray(d.versions) ? d.versions : []; generated = d.generated || "";
+    versionsByPlatform = new Map(OS.map(p => [p.key,rows.filter(r=>r.platform===p.key).sort(newest)]));
     render();
   }).catch(() => { st.failed = true; render(); });
 })();

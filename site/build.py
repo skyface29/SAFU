@@ -230,13 +230,13 @@ rows.sort(key=lambda r: (PLATFORMS.index(r["platform"]), [-int(x) for x in (r["v
 
 os.makedirs(OUT, exist_ok=True)
 # og.png — картинка превью ссылки (Telegram и мессенджеры)
-for name in ("index.html", "og.png", "CNAME", "pulse.js"):
+for name in ("index.html", "og.png", "share.jpg", "robots.txt", "sitemap.xml", "llms.txt", "CNAME", "pulse.js"):
     if os.path.exists(os.path.join(HERE, name)):
         shutil.copy(os.path.join(HERE, name), os.path.join(OUT, name))
 # spravka/ — справочник по документам САФУ, status/ — что сейчас работает (данные — Cloudflare Worker, status-worker/),
 # otmetki/ — отметки посещаемости для старост (сервер — otmetki-api/, Yandex Cloud Functions + YDB),
 # antiplagiat/ — проверка на заимствования в браузере (помощник для скачивания страниц — antiplagiat-api/)
-for name in ("spravka", "status", "otmetki", "antiplagiat", "admin"):
+for name in ("spravka", "status", "otmetki", "antiplagiat", "admin", "assets"):
     if os.path.isdir(os.path.join(HERE, name)):
         shutil.copytree(os.path.join(HERE, name), os.path.join(OUT, name), dirs_exist_ok=True)
 # raspisanie/ — зеркало расписания РУЗ САФУ (arktika-app.ru/raspisanie/); данные — из ветки ruz-data (ruz.yml)
