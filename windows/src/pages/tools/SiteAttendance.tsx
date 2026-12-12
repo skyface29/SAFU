@@ -69,7 +69,7 @@ export function SiteAttendance() {
 
   useEffect(() => {
     let off = false
-    setErr(''); setG(null)
+    setErr(''); setG(null); setMonths({}); setItems(null); setSel(''); setStats(false)
     O.openGroup(link.code).then(g => { if (!off) setG(g) }, e => { if (!off) setErr((e as Error).message) })
     return () => { off = true }
   }, [link.code, tick])
@@ -159,8 +159,12 @@ export function SiteAttendance() {
       <div className="grid" style={{ gridTemplateColumns: '320px minmax(0,1fr)', gap: 16, alignItems: 'start' }}>
         <Card className="col gap6" style={{ maxHeight: 'calc(100vh - 200px)', overflowY: 'auto' }}>
           <div className="tiny faint bold mb8">ПАРЫ ЗА НЕДЕЛЮ</div>
-          {!items && <div className="sub">Загружаю…</div>}
-          {items && !items.length && <div className="sub">{G.meta.ruz ? 'За неделю пар нет.' : 'К группе на сайте не подключено расписание. Пару можно добавить на сайте вручную.'}</div>}
+          {err && <div role="alert" className="sub">
+            Не удалось загрузить журнал: {err}
+            <button className="btn mt8" onClick={() => setTick(t => t + 1)}><RotateCw size={15} /> Повторить</button>
+          </div>}
+          {!err && !items && <div className="sub">Загружаю…</div>}
+          {!err && items && !items.length && <div className="sub">{G.meta.ruz ? 'За неделю пар нет.' : 'К группе на сайте не подключено расписание. Пару можно добавить на сайте вручную.'}</div>}
           {items?.map(x => {
             const p = (x.saved || x.plan)!
             const cc = x.saved ? O.countMarks(G, x.saved.marks) : null
