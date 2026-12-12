@@ -9,7 +9,7 @@ const example={kind:'title',title:'Тема работы',body:['Пример о
 function slideView(host,s,index,total,theme) {
   const frag=document.createDocumentFragment();
   for(const item of global.Zashita.scene(s,index+1,total,theme)) {
-    const {x,y,w,h,fill,geom,stroke,figure,value,size,fg,anchor,align,bold}=item;
+    const {x,y,w,h,fill,geom,stroke,figure,value,lines,size,fg,anchor,align,bold}=item;
     const el=document.createElement(figure?'img':'span');
     el.className='z-shape'+(geom?' z-geom-'+geom:'')+(value===undefined?'':' z-text');
     Object.assign(el.style,{left:x/W*100+'%',top:y/H*100+'%',width:w/W*100+'%',height:h/H*100+'%'});
@@ -23,7 +23,7 @@ function slideView(host,s,index,total,theme) {
       setTimeout(()=>URL.revokeObjectURL(url),20000);
     } else if (value!==undefined) {
       const content=document.createElement('span');
-      content.textContent=value;
+      content.textContent=lines.join('\n');
       el.append(content);
       Object.assign(el.style,{color:'#'+fg,fontSize:(size/72/W*100)+'cqw',
         fontWeight:bold?'bold':'normal',textAlign:align==='ctr'?'center':align==='r'?'right':'left',
@@ -36,7 +36,7 @@ function slideView(host,s,index,total,theme) {
 }
 
 function themePicker(host) {
-  let selected='polar';
+  let selected=themeKey(null);
   try { selected=themeKey(localStorage.getItem(storageKey)); } catch {}
   const inputs=new Map();
   for(const [id,palette] of Object.entries(themes)) {
@@ -165,19 +165,19 @@ function studio(out, r, { filename, save, picker }) {
 }
 
 function makeDoc(r) {
-  const para=(text,{sz=26,b=false,ink='173342',before=0,after=110,keep=false}={})=>
-    '<w:p><w:pPr>'+(keep?'<w:keepNext/>':'')+'<w:spacing w:before="'+before+'" w:after="'+after+'" w:line="300" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/>'+(b?'<w:b/>':'')+'<w:color w:val="'+ink+'"/><w:sz w:val="'+sz+'"/></w:rPr><w:t xml:space="preserve">'+esc(text)+'</w:t></w:r></w:p>';
-  let body=para('Доклад к защите',{sz:42,b:true,keep:true})+
+  const para=(text,{sz=26,b=false,ink='173342',before=0,after=110,keep=false,level=null}={})=>
+    '<w:p><w:pPr>'+(keep?'<w:keepNext/>':'')+'<w:spacing w:before="'+before+'" w:after="'+after+'" w:line="300" w:lineRule="auto"/>'+(level == null?'':'<w:outlineLvl w:val="'+level+'"/>')+'</w:pPr><w:r><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial"/>'+(b?'<w:b/>':'')+'<w:color w:val="'+ink+'"/><w:sz w:val="'+sz+'"/></w:rPr><w:t xml:space="preserve">'+esc(text)+'</w:t></w:r></w:p>';
+  let body=para('Доклад к защите',{sz:42,b:true,keep:true,level:0})+
     para(r.meta.topic || 'Тема работы',{sz:32,b:true,keep:true})+
     para([r.meta.student,r.meta.group,'≈ '+clock(r.speech.estimate)+' речи'].filter(Boolean).join(' · '),{ink:'42695F'});
   for(const w of r.warnings) body+=para(w,{sz:23,ink:'825126'});
   r.speech.segments.forEach(s=>{
-    body+=para(s.slide+' / '+s.title+' · '+clock(s.start)+'–'+clock(s.start+s.seconds),{b:true,sz:30,before:210,keep:true});
+    body+=para(s.slide+' / '+s.title+' · '+clock(s.start)+'–'+clock(s.start+s.seconds),{b:true,sz:30,before:210,keep:true,level:1});
     body+=para(s.text)+para('На репетиции: '+s.cue,{sz:22,ink:'42695F'});
   });
-  body+='<w:p><w:r><w:br w:type="page"/></w:r></w:p>'+para('Вопросы для репетиции',{sz:37,b:true,keep:true});
+  body+='<w:p><w:r><w:br w:type="page"/></w:r></w:p>'+para('Вопросы для репетиции',{sz:37,b:true,keep:true,level:0});
   r.questions.forEach(q=>{
-    body+=para(q.q,{b:true,sz:28,before:190,keep:true})+para(q.a)+para(q.source,{sz:22,ink:'42695F'});
+    body+=para(q.q,{b:true,sz:28,before:190,keep:true,level:1})+para(q.a)+para(q.source,{sz:22,ink:'42695F'});
   });
   return global.StoTools.docxFromBody(body);
 }

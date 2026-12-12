@@ -23,9 +23,12 @@ const THEMES = {
   graphite: { name:'Графит', detail:'Тёмный фон, лиловый свет', motif:'grid', night:'17172A', nightSoft:'2A2B48', accent:'B7AAFF', ink:'F0EFFF', muted:'C6C3DD', paper:'19192B', card:'25263D', line:'424364', coverText:'FCFCFF', coverMuted:'D1CCEE', label:'C9BFFF' },
   cobalt: { name:'Кобальт', detail:'Синий титул, яркие круги', motif:'orbit', night:'172D82', nightSoft:'253F9D', accent:'D8F45E', ink:'142755', muted:'4B5D86', paper:'F1F4FE', card:'FFFFFF', line:'D9E1F7', coverText:'F8FAFF', coverMuted:'E2E9FF', label:'254892' },
   forest: { name:'Хвоя', detail:'Тёмно-зелёный с золотом', motif:'arch', night:'123528', nightSoft:'254839', accent:'F1CB77', ink:'17382B', muted:'466357', paper:'F2F7EE', card:'FFFFFF', line:'DBE5D6', coverText:'FAFAEF', coverMuted:'D9E8D8', label:'315644' },
-  bordeaux: { name:'Бордо', detail:'Винный титул, розовый акцент', motif:'ribbon', night:'501F36', nightSoft:'73374E', accent:'F4B3AD', ink:'421F35', muted:'755366', paper:'FCF2F1', card:'FFFDFC', line:'EED6DD', coverText:'FFF8F5', coverMuted:'F2D7E0', label:'84334E' }
+  bordeaux: { name:'Бордо', detail:'Винный титул, розовый акцент', motif:'ribbon', night:'501F36', nightSoft:'73374E', accent:'F4B3AD', ink:'421F35', muted:'755366', paper:'FCF2F1', card:'FFFDFC', line:'EED6DD', coverText:'FFF8F5', coverMuted:'F2D7E0', label:'84334E' },
+  protocol: { name:'Протокол', detail:'Редакционная сетка, бирюза и лайм', motif:'protocol',
+    night:'142C32', nightSoft:'203F43', accent:'DFF19A', ink:'172E34', muted:'405B5D',
+    paper:'F5F1E7', card:'FFFCF5', line:'CDD3C4', coverText:'F8F5EA', coverMuted:'C7D9CE', label:'205D57' }
 };
-const themeKey = id => Object.hasOwn(THEMES,id) ? id : 'polar';
+const themeKey = id => Object.hasOwn(THEMES,id) ? id : 'protocol';
 const W = 13.333333, H = 7.5;
 const NS = 'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main"';
 const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>';
@@ -42,23 +45,145 @@ function transform(x,y,w,h) {
 function box(x,y,w,h,fill,body='',geom='rect',anchor='ctr',stroke) {
   const id=++SID;
   return `<p:sp><p:nvSpPr><p:cNvPr id="${id}" name="Элемент ${id}"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr>${transform(x,y,w,h)}<a:prstGeom prst="${geom}"><a:avLst/></a:prstGeom>${fill?color(fill):'<a:noFill/>'}<a:ln>${stroke?color(stroke):'<a:noFill/>'}</a:ln></p:spPr>` +
-    (body? `<p:txBody><a:bodyPr wrap="square" lIns="0" tIns="0" rIns="0" bIns="0" anchor="${anchor}"><a:normAutofit/></a:bodyPr><a:lstStyle/>${body}</p:txBody>` : '') + '</p:sp>';
+    (body? `<p:txBody><a:bodyPr wrap="none" lIns="0" tIns="0" rIns="0" bIns="0" anchor="${anchor}"><a:noAutofit/></a:bodyPr><a:lstStyle/>${body}</p:txBody>` : '') + '</p:sp>';
 }
-function run(value, size, c, b=false, algn='l') {
-  return `<a:p><a:pPr algn="${algn}"/><a:r><a:rPr lang="ru-RU" sz="${size*100}"${b?' b="1"':''}>${color(c)}<a:latin typeface="Arial"/><a:ea typeface="Arial"/><a:cs typeface="Arial"/></a:rPr><a:t>${esc(value)}</a:t></a:r></a:p>`;
+function run(value, size, c, b=false, algn='l', fitted=false) {
+  return `<a:p><a:pPr algn="${algn}">${fitted ? '<a:lnSpc><a:spcPts val="'+Math.round(size*LINE*100)+'"/></a:lnSpc><a:spcBef><a:spcPts val="0"/></a:spcBef><a:spcAft><a:spcPts val="0"/></a:spcAft>' : ''}</a:pPr><a:r><a:rPr lang="ru-RU" sz="${size*100}"${b?' b="1"':''}>${color(c)}<a:latin typeface="Arial"/><a:ea typeface="Arial"/><a:cs typeface="Arial"/></a:rPr><a:t>${esc(value)}</a:t></a:r></a:p>`;
 }
 function pic(s,x,y,w,h) {
   const id=++SID;
   return `<p:pic><p:nvPicPr><p:cNvPr id="${id}" name="Изображение" descr="${esc(s.caption)}"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed="rIdImage"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr>${transform(x,y,w,h)}<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>`;
 }
 
+// Wrap once using the same Arial family as the CSS preview and DrawingML.
+const LINE = 1.10;
+let textCanvas;
+function fitText(value,w,h,preferred,bold) {
+  const clean=String(value??'').trim();
+  if(!clean)return {lines:[''],size:preferred};
+  textCanvas ||= document.createElement('canvas').getContext('2d');
+  // Keep a little horizontal/vertical headroom for Arial substitutes in Office.
+  const available=w*96*.955;
+  const wrap=size=>{
+    textCanvas.font=(bold?'bold ':'')+(size*96/72)+'px Arial';
+    const width=t=>textCanvas.measureText(t).width;
+    const out=[];
+    for(const paragraph of clean.split(/\r?\n/u)) {
+      let line='';
+      for(const token of paragraph.trim().split(/\s+/u)) {
+        const next=line?line+' '+token:token;
+        if(width(next)<=available){line=next;continue;}
+        if(line)out.push(line);
+        line='';
+        if(width(token)<=available){line=token;continue;}
+        for(const letter of token) {
+          if(line&&width(line+letter)>available){out.push(line);line='';}
+          line+=letter;
+        }
+      }
+      out.push(line);
+    }
+    return out;
+  };
+  for(let size=preferred;size>=8;size--) {
+    const lines=wrap(size);
+    if(lines.length*size*LINE<=h*72*.94)return {lines,size};
+  }
+  return {lines:wrap(8),size:8};
+}
+function sceneBuilder(){
+  const shapes=[];
+  const shape=(x,y,w,h,fill,geom='rect',stroke)=>shapes.push({x,y,w,h,fill,geom,stroke});
+  const txt=(x,y,w,h,value,size,fg,options={})=>{
+    if(value==null||!String(value).trim())return;
+    const bold=!!options.b;
+    shapes.push({x,y,w,h,value,fg,anchor:options.anchor || 'ctr',align:options.algn || 'l',bold,
+      ...fitText(value,w,h,size,bold)});
+  };
+  return {shapes,shape,txt};
+}
+
+// The editorial theme gives different kinds of evidence their own layout;
+// it isn't a palette swap of the card-based decks.
+function protocolScene(s,no,total,c){
+  const {shapes,shape,txt}=sceneBuilder();
+  const L=.72,R=12.60, dark=s.kind==='end';
+  const page=String(no).padStart(2,'0'), of=String(total).padStart(2,'0');
+  shape(0,0,W,H,dark?c.night:c.paper);
+  if(s.kind==='title'||dark) {
+    const fg=dark?c.coverText:c.ink, muted=dark?c.coverMuted:c.muted;
+    shape(8.99,.53,3.62,6.25,dark?c.nightSoft:c.night);
+    for(let i=1;i<7;i++)shape(9.20+i*.45,1.52,.012,4.24,'3E5956');
+    for(let i=0;i<10;i++)shape(9.25,1.52+i*.47,3.10,.012,'3E5956');
+    // Abstract registration marks, not a chart or invented measurements.
+    shape(9.54,2.38,2.55,2.55,c.night,'ellipse',c.accent);
+    shape(9.79,2.63,2.05,2.05,c.nightSoft,'ellipse','668277');
+    shape(10.27,3.12,1.07,1.07,c.accent,'ellipse');
+    shape(10.78,1.91,.013,3.56,'829276');
+    shape(9.14,3.65,3.29,.013,'829276');
+    txt(9.24,.79,3.10,.30,'АЙСБЕРГ / ПРОТОКОЛ',11,c.coverMuted,{b:true});
+    txt(9.25,6.02,3.11,.40,page+'  /  '+of,22,c.accent,{b:true});
+    txt(L,.75,7.88,.36,dark?'ОБСУЖДЕНИЕ':'ЗАЩИТА УЧЕБНОЙ РАБОТЫ',13,muted,{b:true});
+    shape(L,1.44,.55,.09,dark?c.accent:c.label);
+    txt(L,1.75,7.92,3.16,s.title,s.title.length>135?43:53,fg,{anchor:'t',b:true});
+    s.body.slice(0,3).forEach((value,i)=>txt(L,5.08+i*.50,7.92,.43,value,i===0?19:15,i===0?fg:muted,{b:i===0}));
+    shape(L,6.87,7.88,.014,dark?'385954':c.line);
+    txt(L,7.04,7.88,.22,'АЙСБЕРГ / ЗАЩИТА',10,muted,{b:true});
+  } else {
+    shape(L,.57,.34,.075,c.label);
+    txt(L+.50,.43,10.03,.31,tag[s.kind]||'МАТЕРИАЛ РАБОТЫ',12,c.label,{b:true});
+    txt(L,.93,R-L,1.06,s.title,42,c.ink,{b:true,anchor:'t'});
+    shape(L,2.02,R-L,.015,c.line);
+    if(s.kind==='figure'&&s.figure){
+      shape(L,2.20,R-L,4.24,c.card,'rect',c.line);
+      const f=s.figure, ratio=Number.isFinite(f.ratio)&&f.ratio>0?f.ratio:1;
+      const w=Math.min(R-L-.40,3.88*ratio),h=w/ratio;
+      shapes.push({figure:f,x:(W-w)/2,y:2.38+(3.88-h)/2,w,h});
+      txt(L,6.51,R-L,.39,f.caption,13,c.muted,{algn:'ctr'});
+    } else if(s.kind==='process'){
+      const rows=(s.steps||s.body).slice(0,4), step=4.25/Math.max(1,rows.length);
+      shape(L+.31,2.46,.014,Math.max(.66,step*(rows.length-1)+.3),c.label);
+      rows.forEach((value,i)=>{
+        const y=2.30+i*step;
+        shape(L+.03,y+.22,.59,.59,c.label,'ellipse');
+        txt(L+.03,y+.22,.59,.59,String(i+1),17,c.coverText,{b:true,algn:'ctr'});
+        shape(L+.87,y,R-L-.87,step-.16,c.card,'rect',c.line);
+        txt(L+1.12,y+.11,R-L-1.48,step-.38,value,25,c.ink,{b:true});
+      });
+    } else if(s.kind==='goal'||s.kind==='result'){
+      const [headline,...others]=s.body, wide=others.length?6.55:R-L;
+      const top=2.30, height=4.10;
+      shape(L,top,wide,height,c.night);
+      shape(L+.28,top+.33,.50,.056,c.accent);
+      txt(L+.28,top+.51,wide-.56,.34,s.kind==='goal'?'ЦЕЛЬ':'ГЛАВНЫЙ РЕЗУЛЬТАТ',13,c.accent,{b:true});
+      txt(L+.30,top+1.05,wide-.60,2.70,headline,others.length?34:40,c.coverText,{b:true,anchor:'t'});
+      const x=L+wide+.22, each=(height-.14*(others.length-1))/Math.max(1,others.length);
+      others.forEach((value,i)=>{
+        const y=top+i*(each+.14);
+        shape(x,y,R-x,each,c.card,'rect',c.line);
+        txt(x+.17,y+.09,.48,each-.18,String(i+1).padStart(2,'0'),15,c.label,{b:true});
+        txt(x+.79,y+.09,R-x-.98,each-.18,value,20,c.ink);
+      });
+    } else {
+      const rows=s.body.slice(0,4), n=Math.max(1,rows.length), each=Math.min(1.70,4.25/n);
+      rows.forEach((value,i)=>{
+        const y=2.29+i*each;
+        shape(L,y,R-L,each-.13,i%2?c.paper:c.card,'rect',c.line);
+        txt(L+.24,y+.10,.52,each-.32,String(i+1).padStart(2,'0'),22,c.label,{b:true});
+        txt(L+1.07,y+.10,R-L-1.35,each-.32,value,n>3?23:27,c.ink);
+      });
+    }
+    shape(L,6.97,R-L,.014,c.line);
+    txt(L,7.08,9.12,.24,'АЙСБЕРГ / ПРОТОКОЛ',10,c.muted,{b:true});
+    txt(10.72,7.06,1.88,.29,page+'  /  '+of,12,c.label,{b:true,algn:'r'});
+  }
+  return shapes;
+}
+
 // Editable PowerPoint shapes and the browser preview use the same positions and palette.
 function scene(s, no, total, c) {
-  const shapes=[];
-  const shape=(x,y,w,h,fill,geom='rect',stroke)=>
-    shapes.push({x,y,w,h,fill,geom,stroke});
-  const txt=(x,y,w,h,value,size,fg,options={})=>
-    shapes.push({x,y,w,h,value,size,fg,anchor:options.anchor || 'ctr',align:options.algn || 'l',bold:!!options.b});
+  if(c.motif==='protocol')return protocolScene(s,no,total,c);
+  const {shapes,shape,txt}=sceneBuilder();
   const L=.72, R=12.62;
   const cover=s.kind==='title'||s.kind==='end';
   shape(0,0,W,H,cover?c.night:c.paper);
@@ -166,7 +291,7 @@ function slideDoc(s, no, total, c) {
   SID=1;
   const shapes=scene(s,no,total,c).map(v=>{
     if(v.figure) return pic(v.figure,v.x,v.y,v.w,v.h);
-    const body=v.value===undefined?'':run(v.value,v.size,v.fg,v.bold,v.align);
+    const body=v.value===undefined?'':v.lines.map(line=>run(line,v.size,v.fg,v.bold,v.align,true)).join('');
     return box(v.x,v.y,v.w,v.h,v.fill,body,v.geom,v.anchor,v.stroke);
   });
   return XML+`<p:sld ${NS}><p:cSld><p:spTree>`+group+shapes.join('')+'</p:spTree></p:cSld>'+clrMap+'</p:sld>';

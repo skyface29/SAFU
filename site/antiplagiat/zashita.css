@@ -19,7 +19,8 @@
 .z-geom-roundRect{border-radius:min(1.05cqw,7px)}
 .z-geom-triangle{clip-path:polygon(50% 0,100% 100%,0 100%)}
 .z-geom-rtTriangle{clip-path:polygon(0 0,100% 100%,0 100%)}
-.z-shape.z-text{display:flex;flex-direction:column;overflow:hidden;overflow-wrap:anywhere;font-family:Arial,sans-serif;line-height:1.04}
+.z-shape.z-text{display:flex;flex-direction:column;overflow:hidden;font-family:Arial,sans-serif;line-height:1.10}
+.z-shape.z-text>span{white-space:pre}
 .z-theme-field{min-inline-size:0;padding:0;border:0;margin:0 0 16px}
 .z-theme-field legend{padding:0;font:650 15px var(--body);color:var(--ink)}
 .z-theme-field p{margin:4px 0 9px;color:var(--ink2);font-size:13px}
