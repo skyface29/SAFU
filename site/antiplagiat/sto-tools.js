@@ -94,7 +94,13 @@ function titleXml(d) {
   out.push(para(run(markLabel), { jc: 'left', left: L, after: 0 }));
   out.push(grid([[{ text: '', bottom: true }, { text: '' }, { text: '', bottom: true }], [{ text: '(отметка прописью)', size: 10, jc: 'center' }, { text: '' }, { text: '(дата)', size: 10, jc: 'center' }]], [2700, 300, 1900], L));
   out.push(para(run('Руководитель'), { jc: 'left', left: L, before: 6, after: 0 }));
-  out.push(grid([[{ text: '', bottom: true }, { text: '' }, { text: shortName(d.teacher), bottom: true, jc: 'center' }], [{ text: '(подпись руководителя)', size: 10, jc: 'center' }, { text: '' }, { text: '(инициалы, фамилия)', size: 10, jc: 'center' }]], [2300, 300, 2300], L));
+  const signature = shortName(d.teacher);
+  // Keep the wider surname cell within the writing area even beside a long caption.
+  // Nonbreaking spaces in initials should not force LibreOffice to split a surname.
+  const signatureWidth = Math.min(2900, Math.max(2300, [...signature].length * 130 + 135));
+  out.push(grid([[{ text: '', bottom: true }, { text: '' }, { text: signature, bottom: true, jc: 'center' }],
+    [{ text: '(подпись руководителя)', size: 10, jc: 'center' }, { text: '' }, { text: '(инициалы, фамилия)', size: 10, jc: 'center' }]],
+  [4750 - signatureWidth, 300, signatureWidth], L));
   out.push(para(run('Архангельск ' + year), { frameBottom: true }));
   // пустой крошечный абзац: на нём заканчивается раздел титульного листа, рамка с городом остаётся на титуле
   out.push(para(run('', { size: 1 }), { jc: 'left' }));
