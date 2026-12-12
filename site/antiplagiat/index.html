@@ -157,11 +157,15 @@ h1 em{font-style:normal;background:var(--aurora);background-size:200% 100%;-webk
 .sto-result-lead,.sto-processing{display:flex;align-items:center;gap:12px}
 .sto-result-lead{min-width:0}
 .sto-result-lead>div{min-width:0}
-.sto-processing{margin:12px 0}
+.sto-processing{margin:12px 0;padding:12px;border:1px solid var(--line2);border-radius:14px;background:var(--glass);scroll-margin-top:94px}
+.sto-result-mark{display:grid;place-items:center;flex:none;width:56px;height:56px;border-radius:16px;background:color-mix(in srgb,var(--ok) 14%,transparent);animation:stoMotionConfirm .62s cubic-bezier(.2,.8,.2,1) both}
+@keyframes stoMotionConfirm{0%{opacity:0;transform:scale(.62)}65%{opacity:1;transform:scale(1.10)}100%{opacity:1;transform:scale(1)}}
+#stoGo[aria-busy="true"]{opacity:1}
+#stoGo[aria-busy="true"] svg{display:none}
 .sto-motion-icon{flex:none;width:42px;height:42px;color:var(--ok);overflow:visible}
 .sto-processing .sto-motion-icon{width:24px;height:24px;color:var(--accent)}
 .sto-motion-track{opacity:.22}
-.sto-motion-spin{transform-origin:50% 50%;animation:stoMotionSpin 1s linear infinite}
+.sto-motion-spin{transform-box:view-box;transform-origin:center;animation:stoMotionSpin 1s linear infinite}
 .sto-motion-ring{stroke-dasharray:1;stroke-dashoffset:0;animation:stoMotionDraw .62s cubic-bezier(.2,.8,.2,1) both}
 .sto-motion-tick{stroke-dasharray:1;stroke-dashoffset:0;animation:stoMotionDraw .24s ease-out .24s both}
 @keyframes stoMotionSpin{to{transform:rotate(1turn)}}
@@ -2057,26 +2061,53 @@ async function stoShare(){
   if (btn) btn.disabled = false;
 }
 document.addEventListener('click', e => { if (e.target.closest('#stoShare')) stoShare(); });
+// Let WebKit paint the progress state before starting ZIP/XML work. The
+// fallback also releases this wait if the tab becomes hidden between frames.
+function stoPaint(){
+  if(document.visibilityState!=='visible')return Promise.resolve();
+  return new Promise(resolve=>{
+    let second=0;
+    const finish=()=>{clearTimeout(timer);cancelAnimationFrame(first);cancelAnimationFrame(second);resolve();};
+    const first=requestAnimationFrame(()=>{second=requestAnimationFrame(finish);});
+    const timer=setTimeout(finish,120);
+  });
+}
 async function stoRun(){
   if(!STO.file || !STO.kindReady || !STO.kindConfirmed || stoLoading || stoRunning) return;
   stoRunning = true;
-  const btn = $('stoGo'); btn.disabled = true; $('stoErr').textContent = '';
+  const btn = $('stoGo'), label=btn.firstChild.textContent;
+  btn.disabled = true; btn.setAttribute('aria-busy','true'); btn.firstChild.textContent='Оформляю…'; $('stoErr').textContent = '';
+  const started=performance.now();
   const res=$('stoRes');
   res.innerHTML='<p class="muted sto-processing" role="status"><svg class="sto-motion-icon" viewBox="0 0 42 42" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.5"><circle class="sto-motion-track" cx="21" cy="21" r="16"/><circle class="sto-motion-spin" cx="21" cy="21" r="16" stroke-dasharray="26 75" stroke-linecap="round"/></svg>Оформляю документ…</p>';
-  if(document.body.dataset.mode==='sto')res.scrollIntoView({block:'nearest'});
+  if(document.body.dataset.mode==='sto')res.firstElementChild.scrollIntoView({block:'nearest',behavior:'instant'});
   try{
+    const spinner=res.querySelector('.sto-motion-spin');
+    if(document.visibilityState==='visible' && document.body.dataset.mode==='sto' &&
+       !matchMedia('(prefers-reduced-motion: reduce)').matches){
+      await new Promise(resolve=>{
+        const finish=()=>{clearTimeout(timer);spinner.removeEventListener('animationstart',finish);resolve();};
+        const timer=setTimeout(finish,140);
+        spinner.addEventListener('animationstart',finish,{once:true});
+      });
+    }
+    await stoPaint();
     try{ await STO.titleP; }catch(e){}
     const buf = await STO.file.arrayBuffer();
     const r = await Formatter.formatDocx(buf, { profile: 'safu', binding: $('stoBind').checked, toc: $('stoToc').checked,
       typography: $('stoTypo').checked, unwrap: !StoInput.isPdf(STO.source || STO.file), size: $('stoSmall').checked ? 12 : 14, titleXml: STO.useTitle ? StoTools.titleXml(titleData()) : null,
       dropHeader: !!(STO.useTitle && STO.header && !STO.fileTitle) });
+    // Keep fast operations perceptible without extending already slow ones.
+    const left=280-(performance.now()-started);
+    if(left>0 && document.visibilityState==='visible' && !matchMedia('(prefers-reduced-motion: reduce)').matches)
+      await new Promise(resolve=>setTimeout(resolve,left));
     if(STO.url) URL.revokeObjectURL(STO.url);
     STO.url = URL.createObjectURL(r.blob);
     const name=stoOut(STO.file.name);
     const locked=payLocked('format',STO.source || STO.file);
     const currentKind=WorkKinds.KINDS[STO.kind]?.name || 'Вид не указан';
     $('stoRes').innerHTML='<header class="sto-result-head" id="stoResultHead" tabindex="-1"><div class="sto-result-lead">' +
-      '<svg class="sto-motion-icon" viewBox="0 0 42 42" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle class="sto-motion-track" cx="21" cy="21" r="16"/><circle class="sto-motion-ring" cx="21" cy="21" r="16" pathLength="1" transform="rotate(-90 21 21)"/><path class="sto-motion-tick" d="M14.5 21.3l4.3 4.3 9-9.2" pathLength="1"/></svg>' +
+      '<span class="sto-result-mark" aria-hidden="true"><svg class="sto-motion-icon" viewBox="0 0 42 42" focusable="false" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><circle class="sto-motion-track" cx="21" cy="21" r="16"/><circle class="sto-motion-ring" cx="21" cy="21" r="16" pathLength="1" transform="rotate(-90 21 21)"/><path class="sto-motion-tick" d="M14.5 21.3l4.3 4.3 9-9.2" pathLength="1"/></svg></span>' +
       '<div><h2>Работа оформлена</h2><p class="muted">'+esc((STO.source||STO.file).name)+' · '+esc(currentKind)+'</p></div></div>' +
       '<div class="sto-result-nav"><button class="link" id="stoEditSetup" type="button" aria-expanded="false">Изменить вид или титул</button>' +
       '<button class="link" id="stoNewFile" type="button">Другой файл</button></div></header>' +
@@ -2093,9 +2124,14 @@ async function stoRun(){
       '<div id="stoInline"></div></section><div id="stoReady"><p class="muted" role="status">Проверяю оформление…</p></div>');
     stoResultMode(true);
     stoStep(4);
-    if(document.body.dataset.mode==='sto')$('stoResultHead').scrollIntoView({block:'start',behavior:'auto'});
-    try{ StoExport.inline($('stoInline'),r.blob,name); }
-    catch{ $('stoInline').textContent='Предпросмотр не открылся. Готовый DOCX можно скачать выше.'; }
+    if(document.body.dataset.mode==='sto')$('stoResultHead').scrollIntoView({block:'start',behavior:'instant'});
+    const inline=$('stoInline');
+    inline.innerHTML='<p class="muted" role="status">Готовлю предпросмотр…</p>';
+    void stoPaint().then(()=>{
+      if(STO.last!==result || !inline.isConnected)return;
+      try{ StoExport.inline(inline,r.blob,name); }
+      catch{ inline.textContent='Предпросмотр не открылся. Готовый DOCX можно скачать выше.'; }
+    });
     // A slow or failed check must not stop preview or erase a formatted document.
     const ready=$('stoReady');
     const opts={size:$('stoSmall').checked ? 12 : 14,binding:$('stoBind').checked};
@@ -2128,6 +2164,8 @@ async function stoRun(){
     res.replaceChildren();
     $('stoErr').textContent=e.message || 'Не получилось оформить файл.';
   }finally{
+    btn.removeAttribute('aria-busy');
+    btn.firstChild.textContent=label;
     stoRunning=false;
     syncStoGo();
   }
