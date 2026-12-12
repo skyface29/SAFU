@@ -257,7 +257,12 @@ function pdf(pages) {
     await page.waitForFunction(() => /OCR: 1 стр/.test(document.querySelector('#stoHint').textContent), null, { timeout:120000 });
     await page.locator('#stoGo').waitFor();
     if(await page.locator('#kConfirm').isVisible()){
-      assert.equal(await page.locator('#stoGo').isDisabled(), true);
+      const action=page.locator('#stoGo');
+      assert.equal(await action.isEnabled(),true);
+      assert.match(await action.innerText(),/Выбрать вид работы/);
+      await action.click();
+      assert.equal(await page.locator('#kConfirm').evaluate(node=>document.activeElement===node),true);
+      assert.equal(await page.locator('#stoDl').count(),0);
       await page.locator('#kConfirm').click();
     }
     assert.equal(await page.locator('#stoGo').isEnabled(), true);
