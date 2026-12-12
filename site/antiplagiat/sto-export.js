@@ -125,7 +125,7 @@ function makeFrame(blob, name, printing, onReady, onFail, source = false) {
   };
   window.addEventListener('message',receive);
   timer=setTimeout(failed,source ? 20000 : 7500);
-  frame.src = source ? 'source-print.html?viewer=ios-layout' : 'sto-print.html?viewer=3' + (printing ? '' : '&inline=1');
+  frame.src = source ? 'source-print.html?viewer=source4' : 'sto-print.html?viewer=4' + (printing ? '' : '&inline=1');
   return {frame,dispose};
 }
 

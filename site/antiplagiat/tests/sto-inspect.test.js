@@ -43,7 +43,8 @@ const eq = (got, want, msg) => { if (JSON.stringify(got) !== JSON.stringify(want
       const ent = z.find(e => e.name === 'word/document.xml');
       const doc = new DOMParser().parseFromString(new TextDecoder().decode(ent.data), 'application/xml');
       const body = doc.getElementsByTagNameNS(W, 'body')[0];
-      const paras = [...body.getElementsByTagNameNS(W, 'p')];
+      const contents = Formatter.contentsParagraphs(body);
+      const paras = [...body.getElementsByTagNameNS(W, 'p')].filter(p => !contents.has(p));
       const pPr = p => [...p.childNodes].find(c => c.localName === 'pPr');
       const set = (p, name, attrs) => { let e = [...(pPr(p) || {}).childNodes || []].find(c => c.localName === name); if (!e) { e = doc.createElementNS(W, 'w:' + name); pPr(p).appendChild(e); } for (const k in attrs) e.setAttributeNS(W, 'w:' + k, attrs[k]); };
       if (kind === 'heading') {
@@ -267,8 +268,9 @@ const eq = (got, want, msg) => { if (JSON.stringify(got) !== JSON.stringify(want
       const body = doc.getElementsByTagNameNS(W, 'body')[0];
       const tocField = [...body.getElementsByTagNameNS(W, 'instrText')].find(x => /\bTOC\b/.test(x.textContent));
       if (!tocField) throw new Error('поле оглавления отсутствует');
-      let anchor = tocField;
-      while (anchor.parentNode !== body) anchor = anchor.parentNode;
+      const contents = Formatter.contentsParagraphs(body);
+      const anchor = [...body.children].filter(node => contents.has(node)).at(-1);
+      if (!anchor) throw new Error('закрывающий абзац оглавления отсутствует');
       const p = doc.createElementNS(W, 'w:p');
       const setting = p.appendChild(doc.createElementNS(W, 'w:pPr')).appendChild(doc.createElementNS(W, 'w:jc'));
       setting.setAttributeNS(W, 'w:val', 'left');
@@ -415,7 +417,7 @@ const eq = (got, want, msg) => { if (JSON.stringify(got) !== JSON.stringify(want
         const sheets = [...document.querySelectorAll('.pagedjs_page')];
         const shown = sheet => getComputedStyle(sheet.querySelector('.pagedjs_margin-bottom-center')).visibility !== 'hidden';
         const toc = [...sheets[1].querySelectorAll('a.sto-print-toc')];
-        const intro = toc.find(a => a.textContent.trim() === 'Введение');
+        const intro = toc.find(a => a.querySelector('.sto-print-toc-label')?.textContent.trim() === 'Введение');
         const destination = intro && document.getElementById(intro.hash.slice(1));
         return {
           count: sheets.length,

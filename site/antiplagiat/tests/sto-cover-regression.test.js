@@ -44,6 +44,8 @@ const MIME='application/vnd.openxmlformats-officedocument.wordprocessingml.docum
         ['paragraph-signoff-with-data',lead+p('Выполнил: Автор')+p('Руководитель: Проверяющий')+p('НЕ УБИРАТЬ результаты измерения.')+city+hard+intro,false,'результаты измерения'],
 
         ['direct-page-before',lead+sign('Автор','Проверяющий')+city+'<w:p><w:pPr><w:pageBreakBefore/></w:pPr><w:r><w:t>Введение</w:t></w:r></w:p>'+p('НЕ УДАЛЯТЬ: первая строка текста.'),true,''],
+        ['testing-laboratory',lead.replace('Учебная лаборатория вычислительных систем','Испытательная лаборатория синтетических макетов')+p('Выполнил: Автор',true)+p('Группа: МАКЕТ-07',true)+p('Проверил: Проверяющий',true)+city+hard+intro,true,''],
+        ['testing-laboratory-body',lead.replace('Учебная лаборатория вычислительных систем','Испытательная лаборатория синтетических макетов')+p('Выполнил: Автор',true)+p('Проверил: Проверяющий',true)+p('Данные проб не удалять.',true)+city+hard+intro,false,'Данные проб не удалять.'],
         ['no-break',lead+sign('Автор','Проверяющий')+city+intro,false,''],
         ['soft-break',lead+sign('Автор','Проверяющий')+city+soft+intro,false,''],
         ['data-table',lead+sign('Автор','Проверяющий',p('Число экспериментов: 48'))+city+hard+intro,false,'Число экспериментов: 48'],
@@ -65,8 +67,8 @@ const MIME='application/vnd.openxmlformats-officedocument.wordprocessingml.docum
     });
     for(const {name,replace,preserve,text,title,covers} of findings){
       assert.ok(text.includes('НЕ УДАЛЯТЬ: первая строка текста.'),name+' body present');
-      assert.equal(text.includes('Учебная лаборатория вычислительных систем'),!replace,name+' original cover');
-      assert.equal(covers,replace||name.startsWith('paragraph-signoff')?0:1,name+' metadata/data table');
+      assert.equal(/Учебная лаборатория вычислительных систем|Испытательная лаборатория синтетических макетов/.test(text),!replace,name+' original cover');
+      assert.equal(covers,replace||name.startsWith('paragraph-signoff')||name.startsWith('testing-laboratory')?0:1,name+' metadata/data table');
       if(replace)assert.equal(title,'replaced',name);
       if(preserve)assert.ok(text.replace(/\s+/g, " ").toLowerCase().includes(preserve.toLowerCase()),name+' ambiguous contents retained: '+text);
     }
@@ -80,6 +82,27 @@ const MIME='application/vnd.openxmlformats-officedocument.wordprocessingml.docum
     assert.equal(reopened.student,'Студент Н. Н.','an author name equal to a role is not discarded');
     assert.equal(reopened.topic,'Сравнение времени обработки файлов');
     console.log(findings.length+' cover boundary regressions plus generated-title metadata round-trip');
+    const signing=await page.evaluate(()=>{
+      const W='http://schemas.openxmlformats.org/wordprocessingml/2006/main';
+      return ['Иванов И. И.','Преподаватель Н. Н.','Александровская-Воронцова А. В.'].map(teacher=>{
+        const title=StoTools.titleXml({type:'prakt',teacher});
+        const xml=new DOMParser().parseFromString('<test xmlns:w="'+W+'">'+title+'</test>','application/xml');
+        const nodes=(n,tag)=>[...n.getElementsByTagNameNS(W,tag)];
+        const last=nodes(xml,'tbl').at(-1);
+        const cols=nodes(last,'gridCol').map(n=>Number(n.getAttributeNS(W,'w')));
+        const signature=nodes(nodes(nodes(last,'tr')[0],'tc')[2],'t').map(n=>n.textContent).join('');
+        return {cols,signature};
+      });
+    });
+    assert.equal(signing[0].cols[2],2300,'short surname keeps the original signature cell width');
+    assert.ok(signing[1].cols[2]>2300,'long surname gets a wider signature cell');
+    for(const {cols,signature} of signing){
+      assert.ok(cols.every(size=>size>0));
+      assert.ok(cols.reduce((a,b)=>a+b,4536)<=9639,'signature table stays inside the page margins');
+      assert.match(signature,/^[А-ЯЁ]\.\s[А-ЯЁ]\.\s[А-ЯЁ]/u);
+    }
+    assert.ok(signing[2].signature.endsWith('Александровская-Воронцова'),'hyphenated name kept intact');
+
     // Exercise the same failure class as the original 48-row report on every
     // run. Generate it here so CI never needs a private file or a binary asset.
     const expected={topic:'Сравнение времени обработки файлов',group:'ТЕСТ-01',

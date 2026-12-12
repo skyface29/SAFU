@@ -655,7 +655,7 @@ function mixedEducationalCover(body, B, firstStruct) {
   };
   const lead = textBlock(0, ti);
   if (lead.length < 3 || lead.length > 7 || lead.some(b => !centered(b) || text(b).length > 140) ||
-      !/^(?:учебная лаборатория|образовательн[^ ]* учреждение|институт|колледж|техникум|академия)(?=\s|$)/iu.test(text(lead[0])) ||
+      !/^(?:(?:учебная|испытательная|научно-учебная) лаборатория|образовательн[^ ]* учреждение|институт|колледж|техникум|академия)(?=\s|$)/iu.test(text(lead[0])) ||
       !lead.slice(1).some(b => workTitleClue.test(text(b)))) return null;
   const tail = textBlock(stop);
   const last = tail[tail.length - 1];
@@ -693,7 +693,7 @@ function buildStyles(stylesDoc) {
 }
 
 /* ============================ главное ============================ */
-function automaticContents(body) {
+function automaticContents(body, repair = true) {
   // Word caches a TOC as a complex field spanning many paragraphs; no TOC
   // instruction is repeated on most of those lines. Only accept a bounded
   // field, so a missing end marker never consumes the rest of the document.
@@ -702,7 +702,10 @@ function automaticContents(body) {
   const tocFieldAt = new Uint8Array(B.length), tocGalleryAt = new Uint8Array(B.length);
   const tocRanges = new Int32Array(B.length + 1);
   const tocGallery = new WeakMap(), fieldStack = [], possibleUnclosed = [];
-  let found = false, damaged = false, repaired = 0;
+  let found = false, damaged = false, repaired = 0, customPageRules = false;
+  // Respect an existing TOC with intentionally omitted page numbers, a custom
+  // separator, or chapter-prefixed page numbers rather than guessing its intent.
+  const recordCommand = command => { if (/\\[npds](?=\s|["']|$)/i.test(command)) customPageRules = true; };
   B.forEach((p, i) => {
     if (p.localName !== 'p') { fieldStack.length = 0; return; }
     for (let a = p.parentNode; a && a !== body; a = a.parentNode) {
@@ -718,7 +721,7 @@ function automaticContents(body) {
     for (let n = walk.nextNode(); n; n = walk.nextNode()) {
       if (n.namespaceURI !== W) continue;
       if (n.localName === 'fldSimple') {
-        if (tocCommand(attr(n, 'instr') || '')) { found = true; tocFieldAt[i] = 1; }
+        if (tocCommand(attr(n, 'instr') || '')) { found = true; tocFieldAt[i] = 1; recordCommand(attr(n, 'instr')); }
       } else if (n.localName === 'instrText') {
         const f = fieldStack[fieldStack.length - 1];
         if (f && !f.separated && f.command.length < 256) f.command += n.textContent.slice(0, 256 - f.command.length);
@@ -727,13 +730,13 @@ function automaticContents(body) {
         if (type === 'begin') fieldStack.push({ start: i, command: '', separated: false });
         else if (type === 'separate' && fieldStack.length) {
           const f = fieldStack[fieldStack.length - 1];
-          if (!f.separated && fieldStack.length === 1 && tocCommand(f.command)) possibleUnclosed.push(f);
+          if (!f.separated && fieldStack.length === 1 && tocCommand(f.command)) { possibleUnclosed.push(f); recordCommand(f.command); }
           f.separated = true;
         }
         else if (type === 'end' && fieldStack.length) {
           const f = fieldStack.pop(); f.closed = true;
           if (tocCommand(f.command)) {
-            found = true;
+            found = true; recordCommand(f.command);
             if (f.separated) { tocRanges[f.start]++; tocRanges[i + 1]--; }
             else tocFieldAt[f.start] = 1; // Word has not stored the result yet
           }
@@ -791,7 +794,7 @@ function automaticContents(body) {
           /^(?:Heading|Заголовок)\s*[1-3]$/i.test(attr(kid(kid(head,'pPr'),'pStyle'),'val') || ''));
       if (named && linked >= 2 && recognized && [...used].some(name => bookmarks.get(name).index === next) &&
           [...used].every(name => bookmarks.get(name).index >= next)) {
-        const p = B[last]; p.appendChild(fld(p.ownerDocument, 'end'));
+        const p = B[last]; if (repair) p.appendChild(fld(p.ownerDocument, 'end'));
         tocRanges[start]++; tocRanges[last + 1]--; repaired++;
       } else {
         damaged = true;
@@ -802,7 +805,7 @@ function automaticContents(body) {
   for (let i = 0, depth = 0; i < B.length; i++) { depth += tocRanges[i]; if (depth > 0) tocFieldAt[i] = 1; }
   const fields = new WeakSet(), galleries = new WeakSet();
   B.forEach((b, i) => { if (tocFieldAt[i]) fields.add(b); if (tocGalleryAt[i]) galleries.add(b); });
-  return { fields, found, damaged, repaired, has: p => fields.has(p) || galleries.has(p) };
+  return { fields, found, damaged, repaired, customPageRules, has: p => fields.has(p) || galleries.has(p) };
 }
 
 /* --------- склейка строк, разорванных при переводе из PDF (до распознавания) --------- */
@@ -1564,10 +1567,9 @@ async function formatOnce(buf, opts) {
   /* ---------- 5. содержание ---------- */
   const tocP = (text, first, last) => {
     const p = mk(doc, 'p'), pp = p.appendChild(mk(doc, 'pPr'));
-    pp.appendChild(mk(doc, 'tabs')).appendChild(mk(doc, 'tab', { val: 'right', leader: 'dot', pos: 9354 }));
     pp.appendChild(mk(doc, 'spacing', { before: 0, after: 0, line: Math.round(prof.line * 240), lineRule: 'auto' }));
     pp.appendChild(mk(doc, 'ind', { firstLine: 0, left: 0 }));
-    if (first) { p.appendChild(fld(doc, 'begin')); p.appendChild(instrRun(doc, ' TOC \\o "1-3" \\h \\z \\u ')); p.appendChild(fld(doc, 'separate')); }
+    if (first) { p.appendChild(fld(doc, 'begin', true)); p.appendChild(instrRun(doc, ' TOC \\o "1-3" \\h \\z \\u ')); p.appendChild(fld(doc, 'separate')); }
     p.appendChild(runEl(doc, prof, size, text, false));
     if (last) p.appendChild(fld(doc, 'end'));
     return p;
@@ -1577,7 +1579,7 @@ async function formatOnce(buf, opts) {
     .map(b => ({ b, t: paraText(b).replace(/\s+/g, ' ').trim() })).filter(x => x.t);
   const insertToc = before => {
     const items = tocItems(before);
-    const ps = items.map((it, k) => { const p = tocP(it.t, k === 0, k === items.length - 1); tocLinks.push({ p, head: it.b, lvl: (info.get(it.b) || {}).level || 1 }); return p; });
+    const ps = items.map((it, k) => { const p = tocP(it.t, k === 0, k === items.length - 1); tocLinks.push({ p, head: it.b, lvl: (info.get(it.b) || {}).level || (/^\s*\d+\.\d+/.test(it.t) ? 2 : 1) }); return p; });
     for (const p of ps) before.parentNode.insertBefore(p, before);
     ps.forEach(p => info.set(p, { kind: 'tocline', zone: 'toc' }));
     tocField = true;
@@ -1948,32 +1950,108 @@ async function formatOnce(buf, opts) {
     }
   }
 
-  /* ---------- 8в. номера страниц в оглавлении: оцениваем сразу, Word уточнит при открытии ---------- */
-  if (tocLinks.length) {
-    const pages = estimatePages(blocks(body), Object.assign({ margins, size, line: prof.line, font: prof.font, cellSize }, opts.est || {}));
-    if (opts.est && opts.est.debug) stats.debugPages = blocks(body).map(b => [b.localName === 'tbl' ? '[таблица]' : paraText(b).slice(0, 40), pages.get(b) || 0]);
-    const bookmarks = [...doc.getElementsByTagNameNS(W, 'bookmarkStart')];
-    const names = new Set(bookmarks.map(b => attr(b, 'name')));
-    const ids = new Set(bookmarks.map(b => attr(b, 'id')));
-    let key = 0;
-    for (const { p, head } of tocLinks) {
-      const n = pages.get(head); if (!n) continue;
-      const end = [...p.childNodes].reverse().find(c => c.localName === 'r' && c.getElementsByTagNameNS(W, 'fldChar').length && attr(c.getElementsByTagNameNS(W, 'fldChar')[0], 'fldCharType') === 'end');
-      const tabR = runEl(doc, prof, size, '', false); tabR.removeChild(kid(tabR, 't')); tabR.appendChild(mk(doc, 'tab'));
-      const numR = runEl(doc, prof, size, String(n), false);
-      do { key++; } while (ids.has(String(key)) || names.has('_StoToc' + key));
-      const name = '_StoToc' + key;
-      head.insertBefore(mk(doc, 'bookmarkStart', { id: key, name }), kid(head, 'pPr')?.nextSibling || null);
-      head.appendChild(mk(doc, 'bookmarkEnd', { id: key }));
-      const link = mk(doc, 'hyperlink', { anchor: name });
-      const label = kids(p, 'r').find(r => kid(r, 't'));
-      p.insertBefore(link, label || end || null);
-      if (label) link.appendChild(label);
-      link.append(tabR, numR);
+  /* ---------- 8в. кликабельное оглавление и поля номеров страниц ---------- */
+  if (tocLinks.length || automaticTocBlocks.found) {
+    const finalBlocks = blocks(body), starts = [...doc.getElementsByTagNameNS(W, 'bookmarkStart')];
+    const ends = [...doc.getElementsByTagNameNS(W, 'bookmarkEnd')];
+    const names = new Map(), ids = new Set(), startCount = new Map(), endCount = new Map();
+    const bookmarkId = mark => {
+      const id = attr(mark, 'id');
+      return /^\d+$/.test(id || '') ? id.replace(/^0+(?=\d)/, '') : null;
+    };
+    const countId = (node, counts) => {
+      const id = bookmarkId(node);
+      if (id !== null) { ids.add(id); counts.set(id, (counts.get(id) || 0) + 1); }
+    };
+    for (const mark of starts) {
+      countId(mark, startCount);
+      const name = attr(mark, 'name')?.toLowerCase();
+      names.set(name, names.has(name) ? null : mark);
     }
-    // уровень вложенности: подразделы с отступом
-    for (const { p, head } of tocLinks) { const t = paraText(head); if (/^\s*\d+\.\d+/.test(t)) setAttrs(ensure(pPrOf(p), 'ind'), { left: Math.round(prof.indent * TW_CM / 2), firstLine: 0 }); }
-    stats.tocPages = true;
+    ends.forEach(mark => countId(mark, endCount));
+    const safeAnchor = name => /^[a-z_][a-z0-9_]{0,39}$/i.test(name || '') && !/^_GoBack$/i.test(name);
+    const validMark = mark => {
+      if (!mark) return false;
+      const name = attr(mark, 'name'), id = bookmarkId(mark);
+      return safeAnchor(name) && names.get(name.toLowerCase()) === mark && startCount.get(id) === 1 && endCount.get(id) === 1;
+    };
+    const generated = new Set(tocLinks.map(x => x.p));
+    const widths = new WeakMap();
+    let section = kid(body, 'sectPr');
+    for (const p of [...finalBlocks].reverse()) {
+      if (p.localName !== 'p') continue;
+      section = kid(kid(p, 'pPr'), 'sectPr') || section;
+      // Leave custom multi-column entries' existing tab stops untouched.
+      const cols = kid(section, 'cols'), n = Number(attr(cols, 'num')) || 1;
+      const page = kid(section, 'pgSz'), margin = kid(section, 'pgMar');
+      if (n === 1 && kids(cols, 'col').length < 2) {
+        const right = Number(attr(page, 'w')) - ['left', 'right', 'gutter'].reduce((sum, k) => sum + (Number(attr(margin, k)) || 0), 0);
+        if (right > 0) widths.set(p, right);
+      }
+    }
+    const addLeader = p => {
+      const right = widths.get(p);
+      if (!right) return;
+      const tabs = ensure(pPrOf(p), 'tabs');
+      // Preserve source tab geometry, including inherited custom TOC styles.
+      if (kids(tabs, 'tab').length || !generated.has(p) && attr(kid(pPrOf(p), 'pStyle'), 'val')) return;
+      tabs.appendChild(mk(doc, 'tab', { val: 'right', leader: 'dot', pos: right }));
+    };
+    const appendPageRef = (p, link, name) => {
+      const tab = runEl(doc, prof, size, '', false);
+      tab.replaceChild(mk(doc, 'tab'), kid(tab, 't'));
+      // Deliberately do not cache an estimated number. Word or another actual
+      // paginator fills this result, but the cached heading link works now.
+      link.append(tab, fld(doc, 'begin', true), instrRun(doc, ' PAGEREF ' + name + ' \\h '),
+        fld(doc, 'separate'), runEl(doc, prof, size, '', false), fld(doc, 'end'));
+      addLeader(p);
+    };
+    let key = 0;
+    for (const { p, head, lvl } of tocLinks) {
+      const label = kids(p, 'r').find(r => kid(r, 't'));
+      if (!label) continue;
+      // Reuse a real same-paragraph bookmark when possible; don't duplicate it
+      // or disturb its range, and never link to an editor's _GoBack marker.
+      const prior = kids(head, 'bookmarkStart').find(mark => validMark(mark) &&
+        kids(head, 'bookmarkEnd').some(end => bookmarkId(end) === bookmarkId(mark)));
+      let name = prior && attr(prior, 'name');
+      if (!name) {
+        do { key++; } while (ids.has(String(key)) || names.has('_stotoc' + key));
+        name = '_StoToc' + key;
+        const props = kid(head, 'pPr');
+        head.insertBefore(mk(doc, 'bookmarkStart', { id: key, name }), props ? props.nextSibling : head.firstChild);
+        head.appendChild(mk(doc, 'bookmarkEnd', { id: key }));
+      }
+      const link = mk(doc, 'hyperlink', { anchor: name, history: 1 });
+      p.insertBefore(link, label);
+      link.appendChild(label);
+      appendPageRef(p, link, name);
+      setIndent(pPrOf(p), 0, Math.min(2, Math.max(0, lvl - 1)) * prof.indent / 2);
+    }
+    // A cached title-only TOC can gain an updatable page field, but only
+    // when a sole local hyperlink points to that very heading. Do not repair
+    // more complex existing rows: their numbers, switches and links stay as-is.
+    if (!automaticTocBlocks.customPageRules && !automaticTocBlocks.damaged) {
+      for (const p of finalBlocks) {
+        if (!automaticTocBlocks.fields.has(p)) continue;
+        const links = kids(p, 'hyperlink');
+        if (links.length !== 1 || hasDrawing(p) || hasMath(p)) continue;
+        const link = links[0], name = attr(link, 'anchor'), mark = names.get(name?.toLowerCase());
+        if (!validMark(mark) || link.getAttributeNS(R_NS, 'id')) continue;
+        const head = mark.parentNode, x = info.get(head);
+        if (!x || x.zone === 'toc' || !['struct', 'head', 'appendix'].includes(x.kind)) continue;
+        const runs = kids(link, 'r');
+        if (!runs.length || kids(link).length !== runs.length) continue;
+        if (runs.some(r => kid(r, 'tab'))) { addLeader(p); continue; }
+        if (runs.some(r => kids(r).some(c => !['rPr', 't', 'noBreakHyphen'].includes(c.localName)))) continue;
+        const linked = paraText(p);
+        if (!norm(linked) || ![x.text, paraText(head)].some(label => label && norm(label) === norm(linked)) ||
+            ownTexts(p).some(t => t.textContent.trim() && !link.contains(t))) continue;
+        appendPageRef(p, link, name);
+        stats.tocPageFieldsAdded = (stats.tocPageFieldsAdded || 0) + 1;
+      }
+    }
+    if (tocLinks.length) stats.tocPages = true;
   }
 
   /* ---------- 9. настройки: автоперенос, обновление содержания ---------- */
@@ -2000,11 +2078,11 @@ async function formatOnce(buf, opts) {
   list.push(`Основной текст: ${prof.font} ${size} пт, интервал ${String(prof.line).replace('.', ',')}, отступ ${String(prof.indent).replace('.', ',')} см, по ширине, интервалы до и после 0 пт — ${stats.body} ${pl(stats.body, 'абзац', 'абзаца', 'абзацев')}`);
   if (stats.struct) list.push(`Заголовки структурных элементов (${stats.struct}): ${prof.struct.case === 'upper' ? 'прописными' : 'с заглавной буквы'}, по центру, полужирные, с новой страницы`);
   if (stats.heads) list.push(`Заголовки глав и подразделов (${stats.heads}): полужирные, с абзацного отступа, без точки в конце, главы с новой страницы`);
-  if (stats.tocAdded) list.push('Добавлено автоматическое содержание — Word обновит номера страниц при открытии (или: правая кнопка → «Обновить поле»)');
+  if (stats.tocAdded) list.push('Добавлено кликабельное оглавление. Точные номера страниц рассчитает Word: правая кнопка → «Обновить поле» → «Обновить целиком».');
   if (stats.listPunct) list.push('Перечисления: «;» в конце каждой позиции и «.» после последней (п. 4.4.3).');
   if (stats.tocDup) list.push('Убрано лишнее оглавление, набранное вручную: в работе уже есть автоматическое.');
-  else if (stats.tocRebuilt) list.push('Оглавление, набранное вручную, заменено на автоматическое (номера страниц обновятся при открытии в Word)');
-  else if (tocField) list.push('Содержание обновится при открытии в Word');
+  else if (stats.tocRebuilt) list.push('Ручное оглавление заменено на кликабельное. В Word выбери «Обновить поле» → «Обновить целиком».');
+  else if (tocField && !stats.tocAdded) list.push('После оформления в Word выбери «Обновить поле» → «Обновить целиком», чтобы номера совпали с новой вёрсткой.');
   if (stats.figs || stats.figCaps) list.push(`Рисунки (${stats.figs}) по центру, подписи (${stats.figCaps}) в виде «${prof.fig.word} 1${prof.fig.sep}Название», кегль ${capSize}`);
   if (stats.figMoved) list.push('Подписи перенесены под соответствующие рисунки: '+stats.figMoved+'. Номера и ссылки сохранены.');
   if (stats.tabMoved) list.push('Заголовки перенесены над соответствующими таблицами: '+stats.tabMoved+'. Номера и ссылки сохранены.');
@@ -2029,119 +2107,6 @@ async function formatOnce(buf, opts) {
   return { blob, report: list, notes, stats, profile: prof };
 }
 
-const TNR_CH = " !\"#$%&'()*+,-./0123456789:;<=>?@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_`abcdefghijklmnopqrstuvwxyz{|}~\u0410\u0411\u0412\u0413\u0414\u0415\u0401\u0416\u0417\u0418\u0419\u041a\u041b\u041c\u041d\u041e\u041f\u0420\u0421\u0422\u0423\u0424\u0425\u0426\u0427\u0428\u0429\u042a\u042b\u042c\u042d\u042e\u042f\u0430\u0431\u0432\u0433\u0434\u0435\u0451\u0436\u0437\u0438\u0439\u043a\u043b\u043c\u043d\u043e\u043f\u0440\u0441\u0442\u0443\u0444\u0445\u0446\u0447\u0448\u0449\u044a\u044b\u044c\u044d\u044e\u044f\u00ab\u00bb\u2013\u2014\u2026\u2116\u00a0";
-const TNR_R = [250,333,408,500,500,833,778,180,333,333,500,564,250,333,250,278,500,500,500,500,500,500,500,500,500,500,278,278,564,564,564,444,921,722,667,667,722,611,556,722,722,333,389,722,611,889,722,722,556,722,667,556,611,722,722,944,722,722,611,333,278,333,469,500,333,444,500,444,500,444,333,500,500,278,278,500,278,778,500,500,500,500,333,389,278,500,500,722,500,500,444,480,200,480,541,722,574,667,578,682,611,611,896,501,722,722,667,678,889,722,722,722,556,667,611,708,790,722,722,650,1009,1009,706,872,574,660,1028,667,444,509,472,410,509,444,444,691,395,535,535,486,499,633,535,500,535,500,444,437,500,648,500,535,503,770,770,517,672,456,429,747,460,500,500,500,1000,1000,954,250], TNR_B = [250,333,555,500,500,1000,833,278,333,333,500,570,250,333,250,278,500,500,500,500,500,500,500,500,500,500,333,333,570,570,570,500,930,722,667,722,722,667,611,778,778,389,500,778,667,944,722,778,611,778,722,556,667,722,722,1000,722,722,667,333,278,333,581,500,333,500,556,444,556,444,333,500,556,278,333,556,278,833,556,500,556,556,444,389,333,556,500,722,500,500,444,394,220,394,520,722,661,667,636,688,667,667,989,528,778,778,725,745,944,778,778,778,611,722,667,734,859,722,778,734,1098,1098,765,982,661,678,1126,722,500,500,540,454,506,444,444,725,402,576,576,576,561,681,576,500,576,556,444,491,500,692,500,576,564,844,844,583,781,529,432,764,541,500,500,500,1000,1000,1005,250];
-/** Ширина строки в пунктах по метрикам Times New Roman (совпадают с Liberation Serif). */
-const TNR_IDX = new Map([...TNR_CH].map((c, i) => [c, i]));
-function textW(s, size, bold) {
-  const tb = bold ? TNR_B : TNR_R; let w = 0;
-  for (const c of s) { const i = TNR_IDX.get(c); w += i == null ? 520 : tb[i]; }
-  return w * size / 1000;
-}
-/** Сколько строк займёт текст при ширине колонки widthPt (жадный перенос по словам + автоперенос длинных слов). */
-function countLines(text, size, bold, widthPt, firstPt) {
-  const words = text.split(/[ \t]+/).filter(Boolean); if (!words.length) return 1;
-  const sp = 250 * size / 1000, hy = 333 * size / 1000;
-  let lines = 1, x = firstPt || 0, start = true;
-  for (let w of words) {
-    let ww = textW(w, size, bold);
-    const need = (start ? 0 : sp) + ww;
-    if (x + need <= widthPt) { x += need; start = false; continue; }
-    // автоперенос: часть слова остаётся на этой строке, если влезают хотя бы 3 буквы
-    const room = widthPt - x - (start ? 0 : sp) - hy;
-    if (w.length >= 6 && room > 0) {
-      let k = 0, acc = 0; for (const c of w) { const cw = textW(c, size, bold); if (acc + cw > room) break; acc += cw; k++; }
-      if (k >= 3 && w.length - k >= 2) { w = w.slice(k); ww = textW(w, size, bold); }
-    }
-    lines++; x = ww; start = false;
-    while (x > widthPt) { lines++; x -= widthPt; }
-  }
-  return lines;
-}
-/** Грубая вёрстка: на какой странице окажется каждый блок. Без шрифтовых метрик — по средней ширине знака
-    Times New Roman; ошибка обычно ±1 страница, точные номера Word проставит, обновив поле. */
-function estimatePages(B, o) {
-  const MM = 25.4 / 72; // мм в пункте
-  const pageH = 297 - o.margins.top - o.margins.bottom - 4;
-  const textW = 210 - o.margins.left - o.margins.right;
-  const LH = o.lh || 1.15;
-  const lineOf = (sz, mult) => sz * LH * mult * MM;
-  // высота абзаца: строки по метрикам шрифта + интервалы до/после
-  const measure = (p, w) => {
-    const pPr = kid(p, 'pPr'), sp = kid(pPr, 'spacing');
-    const r = ownRuns(p).find(x => kids(x, 't').length) || ownRuns(p)[0], szEl = r && kid(kid(r, 'rPr'), 'sz');
-    const sz = szEl ? +attr(szEl, 'val') / 2 : o.size;
-    const mult = sp && attr(sp, 'line') && (attr(sp, 'lineRule') || 'auto') === 'auto' ? +attr(sp, 'line') / 240 : o.line;
-    let pic = 0;
-    for (const d of p.getElementsByTagNameNS(WP_NS, 'extent')) { if (d.parentNode && d.parentNode.localName === 'inline') pic += (+d.getAttribute('cy') || 0) / 36000; }
-    const t = paraText(p);
-    const ind = kid(pPr, 'ind'), first = ind ? (+attr(ind, 'firstLine') || 0) / 56.7 : 0;
-    const bold = !!(r && kid(kid(r, 'rPr'), 'b'));
-    const indL = ind ? ((+attr(ind, 'left') || 0) + (+attr(ind, 'right') || 0)) / 56.7 : 0;
-    const lines = t.trim() ? countLines(t, sz, bold, (w - indL) / MM, first / MM) : (pic ? 0 : 1);
-    const lh = lineOf(sz, mult);
-    const before = sp ? (+attr(sp, 'before') || 0) / 20 * MM : 0, after = sp ? (+attr(sp, 'after') || 0) / 20 * MM : 0;
-    return { lines, lh, before, after, pic, h: before + after + pic + lines * lh };
-  };
-  // 1) блоки → элементы вёрстки
-  const items = [];
-  for (const b of B) {
-    if (b.localName === 'tbl') {
-      const grid = kids(kid(b, 'tblGrid'), 'gridCol').map(g => (+attr(g, 'w') || 0) / 56.7);
-      const rows = kids(b, 'tr');
-      rows.forEach((tr, k) => {
-        let rh = 0, col = 0;
-        for (const tc of kids(tr, 'tc')) {
-          const span = +attr(kid(kid(tc, 'tcPr'), 'gridSpan'), 'val') || 1;
-          let cw = grid.slice(col, col + span).reduce((a, c) => a + c, 0); col += span;
-          if (!cw) cw = textW / Math.max(1, kids(tr, 'tc').length);
-          let ch = 0; for (const p of kids(tc, "p")) ch += measure(p, cw - 3.9).h;
-          rh = Math.max(rh, ch);
-        }
-        items.push({ b: k === 0 ? b : null, h: rh * (o.tf || 1.05) + 0.6, whole: true, keepNext: false });
-      });
-      continue;
-    }
-    if (b.localName !== 'p') continue;
-    const pPr = kid(b, 'pPr');
-    if (kid(pPr, 'framePr')) { items.push({ b, h: 0, whole: true, frame: true }); continue; }
-    const m = measure(b, textW);
-    items.push(Object.assign(m, { b, whole: !!(kid(pPr, 'keepLines') || m.pic || m.lines <= 1), keepNext: !!kid(pPr, 'keepNext'),
-      breakBefore: !!kid(pPr, 'pageBreakBefore'),
-      breaksAfter: [...b.getElementsByTagNameNS(W, 'br')].filter(x => attr(x, 'type') === 'page').length +
-        (kid(pPr, 'sectPr') && attr(kid(kid(pPr, 'sectPr'), 'type'), 'val') !== 'continuous' ? 1 : 0) }));
-  }
-  // 2) раскладка по страницам: «не отрывать от следующего», висячие строки (минимум 2 строки на странице)
-  const pages = new Map();
-  let page = 1, y = 0;
-  const brk = () => { page++; y = 0; };
-  const head = it => it.whole ? it.h : Math.min(it.h, it.before + 2 * it.lh);
-  for (let i = 0; i < items.length; i++) {
-    const it = items[i];
-    if (it.breakBefore && y > 0) brk();
-    if (it.frame) { if (it.b) pages.set(it.b, page); continue; }
-    let need = it.whole ? it.h : head(it);
-    if (it.keepNext) { need = it.h; for (let j = i; items[j] && items[j].keepNext && items[j + 1] && j < i + 4; j++) need += items[j + 1].keepNext ? items[j + 1].h : head(items[j + 1]); }
-    if (y > 0 && y + need > pageH) brk();
-    if (it.b) pages.set(it.b, page);
-    if (it.whole || y + it.h <= pageH) { y += it.h; while (y > pageH + 0.5) { y -= pageH; page++; } }
-    else {
-      // абзац рвётся: на этой странице минимум 2 строки, на следующей тоже минимум 2
-      let lines = it.lines, fit = Math.floor((pageH - y - it.before) / it.lh);
-      if (lines - fit < 2) fit = lines - 2;
-      if (fit < 2) { brk(); if (it.b) pages.set(it.b, page); y = it.h; }
-      else {
-        lines -= fit; page++;
-        const per = Math.floor(pageH / it.lh);
-        while (lines > per) { lines -= per; page++; }
-        y = lines * it.lh + it.after;
-      }
-    }
-    for (let k = 0; k < (it.breaksAfter || 0); k++) brk();
-  }
-  return pages;
-}
-
 function runEl(doc, prof, size, text, bold) {
   const r = mk(doc, 'r'), rp = r.appendChild(mk(doc, 'rPr'));
   rp.appendChild(mk(doc, 'rFonts', { ascii: prof.font, hAnsi: prof.font, cs: prof.font, eastAsia: prof.font }));
@@ -2150,7 +2115,7 @@ function runEl(doc, prof, size, text, bold) {
   const t = r.appendChild(mk(doc, 't')); t.textContent = text; t.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve');
   return r;
 }
-function fld(doc, type) { const r = mk(doc, 'r'); r.appendChild(mk(doc, 'fldChar', { fldCharType: type })); return r; }
+function fld(doc, type, dirty) { const r = mk(doc, 'r'); r.appendChild(mk(doc, 'fldChar', { fldCharType: type, dirty: dirty ? 'true' : null })); return r; }
 function instrRun(doc, s) { const r = mk(doc, 'r'), t = r.appendChild(mk(doc, 'instrText')); t.textContent = s; t.setAttributeNS('http://www.w3.org/XML/1998/namespace', 'xml:space', 'preserve'); return r; }
 
 /* ------------------- данные со старого титульного листа ------------------- */
@@ -2275,6 +2240,7 @@ async function formatDocx(buf, opts) {
     return Object.assign({}, r1, { blob: r2.blob, passes: 2 });
   } catch (e) { return r1; }   // второй проход — улучшение; если он сломался, отдаём первый
 }
-global.Formatter = { formatDocx, readTitle, PROFILES, zipFiles: zip, unzip, zipInputBytes: ZIP_INPUT_BYTES, normBib, _countLines: countLines, _textW: textW, _nbsp: nbsp,
-  continuesLine, unwrapText, docHeader, kindOfLine, KIND_LINES };
+global.Formatter = { formatDocx, readTitle, PROFILES, zipFiles: zip, unzip, zipInputBytes: ZIP_INPUT_BYTES, normBib, _nbsp: nbsp,
+  continuesLine, unwrapText, docHeader, kindOfLine, KIND_LINES,
+  contentsParagraphs: body => automaticContents(body, false) };
 })(typeof window !== 'undefined' ? window : globalThis);

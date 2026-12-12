@@ -1,5 +1,8 @@
 Сторонние библиотеки предпросмотра страниц (грузятся только по кнопке «Посмотреть страницы»):
 - docx-preview 0.4.1 — https://github.com/VolodymyrBaydalka/docxjs — Apache License 2.0
+  Local changes: render vertically aligned runs once (avoids repeated note bodies);
+  keep footnote labels and list numbers aligned across rendered sections by default;
+  render OMML combined subscript/superscript as MathML msubsup.
 - JSZip 3.10.2 — https://github.com/Stuk/jszip — MIT (или GPL-3.0)
 Paged.js 0.4.3 (MIT), paged.min.js, из npm. Используется для PDF-версии работ.
 PDF.js 6.5.438 (Apache-2.0), legacy-сборка из pdfjs-dist. Читает текст PDF в браузере.
@@ -13,3 +16,6 @@ Apache-2.0 (https://github.com/tesseract-ocr/tessdata_best). Подгружаю�
 Для локального запуска сайта и браузерных тестов сначала из корня репозитория
 запустите node scripts/prepare-pdf-assets.mjs. В GitHub Actions это обязательный
 шаг перед тестами и сборкой сайта. Приложение не обращается к npm из браузера.
+
+The DOCX preview also exposes the existing Word w:tblHeader flag as
+data-docx-repeat-header for the paged formatter, which repeats only author-marked rows.

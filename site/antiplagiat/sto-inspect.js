@@ -218,6 +218,8 @@ async function inspect(buf, opts) {
   const previewIndex = new Map(ALL.map((p, index) => [p, index]));
   const texts = P.map(p => textOf(p).replace(/ /g, ' ').trim());
   const props = P.map(p => paraProps(T, p));
+  const nativeContents = global.Formatter.contentsParagraphs(body);
+  const inContents = i => nativeContents.has(P[i]) || isTocParagraph(P[i], props[i], body);
   const explicitHead = pr => pr.level !== null && +pr.level < 9 || /(?:^| < )(?:heading|заголовок)\s*\d/i.test(pr.style) || /^(?:heading|заголовок)\d/i.test(pr.styleId || '');
   const prevBreak = p => {
     if (!p) return false;
@@ -253,7 +255,7 @@ async function inspect(buf, opts) {
     for (let i = start; i < P.length; i++) {
       const t = texts[i], pr = props[i];
       if (!t || STRUCT.test(t.replace(/[.:\s]+$/, '')) || caption.test(t) || explicitHead(pr) ||
-          isTocParagraph(P[i], pr, body) || /\t\s*\d+$/.test(textOf(P[i]))) continue;
+          inContents(i) || /\t\s*\d+$/.test(textOf(P[i]))) continue;
       for (const r of ownRuns(P[i])) {
         const run = runProps(T, r, pr, theme);
         for (const value of r.getElementsByTagNameNS(W, 't')) {
@@ -276,7 +278,7 @@ async function inspect(buf, opts) {
   for (let i = start; i < P.length; i++) {
     const p = P[i], t = texts[i]; if (!t) continue;
     const pr = props[i], low = t.toLowerCase().replace(/[.:\s]+$/, '');
-    if (isTocParagraph(p, pr, body)) continue;
+    if (inContents(i)) continue;
     if (/\t\s*\d+\s*$/.test(textOf(p)) && t.length < 150) continue;   // строка оглавления «Название …… 12»
     const struct = STRUCT.test(low), app = /^приложение(\s+[а-яa-z0-9]{1,2}(?![а-яa-z0-9])|$)/i.test(low) && t.length < 120;
     if (struct || app) { inBib = /список|библиограф|^литература$/.test(low); inApp = app || inApp && !struct; }
@@ -428,7 +430,7 @@ async function inspect(buf, opts) {
   // Warn only if a recognizable bibliography is filled and all entries make up
   // a unique visible sequence. Skip author-date, list fields, ranges and ambiguous blocks.
   const bibHead = texts.findIndex((t,i) => i >= start && /^(?:список использованных источников|список литературы|библиографический список)$/i.test(t)
-    && !isTocParagraph(P[i],props[i],body));
+    && !inContents(i));
   if (bibHead >= 0) {
     const section = [];
     for (let i=bibHead+1; i < P.length; i++) {

@@ -109,6 +109,6 @@ const MIME='application/vnd.openxmlformats-officedocument.wordprocessingml.docum
   }finally{await browser?.close();await new Promise(r=>server.close(r));}
 })().then(()=>{
   const {execFileSync}=require('node:child_process');
-  for(const name of ['sto-cover-regression.test.js','sto-toc.test.js'])
+  for(const name of ['sto-cover-regression.test.js','sto-toc.test.js','sto-render-fidelity.test.js','sto-landscape-table.test.js'])
     execFileSync(process.execPath,[path.join(__dirname,name)],{stdio:'inherit'});
 }).catch(err=>{console.error(err);process.exitCode=1;});
