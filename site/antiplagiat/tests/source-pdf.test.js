@@ -12,13 +12,17 @@ const sample = async (page, landscape = false) => Buffer.from(await page.evaluat
   const title = '<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:before="2400"/></w:pPr>' +
     '<w:r><w:rPr><w:b/><w:color w:val="005AFF"/><w:sz w:val="44"/></w:rPr><w:t>Оригинальный титульный лист</w:t></w:r></w:p>';
   const br = '<w:p><w:r><w:br w:type="page"/></w:r></w:p>';
+  const fixed = '<w:p><w:pPr><w:jc w:val="center"/><w:spacing w:line="360" w:lineRule="exact"/></w:pPr>' +
+    '<w:r><w:rPr><w:sz w:val="28"/></w:rPr><w:t>МИНИСТЕРСТВО НАУКИ И ВЫСШЕГО ОБРАЗОВАНИЯ</w:t>' +
+    '<w:br/><w:t>Северный Арктический федеральный университет</w:t></w:r></w:p>';
+
   const para = text => '<w:p><w:r><w:t>'+text+'</w:t></w:r></w:p>';
   const table = '<w:tbl><w:tblGrid><w:gridCol w:w="3000"/></w:tblGrid><w:tr><w:tc>'+para('Не менять таблицу.')+'</w:tc></w:tr></w:tbl>';
   const dynamicPage = '<w:p><w:r><w:fldChar w:fldCharType="begin"/></w:r>' +
     '<w:r><w:instrText> NU</w:instrText></w:r><w:r><w:instrText>MPAGES </w:instrText></w:r>' +
     '<w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>2</w:t></w:r>' +
     '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>';
-  const original = await StoTools.docxFromBody(title+br+para('Табл.1.1.Текст нельзя переписывать.')+table+(landscape?dynamicPage:''));
+  const original = await StoTools.docxFromBody(title+fixed+br+para('Табл.1.1.Текст нельзя переписывать.')+table+(landscape?dynamicPage:''));
   const entries = await Formatter.unzip(await original.arrayBuffer());
   const main = entries.find(entry => entry.name === 'word/document.xml');
   const xml = new DOMParser().parseFromString(new TextDecoder().decode(main.data),'application/xml');
@@ -48,7 +52,7 @@ const sample = async (page, landscape = false) => Buffer.from(await page.evaluat
     browser = await chromium.launch(process.env.CHROME ? {executablePath:process.env.CHROME} : {});
     const origin = 'http://127.0.0.1:'+server.address().port;
     for (const [width,landscape] of [[390,false],[1280,true]]) {
-      const context = await browser.newContext({viewport:{width,height:844},reducedMotion:'reduce'});
+      const context = await browser.newContext({viewport:{width,height:844},reducedMotion:'reduce',isMobile:width===390,hasTouch:width===390});
       let localOnly = false;
       const maybeUpload = [];
       await context.route('**/*',route => {
@@ -85,6 +89,44 @@ const sample = async (page, landscape = false) => Buffer.from(await page.evaluat
           return box.left >= surface.left && box.right <= surface.right;
         });
       }),true);
+      const tools=frame.locator('#sourceNavigation');
+      await tools.waitFor();
+      assert.equal(await frame.locator('#help').getAttribute('open'),null);
+      const geometry=await frame.getByText('МИНИСТЕРСТВО',{exact:false}).evaluate(node=>{
+        const lines=[...node.childNodes].filter(n=>n.nodeType===3&&n.textContent.trim());
+        const rect=n=>{const r=document.createRange();r.selectNodeContents(n);return r.getBoundingClientRect();};
+        const box=lines.map(rect);
+        const sheet=node.closest('.source-docx');
+        const style=getComputedStyle(node),transform=getComputedStyle(sheet).transform;
+        return {size:parseFloat(style.fontSize),adjust:getComputedStyle(sheet).getPropertyValue('-webkit-text-size-adjust'),gap:box.length===2?box[1].top-box[0].bottom:null,transform};
+      });
+      assert.ok(Math.abs(geometry.size-14*4/3)<0.2,JSON.stringify(geometry));
+      assert.match(geometry.adjust,/^(none|100%)$/);
+      assert.ok(geometry.gap!==null&&geometry.gap>=-1,JSON.stringify(geometry));
+      if(width===390) {
+        const nav=frame.locator('#sourcePosition'),pages=frame.locator('#pages');
+        assert.equal(await nav.textContent(),'Лист 1 из 2');
+        assert.match(geometry.transform,/^matrix/);
+        assert.equal(await frame.locator('#sourcePrev').isEnabled(),false);
+        const down=frame.getByRole('button',{name:'Листать вниз'});
+        const up=frame.getByRole('button',{name:'Листать вверх'});
+        await down.tap();
+        assert.ok(await pages.evaluate(el=>el.scrollTop)>0);
+        assert.equal(await nav.textContent(),'Лист 2 из 2');
+        await up.tap();
+        assert.equal(await pages.evaluate(el=>el.scrollTop),0);
+        const area=await pages.boundingBox();
+        await page.mouse.move(area.x+area.width/2,area.y+area.height/2);
+        await page.mouse.wheel(0,190);
+        await frame.locator('#sourcePrev:enabled').waitFor();
+        assert.ok(await pages.evaluate(el=>el.scrollTop)>0);
+        await up.tap();
+        const before=await pages.evaluate(el=>el.clientHeight);
+        await frame.getByText('Как сохранить?',{exact:true}).tap();
+        assert.ok(await pages.evaluate(el=>el.clientHeight)<before);
+        await frame.getByText('Как сохранить?',{exact:true}).tap();
+        assert.equal(await pages.evaluate(el=>el.clientHeight),before);
+      }
       assert.equal(await page.locator('#stoFile').evaluate(input=>input.files.length),0);
       assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth <= innerWidth+1),true);
       await frame.locator('#print').evaluate(btn=>{window.print=()=>btn.dataset.printed='yes';});
