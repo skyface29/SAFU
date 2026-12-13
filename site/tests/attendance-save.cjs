@@ -38,12 +38,12 @@ const hosts=['functions.yandexcloud.net','otmetki-api.zarubin-kirillcka.workers.
     const headers={'access-control-allow-origin':'*'};
     if(req.method()==='POST'&&op==='put'){
       const d=JSON.parse(req.postData());group=d.g;lastKey=d.items[0].k;writes++;writeRoutes.push(u.hostname);
-      if(mode==='drop-ack'&&u.hostname===hosts[0]||mode==='healthy'){
+      if(mode==='drop-ack'&&u.hostname===hosts[1]||mode==='healthy'){
         const res=await p.request.post(origin+'/api'+u.search,{headers:{'Content-Type':'text/plain'},data:req.postData()});
         assert.equal(res.ok(),true);commits++;
         if(mode==='healthy')return r.fulfill({response:res,headers:{...res.headers(),...headers}});
       }
-      if(u.hostname===hosts[0])return r.fulfill({status:502,json:{},headers});
+      if(mode==='drop-ack'||u.hostname===hosts[0])return r.fulfill({status:502,json:{},headers});
       if(mode!=='healthy'){await new Promise(r=>setTimeout(r,900));return r.abort().catch(()=>{});}
     }
     if(req.method()!=='GET')return r.abort();
@@ -86,12 +86,12 @@ const hosts=['functions.yandexcloud.net','otmetki-api.zarubin-kirillcka.workers.
   mode='healthy';await save();await p.getByText('Повторить отправку',{exact:true}).waitFor();
   assert.equal(writes,2,'a restored draft cannot post before read-back');
   await save();await confirmed();
-  assert.equal(writes,3);assert.equal(commits,2);assert.deepEqual(writeRoutes,[hosts[0],hosts[0],hosts[1]]);
+  assert.equal(writes,3);assert.equal(commits,2);assert.deepEqual(writeRoutes,[hosts[1],hosts[1],hosts[0]]);
   mode='unavailable';time='12:15';resume=false;await open();await save();
   await p.getByText('Повторить отправку',{exact:true}).waitFor();
   assert.equal(writes,4,'a timeout does not auto-send a second POST');
   mode='healthy';await save();await confirmed();
-  assert.equal(writes,5);assert.deepEqual(writeRoutes,[hosts[0],hosts[0],hosts[1],hosts[1],hosts[0]]);
+  assert.equal(writes,5);assert.deepEqual(writeRoutes,[hosts[1],hosts[1],hosts[0],hosts[0],hosts[1]]);
   assert.deepEqual(errors,[]);
   console.log('PASS '+width+'px: 30 projections, lost acknowledgement, no false success, check without re-post, encrypted draft after reload, retry');
   await p.close();

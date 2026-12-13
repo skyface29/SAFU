@@ -713,11 +713,12 @@ function acceptLessonSave(group,packet){
   (group.months[packet.month]||(group.months[packet.month]={}))[packet.k]=packet.lesson;
   // Do not replace newer local metadata while this network request was pending.
   if(packet.meta&&group.meta===packet.baseMeta)group.meta=packet.meta;
+  try{sessionStorage.setItem('otmetki.lessonApiI',packet.route);}catch(_){}
   forgetLessonDraft(group,packet.k);
 }
 function saveLesson(k,les,route){
   var group=G, baseMeta=group.meta, next=JSON.parse(JSON.stringify(les));
-  route=Number.isInteger(route)?route%APIS.length:API_I;
+  route=Number.isInteger(route)?route%APIS.length:preferredAPI('otmetki.lessonApiI',READ_API_I);
   delete next._k;next.by=who();next.at=Date.now();
   var parts={},packet={k:k,month:next.d.slice(0,7),lesson:next,baseAt:les.at,baseMeta:baseMeta,meta:null,route:route};
   return enc(group.key,next).then(function(all){
