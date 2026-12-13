@@ -554,8 +554,8 @@ function jsonWithin(url,options,ms,readRoute){
   });
   return Promise.race([request,deadline]).finally(function(){clearTimeout(timer);});
 }
-function api(op,params,body){
-  var q='op='+op+(params?'&'+new URLSearchParams(params):''),tried=[],n=0,start=body?API_I:READ_API_I;
+function api(op,params,body,options){
+  var q='op='+op+(params?'&'+new URLSearchParams(params):''),tried=[],n=0,start=options?options.start:body?API_I:READ_API_I;
   function one(i){
     var base=APIS[i],u=base+(base.indexOf('?')>=0?'&':'?')+q;
     var o=body?{method:'POST',headers:{'Content-Type':'text/plain'},body:JSON.stringify(body)}:{cache:'no-store'};
@@ -575,7 +575,7 @@ function api(op,params,body){
     return one(i).catch(function(e){
       tried.push({via:APIS.length===1?'API':i===0?'Яндекс':'Cloudflare',reason:e.reason||e.status||'response',offline:!!e.offline});
       var retry=e.offline||e.status>=500||e.status===408||e.status===429||(!body&&(e.status===403||e.status===451||e.routeBlocked));
-      if(retry&&n<APIS.length)return next();
+      if(retry&&n<APIS.length&&!(options&&options.once))return next();
       if(retry&&tried.some(function(t){return !t.offline;}))e.offline=false;
       e.attempts=tried;
       throw e;});}
@@ -666,18 +666,95 @@ function loadGroupMonth(group,m,force){
   }).finally(function(){delete pending[m];});
   return pending[m];
 }
-function saveLesson(k,les){
-  delete les._k;les.by=who();les.at=Date.now();
-  var parts={};
-  return enc(G.key,les).then(function(all){
-    return Promise.all(G.meta.roster.map(function(s){var m=les.marks[s.id];if(!m)return null;return studentKeys(G.gid,s.t).then(function(sk){
-      return enc(sk.key,{d:les.d,t:les.t,subj:les.subj,kind:les.kind,m:m}).then(function(c){parts[sk.tag]=c;});});})).then(function(){
-      var m=les.d.slice(0,7);(G.months[m]||(G.months[m]={}))[k]=les;
-      var items=[{k:k,d:JSON.stringify({g:all,s:parts})}],was0=(G.meta.subs||{})[les.sub]||[],ids=Object.keys(les.marks).filter(function(id){return les.marks[id]!=='r'||was0.indexOf(id)>=0;}).sort();
-      if(les.sub&&ids.length&&ids.length<G.meta.roster.length){G.meta.subs=G.meta.subs||{};var was=(G.meta.subs[les.sub]||[]).slice().sort();
-        if(was.join()!==ids.join()){G.meta.subs[les.sub]=ids;G.meta.updated=Date.now();return enc(G.key,G.meta).then(function(md){items.push({k:'meta',d:md});return putItems(G,items);});}}
-      return putItems(G,items);});});}
-
+// A failed response is not proof that the Worker failed to commit the lesson.
+function lessonDraftKey(group,k){return 'otmetki.lessonDraft.v1:'+group.gid+':'+k;}
+function keepLessonDraft(group,k,cipher){try{sessionStorage.setItem(lessonDraftKey(group,k),cipher);return true;}catch(_){return false;}}
+function forgetLessonDraft(group,k){try{sessionStorage.removeItem(lessonDraftKey(group,k));}catch(_){}}
+function readLessonDraft(group,k){
+  try{var d=sessionStorage.getItem(lessonDraftKey(group,k));return d?dec(group.key,d).catch(function(){return null;}):Promise.resolve(null);}
+  catch(_){return Promise.resolve(null);}
+}
+function ambiguousSave(e){return e&&((e.attempts||[]).some(function(t){return t.offline||+t.reason>=500||[408,429].indexOf(+t.reason)>=0;})||
+  e.offline||e.status>=500||e.status===408||e.status===429);}
+function verifyLessonSave(group,packet){
+  return api('month',{g:group.gid,m:packet.month}).then(function(r){
+    var d=r.items[packet.k];
+    if(!d)return {state:packet.baseAt?'different':'missing'};
+    var cipher;try{cipher=JSON.parse(d).g;}catch(_){return {state:'unknown'};}
+    if(cipher!==packet.cipher){
+      if(!cipher)return {state:'unknown'};
+      return dec(group.key,cipher).then(function(les){return {state:packet.baseAt&&les.at===packet.baseAt?'previous':'different'};},function(){return {state:'unknown'};});
+    }
+    // The D1 group row and new projections commit together. The old backend
+    // may remove old projections after that batch, so check removals too.
+    if((packet.removed||[]).length>12)return {state:'partial'};
+    return Promise.all((packet.removed||[]).map(function(tag){
+      if(!tag)return false;
+      return api('student',{g:group.gid,m:packet.month,t:tag}).then(function(v){return !Object.prototype.hasOwnProperty.call(v.items,packet.k);},function(){return false;});
+    })).then(function(cleared){
+      if(cleared.some(function(v){return !v;}))return {state:'partial'};
+      if(!packet.metaCipher)return {state:'saved'};
+      return api('get',{g:group.gid,k:'meta'}).then(function(v){
+        if(v.d!==packet.metaCipher)return {state:'partial'};
+        if(packet.meta)return {state:'saved'};
+        return dec(group.key,v.d).then(function(meta){packet.meta=meta;return {state:'saved'};},function(){return {state:'partial'};});
+      },function(){return {state:'partial'};});
+    });
+  }).catch(function(){return {state:'unknown'};});
+}
+function retryMetaState(group,packet){
+  if(!packet.metaCipher)return Promise.resolve('ready');
+  if(!packet.baseMetaSnapshot)return Promise.resolve('different');
+  return api('get',{g:group.gid,k:'meta'}).then(function(r){return dec(group.key,r.d);}).then(function(meta){
+    return JSON.stringify(meta)===packet.baseMetaSnapshot?'ready':'different';
+  }).catch(function(){return 'unknown';});
+}
+function acceptLessonSave(group,packet){
+  (group.months[packet.month]||(group.months[packet.month]={}))[packet.k]=packet.lesson;
+  // Do not replace newer local metadata while this network request was pending.
+  if(packet.meta&&group.meta===packet.baseMeta)group.meta=packet.meta;
+  try{sessionStorage.setItem('otmetki.lessonApiI',packet.route);}catch(_){}
+  forgetLessonDraft(group,packet.k);
+}
+function saveLesson(k,les,route){
+  var group=G, baseMeta=group.meta, next=JSON.parse(JSON.stringify(les));
+  route=Number.isInteger(route)?route%APIS.length:preferredAPI('otmetki.lessonApiI',READ_API_I);
+  delete next._k;next.by=who();next.at=Date.now();
+  var parts={},packet={k:k,month:next.d.slice(0,7),lesson:next,baseAt:les.at,baseMeta:baseMeta,meta:null,route:route};
+  return enc(group.key,next).then(function(all){
+    packet.cipher=all;
+    var previous=group.months[packet.month]&&group.months[packet.month][k], prior=previous&&previous.marks||{};
+    var byId=new Map(baseMeta.roster.map(function(st){return [st.id,st];}));
+    return Promise.all([
+      Promise.all(Object.keys(prior).filter(function(id){return !next.marks[id];}).map(function(id){
+        var st=byId.get(id);
+        return st?studentKeys(group.gid,st.t).then(function(sk){return sk.tag;}):null;
+      })).then(function(tags){packet.removed=tags;}),
+      Promise.all(baseMeta.roster.map(function(st){var m=next.marks[st.id];if(!m)return null;return studentKeys(group.gid,st.t).then(function(sk){
+        return enc(sk.key,{d:next.d,t:next.t,subj:next.subj,kind:next.kind,m:m}).then(function(c){parts[sk.tag]=c;});});}))
+    ]);
+  }).then(function(){
+    var items=[{k:k,d:JSON.stringify({g:packet.cipher,s:parts})}],was=(baseMeta.subs||{})[next.sub]||[],
+      ids=Object.keys(next.marks).filter(function(id){return next.marks[id]!=='r'||was.indexOf(id)>=0;}).sort();
+    if(next.sub&&ids.length&&ids.length<baseMeta.roster.length&&was.slice().sort().join()!==ids.join()){
+      packet.baseMetaSnapshot=JSON.stringify(baseMeta);packet.meta=Object.assign({},baseMeta,{subs:Object.assign({},baseMeta.subs),updated:Date.now()});packet.meta.subs[next.sub]=ids;
+      return enc(group.key,packet.meta).then(function(md){packet.metaCipher=md;items.push({k:'meta',d:md});return items;});
+    }
+    return items;
+  }).then(function(items){
+    return enc(group.key,{lesson:next,baseAt:les.at||null,cipher:packet.cipher,metaCipher:packet.metaCipher,baseMetaSnapshot:packet.baseMetaSnapshot,route:packet.route,removed:packet.removed}).then(function(draft){
+      packet.kept=keepLessonDraft(group,k,draft);
+      // No background outbox replay for a lesson: a draft must not overwrite a later edit.
+      return api('put',null,{g:group.gid,w:group.w,items:items},{once:true,start:route});
+    }).then(function(){return {state:'saved'};},function(e){
+      if(!ambiguousSave(e))throw e;
+      return verifyLessonSave(group,packet);
+    });
+  }).then(function(result){
+    if(result.state==='saved')acceptLessonSave(group,packet);
+    result.packet=packet;return result;
+  });
+}
 
 /* ================= экраны ================= */
 var RM=matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -961,11 +1038,24 @@ function manualLesson(d){
   var t=prompt('Время начала пары, например 10:00','10:00');if(!t)return;t=t.trim().replace('.',':');if(!/^\d{1,2}:\d{2}$/.test(t)){toast('Время в формате 10:00');return;}if(t.length===4)t='0'+t;
   var subj=prompt('Предмет','');if(subj===null)return;subj=subj.trim()||'Пара';
   var l={t:t,e:'',subj:subj,kind:'',teacher:'',room:'',sub:''};lessonKey(d,l).then(function(k){openLesson(k,l,null);});}
+var lessonOpening=0;
 function openLesson(k,l,s){
+  var opening=++lessonOpening;
   var les=s?JSON.parse(JSON.stringify(s)):{d:DAY,t:l.t,e:l.e||'',subj:l.subj,kind:l.kind||'',teacher:l.teacher||'',sub:l.sub||'',marks:{}};
   les.d=k.slice(2,12);
   if(!s){var subs=(G.meta.subs||{})[les.sub]||null;var ev=elect(les.subj);G.meta.roster.forEach(function(st){if(credited(st.id,les.subj)&&(!subs||subs.indexOf(st.id)>=0)&&(!ev||ev.indexOf(st.id)>=0))les.marks[st.id]='r';});}
-  if(s)review(k,les);else swipe(k,les);
+  var group=G;
+  readLessonDraft(group,k).then(function(d){
+    if(G!==group||opening!==lessonOpening)return;
+    if(d&&d.lesson&&d.lesson.d===les.d&&d.lesson.t===les.t&&d.lesson.marks){
+      if(d.cipher&&confirm('В этой вкладке есть черновик. Открыть его для проверки?')){
+        var edit=JSON.parse(JSON.stringify(d.lesson));edit.at=d.baseAt||undefined;
+        review(k,edit,{k:k,month:edit.d.slice(0,7),lesson:d.lesson,baseAt:d.baseAt,baseMeta:group.meta,
+          cipher:d.cipher,metaCipher:d.metaCipher,baseMetaSnapshot:d.baseMetaSnapshot,removed:d.removed,route:Number.isInteger(d.route)?d.route:API_I,kept:true});return;
+      }
+    }
+    if(s)review(k,les);else swipe(k,les);
+  });
 }
 function deckTop(les,x,u){return '<div class="dtop"><button class="btn icon" id="'+x+'" aria-label="Закрыть">'+ico('x')+'</button><div class="m"><b>'+esc(les.subj||'Пара')+'</b><small>'+esc(human(les.d)+', '+les.t+(les.kind?', '+les.kind.toLowerCase():''))+'</small></div>'+
   (u?'<button class="btn icon" id="'+u+'" aria-label="Отменить последнее">'+ico('undo')+'</button>':'<span style="width:40px"></span>')+'</div>';}
@@ -1030,9 +1120,9 @@ function swipe(k,les){
 function doneFx(title,sub){var d=document.createElement('div');d.className='okfx';d.setAttribute('role','status');
   d.innerHTML='<svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="50"/><path d="M38 62l15 15 30-32"/></svg><b>'+esc(title)+'</b><span>'+esc(sub)+'</span>';
   document.body.appendChild(d);setTimeout(function(){d.classList.add('out');setTimeout(function(){d.remove();},260);},RM?700:1150);}
-function review(k,les){
+function review(k,les,resumed){
   var el=document.createElement('div');el.className='deck review';document.body.appendChild(el);document.body.style.overflow='hidden';
-  var orig=JSON.stringify(les.marks);
+  var group=G,orig=JSON.stringify(les.marks),busy=false,pending=resumed||null,retryReady=false;
   function close(){el.remove();document.body.style.overflow='';}
   function draw(){var c=count(les.marks),tot=c.p+c.l+c.a+c.e;
     el.innerHTML=deckTop(les,'rx')+
@@ -1040,16 +1130,49 @@ function review(k,les){
       '<div class="sum"><span class="chip p">Был '+c.p+'</span><span class="chip l">Опоздал '+c.l+'</span><span class="chip e">Уваж. '+c.e+'</span><span class="chip a">Нет '+c.a+'</span>'+(c.r?'<span class="chip r">Перезачёт '+c.r+'</span>':'')+(c.n?'<span class="chip">Не на паре '+c.n+'</span>':'')+'</div>'+
       '<p class="hint">Нажми на человека, чтобы поменять отметку</p>'+
       '<div class="fin">'+G.meta.roster.map(function(s){var m=les.marks[s.id]||'n';return '<button class="rv '+m+'" data-s="'+esc(s.id)+'"><span class="avs" style="'+av(s.n)+'">'+esc(initials(s.n))+'</span><span class="tn">'+esc(s.n)+'</span><span class="tm">'+(m==='n'?'Не на паре':M_TXT[m])+'</span></button>';}).join('')+'</div>'+
-      '<div class="bottom">'+(c.n?'<button class="btn" id="sw">Свайпами</button>':'')+'<button class="btn main" id="sv">'+(les.at?'Сохранить изменения':'Сохранить')+'</button></div>'+
+      '<p class="hint" id="saveState" role="status" hidden></p><div class="bottom">'+(c.n?'<button class="btn" id="sw">Свайпами</button>':'')+'<button class="btn main" id="sv">'+(les.at?'Сохранить изменения':'Сохранить')+'</button></div>'+
       (les.at?'<div class="bottom"><button class="btn ghost" id="del" style="color:var(--a)">Удалить пару из журнала</button></div><p class="who">Отметил: '+esc((les.by||'').toLowerCase())+', '+esc(new Date(les.at).toLocaleString('ru-RU',{day:'numeric',month:'long',hour:'2-digit',minute:'2-digit'}))+'</p>':'');
     var sc=$('.fin',el);
-    $$('[data-s]',el).forEach(function(b){b.onclick=function(){var cyc=['p','a','l','e','r',''],m=les.marks[b.dataset.s]||'',nx=cyc[(cyc.indexOf(m)+1)%6];if(nx)les.marks[b.dataset.s]=nx;else delete les.marks[b.dataset.s];vib(6);var top=sc.scrollTop;draw();$('.fin',el).scrollTop=top;};});
-    $('#rx',el).onclick=function(){if(JSON.stringify(les.marks)!==orig&&!confirm('Выйти без сохранения?'))return;close();};
-    var sw=$('#sw',el);if(sw)sw.onclick=function(){close();swipe(k,les);};
-    var del=$('#del',el);if(del)del.onclick=function(){if(!confirm('Удалить отметки этой пары?'))return;api('del',null,{g:G.gid,w:G.w,k:k}).then(function(){var m=les.d.slice(0,7);if(G.months[m])delete G.months[m][k];close();toast('Пара удалена из журнала');render();},function(e){toast(e.message);});};
-    $('#sv',el).onclick=function(){var b=$('#sv',el);b.disabled=true;b.textContent='Шифрую и сохраняю…';
-      saveLesson(k,les).then(function(r){close();vib([10,40,10]);if(r&&r.queued)toast('Сохранено в телефоне. Отправлю, когда появится интернет',3500);else doneFx('Сохранено',(c.p+c.l)+' из '+tot+' на паре');render();},
-        function(e){b.disabled=false;b.textContent='Сохранить';toast(e.status===403?'Код группы больше не подходит':'Не сохранилось: '+e.message);});};
+    $$('[data-s]',el).forEach(function(b){b.onclick=function(){if(busy||pending)return;var cyc=['p','a','l','e','r',''],m=les.marks[b.dataset.s]||'',nx=cyc[(cyc.indexOf(m)+1)%6];if(nx)les.marks[b.dataset.s]=nx;else delete les.marks[b.dataset.s];vib(6);var top=sc.scrollTop;draw();$('.fin',el).scrollTop=top;};});
+    $('#rx',el).onclick=function(){if(busy)return;if(JSON.stringify(les.marks)!==orig&&!confirm('Выйти без сохранения?'))return;close();};
+    var sw=$('#sw',el);if(sw)sw.onclick=function(){if(busy||pending)return;close();swipe(k,les);};
+    var del=$('#del',el);if(del)del.onclick=function(){if(busy||pending)return;if(!confirm('Удалить отметки этой пары?'))return;api('del',null,{g:G.gid,w:G.w,k:k}).then(function(){var m=les.d.slice(0,7);if(G.months[m])delete G.months[m][k];close();toast('Пара удалена из журнала');render();},function(e){toast(e.message);});};
+    var b=$('#sv',el),status=$('#saveState',el),label=b.textContent;
+    function msg(t){status.hidden=!t;status.textContent=t||'';}
+    function controls(){ $$('[data-s],#del,#sw',el).forEach(function(x){x.disabled=busy||!!pending;});$('#rx',el).disabled=busy; b.disabled=busy;}
+    function finish(result){
+      if(result.state==='saved'){close();vib([10,40,10]);doneFx('Сохранено',(c.p+c.l)+' из '+tot+' на паре');render();return;}
+      pending=result.packet||pending;retryReady=false;
+      var tail=(pending&&pending.kept)?' Черновик остался в этой вкладке.':' Не закрывай экран: черновик только здесь.';
+      if(result.state==='different'){b.textContent='Проверить ещё раз';msg('В журнале или настройках группы уже другая версия. Не перезаписываю её.'+tail);}
+      else if(result.state==='partial'){b.textContent='Проверить ещё раз';msg('Пара найдена, но связанные изменения ещё не подтверждены.'+tail);}
+      else if(result.state==='missing'||result.state==='previous'){
+        retryReady=true;b.textContent='Повторить отправку';msg('Новые отметки пока не появились в журнале. Можно повторить отправку.'+tail);
+      }else{b.textContent='Проверить сохранение';msg('Сервер не подтвердил запись. Сначала проверим журнал, не отправляя отметки повторно.'+tail);}
+      busy=false;controls();
+    }
+    if(pending)finish({state:'unknown',packet:pending});
+    b.onclick=function(){
+      if(busy||G!==group)return;
+      busy=true;controls();msg('');
+      b.textContent=pending?'Проверяю журнал…':'Шифрую и сохраняю…';
+      var job=pending?verifyLessonSave(group,pending).then(function(result){
+        result.packet=pending;
+        if(result.state==='saved')acceptLessonSave(group,pending);
+        else if(retryReady&&(result.state==='missing'||result.state==='previous')){
+          // An explicit retry checks the baseline again and tries the other route once.
+          return retryMetaState(group,pending).then(function(state){
+            return state==='ready'?saveLesson(k,les,(pending.route+1)%APIS.length):{state:state,packet:pending};
+          });
+        }
+        return result;
+      }):saveLesson(k,les);
+      job.then(finish,function(e){
+        busy=false;controls();b.textContent=label;
+        pending=null;retryReady=false;controls();
+        msg(e.status===403?'Сервер отклонил код группы. Отметки остались на экране.':'Не удалось отправить отметки. Они остались на экране.');
+      });
+    };
   }
   draw();
 }
@@ -1102,7 +1225,7 @@ function statsView(){
       '<p class="muted" style="margin:10px 2px 0">Клетка: одна пара, слева старые. н нет, о опоздал, у уважительная, п перезачёт.</p>'+
       '<button class="btn main wide" id="xls" style="margin-top:16px">Скачать Excel</button>'+
       '<h2>Пары</h2><div class="plist">'+F.map(function(x,i){var c=count(x.marks);return '<button class="prow" data-x="'+i+'"><span class="dt"><b>'+(+x.d.slice(8,10))+'</b>'+MON3[+x.d.slice(5,7)-1]+'</span><span class="m"><b>'+esc(x.subj)+'</b><small>'+esc(x.t+(x.kind?', '+x.kind.toLowerCase():'')+', отметил '+(x.by||'').toLowerCase())+'</small>'+distBar(c)+'</span><span class="cn">'+(c.p+c.l)+'/'+(c.p+c.l+c.a+c.e)+'</span></button>';}).join('')+'</div>';
-    $$('[data-x]',box).forEach(function(b){b.onclick=function(){var x=F[+b.dataset.x];review(x._k,JSON.parse(JSON.stringify(x)));};});
+    $$('[data-x]',box).forEach(function(b){b.onclick=function(){var x=F[+b.dataset.x];openLesson(x._k,x,x);};});
     $$('[data-day]',box).forEach(function(b){b.onclick=function(){DAY=b.dataset.day;TAB='day';render();window.scrollTo(0,0);};});
     $('#xls').onclick=function(){excel(F,rows);};
   }).catch(function(){if(G===group&&statsBox.isConnected)retryPanel(statsBox,'Не удалось загрузить статистику.',statsView);});
