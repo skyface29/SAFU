@@ -6,6 +6,24 @@ const origin=process.env.TEST_ORIGIN||'http://127.0.0.1:8790';
 assert.match(origin,/^http:\/\/(localhost|127\.0\.0\.1):\d+$/);
 const hosts=['functions.yandexcloud.net','otmetki-api.zarubin-kirillcka.workers.dev'];
 (async()=>{
+ const fs=require('node:fs'),vm=require('node:vm');
+ const html=fs.readFileSync(require('node:path').join(__dirname,'../otmetki/index.html'),'utf8');
+ const start=html.indexOf('function verifyLessonSave('),stop=html.indexOf('function acceptLessonSave(',start);
+ const fixture={k:'l/test',month:'2026-12',cipher:'expected',removed:['removed-tag'],metaCipher:'expected-meta',
+   baseMetaSnapshot:JSON.stringify({name:'before'})};
+ const group={gid:'synthetic',key:null};
+ let response={month:{items:{'l/test':JSON.stringify({g:'expected'})}},student:{items:{'l/test':'old projection'}},get:{d:'expected-meta'}};
+ const harness=vm.createContext({api:async op=>response[op],dec:async(_,cipher)=>({name:cipher})});
+ vm.runInContext(html.slice(start,stop),harness);
+ assert.equal((await harness.verifyLessonSave(group,fixture)).state,'partial','old personal projection prevents a false success');
+ response.student.items={};
+ assert.equal((await harness.verifyLessonSave(group,fixture)).state,'saved');
+ response.get.d='changed';
+ assert.equal((await harness.verifyLessonSave(group,fixture)).state,'partial','subgroup metadata must match');
+ assert.equal(await harness.retryMetaState(group,fixture),'different','do not resend across a changed subgroup revision');
+ response.get.d='before';
+ assert.equal(await harness.retryMetaState(group,fixture),'ready');
+ console.log('PASS: personal projection and subgroup verification, stale metadata retry guard');
  const browser=await chromium.launch({executablePath:process.env.CHROMIUM_EXECUTABLE});
  try {
  for(const width of [390,1280]){
