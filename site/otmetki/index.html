@@ -687,6 +687,7 @@ function verifyLessonSave(group,packet){
     }
     // The D1 group row and new projections commit together. The old backend
     // may remove old projections after that batch, so check removals too.
+    if((packet.removed||[]).length>12)return {state:'partial'};
     return Promise.all((packet.removed||[]).map(function(tag){
       if(!tag)return false;
       return api('student',{g:group.gid,m:packet.month,t:tag}).then(function(v){return !Object.prototype.hasOwnProperty.call(v.items,packet.k);},function(){return false;});
@@ -700,6 +701,13 @@ function verifyLessonSave(group,packet){
       },function(){return {state:'partial'};});
     });
   }).catch(function(){return {state:'unknown'};});
+}
+function retryMetaState(group,packet){
+  if(!packet.metaCipher)return Promise.resolve('ready');
+  if(!packet.baseMetaSnapshot)return Promise.resolve('different');
+  return api('get',{g:group.gid,k:'meta'}).then(function(r){return dec(group.key,r.d);}).then(function(meta){
+    return JSON.stringify(meta)===packet.baseMetaSnapshot?'ready':'different';
+  }).catch(function(){return 'unknown';});
 }
 function acceptLessonSave(group,packet){
   (group.months[packet.month]||(group.months[packet.month]={}))[packet.k]=packet.lesson;
@@ -728,12 +736,12 @@ function saveLesson(k,les,route){
     var items=[{k:k,d:JSON.stringify({g:packet.cipher,s:parts})}],was=(baseMeta.subs||{})[next.sub]||[],
       ids=Object.keys(next.marks).filter(function(id){return next.marks[id]!=='r'||was.indexOf(id)>=0;}).sort();
     if(next.sub&&ids.length&&ids.length<baseMeta.roster.length&&was.slice().sort().join()!==ids.join()){
-      packet.meta=Object.assign({},baseMeta,{subs:Object.assign({},baseMeta.subs),updated:Date.now()});packet.meta.subs[next.sub]=ids;
+      packet.baseMetaSnapshot=JSON.stringify(baseMeta);packet.meta=Object.assign({},baseMeta,{subs:Object.assign({},baseMeta.subs),updated:Date.now()});packet.meta.subs[next.sub]=ids;
       return enc(group.key,packet.meta).then(function(md){packet.metaCipher=md;items.push({k:'meta',d:md});return items;});
     }
     return items;
   }).then(function(items){
-    return enc(group.key,{lesson:next,baseAt:les.at||null,cipher:packet.cipher,metaCipher:packet.metaCipher,route:packet.route,removed:packet.removed}).then(function(draft){
+    return enc(group.key,{lesson:next,baseAt:les.at||null,cipher:packet.cipher,metaCipher:packet.metaCipher,baseMetaSnapshot:packet.baseMetaSnapshot,route:packet.route,removed:packet.removed}).then(function(draft){
       packet.kept=keepLessonDraft(group,k,draft);
       // No background outbox replay for a lesson: a draft must not overwrite a later edit.
       return api('put',null,{g:group.gid,w:group.w,items:items},{once:true,start:route});
@@ -1042,7 +1050,7 @@ function openLesson(k,l,s){
       if(d.cipher&&confirm('В этой вкладке есть черновик. Открыть его для проверки?')){
         var edit=JSON.parse(JSON.stringify(d.lesson));edit.at=d.baseAt||undefined;
         review(k,edit,{k:k,month:edit.d.slice(0,7),lesson:d.lesson,baseAt:d.baseAt,baseMeta:group.meta,
-          cipher:d.cipher,metaCipher:d.metaCipher,removed:d.removed,route:Number.isInteger(d.route)?d.route:API_I,kept:true});return;
+          cipher:d.cipher,metaCipher:d.metaCipher,baseMetaSnapshot:d.baseMetaSnapshot,removed:d.removed,route:Number.isInteger(d.route)?d.route:API_I,kept:true});return;
       }
     }
     if(s)review(k,les);else swipe(k,les);
@@ -1135,7 +1143,7 @@ function review(k,les,resumed){
       if(result.state==='saved'){close();vib([10,40,10]);doneFx('Сохранено',(c.p+c.l)+' из '+tot+' на паре');render();return;}
       pending=result.packet||pending;retryReady=false;
       var tail=(pending&&pending.kept)?' Черновик остался в этой вкладке.':' Не закрывай экран: черновик только здесь.';
-      if(result.state==='different'){b.textContent='Проверить ещё раз';msg('В журнале уже другая версия. Не перезаписываю её.'+tail);}
+      if(result.state==='different'){b.textContent='Проверить ещё раз';msg('В журнале или настройках группы уже другая версия. Не перезаписываю её.'+tail);}
       else if(result.state==='partial'){b.textContent='Проверить ещё раз';msg('Пара найдена, но связанные изменения ещё не подтверждены.'+tail);}
       else if(result.state==='missing'||result.state==='previous'){
         retryReady=true;b.textContent='Повторить отправку';msg('Новые отметки пока не появились в журнале. Можно повторить отправку.'+tail);
@@ -1152,7 +1160,9 @@ function review(k,les,resumed){
         if(result.state==='saved')acceptLessonSave(group,pending);
         else if(retryReady&&(result.state==='missing'||result.state==='previous')){
           // An explicit retry checks the baseline again and tries the other route once.
-          return saveLesson(k,les,(pending.route+1)%APIS.length);
+          return retryMetaState(group,pending).then(function(state){
+            return state==='ready'?saveLesson(k,les,(pending.route+1)%APIS.length):{state:state,packet:pending};
+          });
         }
         return result;
       }):saveLesson(k,les);
