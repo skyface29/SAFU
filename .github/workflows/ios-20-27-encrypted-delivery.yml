@@ -75,9 +75,21 @@ jobs:
           test "$fingerprint" = F2424CC0E0E8B749B5EDAD0C6F988A58AF19D66E62A25842BE3C42B012B78DE5
           "$openssl" x509 -in "$tmp/recipient.crt" -noout -checkend 0 >/dev/null
 
-          command -v xcodegen || brew install --force-bottle xcodegen
+          # Pin the official Universal XcodeGen archive; no Intel bottle or installer needed.
+          curl --fail --silent --show-error --location --proto '=https' \
+            --connect-timeout 20 --max-time 120 --retry 2 --retry-max-time 240 \
+            --output "$tmp/xcodegen.zip" \
+            'https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip'
+          printf '%s  %s\n' 85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b "$tmp/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$tmp/xcodegen.zip" -d "$tmp/tools"
+          xg="$tmp/tools/xcodegen"
+          test -d "$xg/share/xcodegen/SettingPresets"
+          test -x "$xg/bin/xcodegen"
+          xcrun lipo "$xg/bin/xcodegen" -verify_arch x86_64
+          export PATH="$xg/bin:$PATH"
+          "$xg/bin/xcodegen" --version
           cd "$RUNNER_TEMP/arktika-source/SAFU"
-          xcodegen generate
+          "$xg/bin/xcodegen" generate
           xcodebuild -project SAFU.xcodeproj -scheme SAFU \
             -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
             SYMROOT="$tmp/build" CODE_SIGNING_ALLOWED=NO \
