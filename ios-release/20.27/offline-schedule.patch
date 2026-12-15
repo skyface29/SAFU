@@ -1,0 +1,435 @@
+--- a/Sources/ScheduleStore.swift
++++ b/Sources/ScheduleStore.swift
+@@ -1,6 +1,27 @@
+ import Foundation
+ import WidgetKit
+ 
++/// A successful but empty response isn't proof that an old timetable is up to date.
++enum ScheduleRefreshNotice {
++    case failed, empty, missingGroup
++
++    var title: String {
++        switch self {
++        case .failed: return "Не удалось обновить"
++        case .empty: return "Источник не прислал пары"
++        case .missingGroup: return "Группа не найдена"
++        }
++    }
++
++    var hint: String {
++        switch self {
++        case .failed: return "Проверь подключение и нажми «Повторить»."
++        case .empty: return "Проверь расписание позже. Пары на этот день пока не подтверждены."
++        case .missingGroup: return "Проверь номер группы и высшую школу в настройках расписания."
++        }
++    }
++}
++
+ final class ScheduleStore: ObservableObject {
+     @Published var data: ScheduleData {
+         didSet {
+@@ -27,6 +48,16 @@
+     }
+     @Published var syncing = false
+     @Published var syncMessage: String?
++    @Published private(set) var refreshNotice: ScheduleRefreshNotice?
++    private var emptyCheckedAt: Date?
++    private var sourceRevision = 0
++    private var teacherQuery = TeacherMode.isOn ? TeacherMode.query : nil
++
++    var savedScheduleCaption: String {
++        guard !data.ruzEvents.isEmpty else { return "На устройстве пока нет пар" }
++        guard let last = data.lastSync else { return "Показаны сохранённые пары" }
++        return "Данные от " + Fmt.formatter("dd.MM.yyyy, HH:mm").string(from: last)
++    }
+     /// Сбор расписания преподавателя по группам школы: 0…1, nil — не идёт
+     @Published var teacherProgress: Double?
+     /// Журнал изменений расписания из РУЗ
+@@ -77,10 +108,11 @@
+         snapshotCurrentWeek()
+         // память прошлых недель: если в основном хранилище чего-то не хватает — достаём из архива
+         let snapshot = data
++        let revision = sourceRevision
+         ScheduleStore.persistQueue.async { [weak self] in
+             let archived = snapshot.usesRuz ? RuzArchive.load(for: snapshot) : []
+             DispatchQueue.main.async { [weak self] in
+-                guard let self, self.data.usesRuz == snapshot.usesRuz,
++                guard let self, self.sourceRevision == revision, self.data.usesRuz == snapshot.usesRuz,
+                       self.data.ruzGroupNumber == snapshot.ruzGroupNumber,
+                       self.data.ruzInstitution == snapshot.ruzInstitution,
+                       self.data.ruzGroupID == snapshot.ruzGroupID else { return }
+@@ -137,10 +169,11 @@
+         let key = WeekKey.key(for: date)
+         guard !triedWeeks.contains(key) else { return }
+         triedWeeks.insert(key)
++        let revision = sourceRevision
+         loadingWeek = true
+-        defer { loadingWeek = false }
++        defer { if revision == sourceRevision { loadingWeek = false } }
+         let events = await RuzClient.loadWeek(groupID: data.ruzGroupID, monday: WeekKey.monday(of: date))
+-        guard !events.isEmpty else { return }
++        guard revision == sourceRevision, !Task.isCancelled, !events.isEmpty else { return }
+         var d = data
+         d.mergeRuz(events)
+         data = d
+@@ -149,21 +182,44 @@
+     /// Фоновая проверка могла обновить расписание и журнал замен, пока приложение спало
+     /// Расписание с диска (его могла обновить фоновая проверка). Читается и разбирается в фоне:
+     /// раньше это шло в главном потоке ровно в момент возвращения в приложение — и давало рывок
+-    func reloadFromDisk() {
++    func reloadFromDisk(restoringBackup: Bool = false) {
++        // A selected backup can be older or manual. Only use its own data.plist,
++        // never the widget's fallback snapshot if the backup lacks a timetable.
++        let backup = restoringBackup ? UserDefaults.standard.data(forKey: SharedSchedule.key) : nil
++        if restoringBackup {
++            guard backup != nil else { return }
++            persistWork?.cancel()
++            resetRefresh()
++        }
++        let revision = sourceRevision
+         let known = data.lastSync ?? .distantPast
+         DispatchQueue.global(qos: .userInitiated).async {
+-            var stored = SharedSchedule.load()
+-            guard let s = stored.lastSync, s > known else { return }
++            var stored: ScheduleData
++            if let backup {
++                guard let decoded = try? JSONDecoder().decode(ScheduleData.self, from: backup) else { return }
++                stored = decoded
++            } else {
++                stored = SharedSchedule.load()
++                guard let s = stored.lastSync, s > known else { return }
++            }
+             if stored.usesRuz { stored.restorePast(RuzArchive.load(for: stored)) }
+             var list: [ScheduleChange]?
+             if let raw = UserDefaults.standard.data(forKey: "schedule.changes") {
+                 list = try? JSONDecoder().decode([ScheduleChange].self, from: raw)
+             }
+-            DispatchQueue.main.async { [weak self] in
++            DispatchQueue.main.async { [weak self, stored, list] in
+                 // пока читали, расписание могло обновиться из РУЗ — тогда оно свежее
+-                guard let self, s > (self.data.lastSync ?? .distantPast) else { return }
++                guard let self, revision == self.sourceRevision else { return }
++                if restoringBackup {
++                    self.teacherQuery = TeacherMode.isOn ? TeacherMode.query : nil
++                } else {
++                    guard let s = stored.lastSync, s > (self.data.lastSync ?? .distantPast),
++                          Self.sameSource(self.data, as: stored) else { return }
++                }
++                self.resetRefresh()
+                 self.data = stored
+                 if let list { self.changes = list }
++                else if restoringBackup { self.changes = [] }
+                 self.unseenChanges = UserDefaults.standard.integer(forKey: "schedule.unseen")
+             }
+         }
+@@ -186,6 +242,9 @@
+         var res = try? await Mirror.load(number: d.ruzGroupNumber, institution: d.ruzInstitution, timeout: 15)
+         if res == nil, !d.ruzGroupID.isEmpty { res = try? await RuzClient.load(groupID: d.ruzGroupID) }
+         guard let r = res, !r.events.isEmpty else { return }
++        let current = SharedSchedule.load()
++        guard !Task.isCancelled, Self.sameSource(d, as: current), d.lastSync == current.lastSync else { return }
++        d = current
+         let before = ChangeDetector.upcoming(d)
+         d.mergeRuz(r.events)
+         let defaults = UserDefaults.standard
+@@ -265,36 +324,67 @@
+ 
+     // MARK: РУЗ
+ 
++    private static func sameSource(_ data: ScheduleData, as other: ScheduleData) -> Bool {
++        data.usesRuz == other.usesRuz && data.ruzInstitution == other.ruzInstitution
++            && data.ruzGroupNumber == other.ruzGroupNumber && data.ruzGroupID == other.ruzGroupID
++    }
++
++    // A previous group's response must neither merge its pairs nor dismiss a new request.
++    private func resetRefresh() {
++        sourceRevision += 1
++        syncing = false
++        teacherProgress = nil
++        loadingWeek = false
++        triedWeeks.removeAll()
++        emptyCheckedAt = nil
++        refreshNotice = nil
++        syncMessage = nil
++    }
++
+     func connectRuz(number: String, institution: Int, id: String = "") {
++        resetRefresh()
+         var d = data
+         let newNumber = number.trimmingCharacters(in: .whitespaces)
+         // другая группа — её пары не смешиваем со старой памятью
+-        if !d.ruzGroupNumber.isEmpty && d.ruzGroupNumber != newNumber { d.ruzEvents = [] }
++        let changed = teacherQuery != nil || d.ruzGroupNumber != newNumber || d.ruzInstitution != institution
++            || (id != d.ruzGroupID && (newNumber.isEmpty || (!id.isEmpty && !d.ruzGroupID.isEmpty)))
++        if changed {
++            d.ruzEvents = []
++            d.lastSync = nil
++            d.syncInfo = ""
++        }
++        teacherQuery = nil
+         d.source = 1
+         d.ruzGroupNumber = newNumber
+         d.ruzInstitution = institution
+-        if d.ruzGroupID != id { d.ruzGroupID = id }
+-        d.lastSync = nil
++        d.ruzGroupID = changed && id == d.ruzGroupID ? "" : id
+         data = d
+     }
+ 
+     /// Преподаватель: своя школа, без группы — пары соберёт sync()
+     func connectTeacher(institution: Int) {
++        resetRefresh()
+         var d = data
+-        if d.ruzInstitution != institution || !d.ruzGroupNumber.isEmpty { d.ruzEvents = [] }
++        if d.ruzInstitution != institution || !d.ruzGroupNumber.isEmpty || teacherQuery != TeacherMode.query {
++            d.ruzEvents = []
++            d.lastSync = nil
++            d.syncInfo = ""
++        }
++        teacherQuery = TeacherMode.query
+         d.source = 1
+         d.ruzGroupNumber = ""
+         d.ruzGroupID = ""
+         d.ruzInstitution = institution
+-        d.lastSync = nil
+         data = d
+     }
+ 
+     func useManual() {
++        resetRefresh()
+         data.source = 0
+     }
+ 
+     func clearRuzCache() {
++        resetRefresh()
+         RuzArchive.remove(for: data)      // «Очистить память» — по просьбе, значит и архив тоже
+         var d = data
+         d.ruzEvents = []
+@@ -318,60 +408,84 @@
+ 
+     @MainActor
+     func sync(force: Bool = false) async {
+-        guard data.usesRuz, !syncing else { return }
+-        if !force, let last = data.lastSync, Date().timeIntervalSince(last) < 20 * 60 { return }
++        guard data.usesRuz, !syncing, !Task.isCancelled else { return }
++        // Throttle empty responses, without pretending that cached pairs were refreshed.
++        let teacher = TeacherMode.isOn
++        let interval: TimeInterval = teacher ? 3 * 3600 : 20 * 60
++        if !force, let last = emptyCheckedAt ?? data.lastSync, Date().timeIntervalSince(last) < interval { return }
++        let revision = sourceRevision
++        syncing = true
++        defer {
++            if revision == sourceRevision {
++                teacherProgress = nil
++                syncing = false
++            }
++        }
+         // преподаватель: пары собираются из расписаний всех групп школы — это дольше, поэтому не чаще раза в 3 часа
+-        if TeacherMode.isOn {
+-            if !force, let last = data.lastSync, Date().timeIntervalSince(last) < 3 * 3600 { return }
+-            syncing = true
+-            defer { syncing = false }
++        if teacher {
+             do {
+                 let r = try await TeacherMode.scan(institution: data.ruzInstitution, query: TeacherMode.query, force: force) { done, total in
++                    guard self.sourceRevision == revision else { return }
+                     self.teacherProgress = total > 0 ? Double(done) / Double(total) : 0
+                 }
+-                teacherProgress = nil
++                guard revision == sourceRevision, !Task.isCancelled else { return }
++                guard !r.events.isEmpty else {
++                    emptyCheckedAt = Date()
++                    refreshNotice = .empty
++                    syncMessage = "В РУЗ не нашлось пар преподавателя «\(TeacherMode.query)»"
++                    return
++                }
+                 var d = data
+-                if !r.events.isEmpty { d.mergeRuz(r.events) }
++                d.mergeRuz(r.events)
+                 d.lastSync = Date()
+-                d.syncInfo = r.events.isEmpty
+-                    ? "В РУЗ не нашлось пар преподавателя «\(TeacherMode.query)»"
+-                    : "Пар: \(r.events.count) · групп: \(r.groups.count)"
++                d.syncInfo = "Пар: \(r.events.count) · групп: \(r.groups.count)"
++                emptyCheckedAt = nil
++                refreshNotice = nil
+                 data = d
+                 syncMessage = d.syncInfo
+             } catch {
+-                teacherProgress = nil
+-                syncMessage = (error.localizedDescription.isEmpty ? "Нет связи с РУЗ" : error.localizedDescription)
+-                    + ", показываю сохранённое расписание"
++                guard revision == sourceRevision, !Task.isCancelled else { return }
++                refreshNotice = .failed
++                syncMessage = "Не удалось обновить расписание преподавателя."
+             }
+             return
+         }
+-        syncing = true
+-        defer { syncing = false }
+         do {
+             // сначала зеркало arktika-app.ru: один лёгкий файл группы, там же колледжи; нет группы — РУЗ, как раньше
+             var id = data.ruzGroupID
+             let fromMirror = try await Mirror.load(number: data.ruzGroupNumber, institution: data.ruzInstitution)
++            guard revision == sourceRevision, !Task.isCancelled else { return }
+             if fromMirror == nil && id.isEmpty {
+                 guard !data.ruzGroupNumber.isEmpty,
+                       let found = try await RuzClient.findGroupID(number: data.ruzGroupNumber,
+                                                                   institution: data.ruzInstitution) else {
++                    guard revision == sourceRevision, !Task.isCancelled else { return }
++                    refreshNotice = .missingGroup
+                     syncMessage = "Группа \(data.ruzGroupNumber) не найдена в РУЗ. Открой РУЗ, найди свою группу и нажми «Сделать моим расписанием»."
+-                    data.syncInfo = syncMessage ?? ""
+                     return
+                 }
++                guard revision == sourceRevision, !Task.isCancelled else { return }
+                 id = found
+             }
+             let r: RuzResult
+             if let fromMirror { r = fromMirror } else { r = try await RuzClient.load(groupID: id) }
++            guard revision == sourceRevision, !Task.isCancelled else { return }
++            guard !r.events.isEmpty else {
++                if data.ruzGroupID != id { data.ruzGroupID = id }
++                emptyCheckedAt = Date()
++                refreshNotice = .empty
++                syncMessage = r.notice ?? "РУЗ не вернул пар на ближайшие недели"
++                return
++            }
+             var d = data
+             let before = ChangeDetector.upcoming(data)
+             d.ruzGroupID = id
+-            if !r.events.isEmpty { d.mergeRuz(r.events) }
++            d.mergeRuz(r.events)
+             // сравниваем с тем, что было, и сообщаем об изменениях
+             // сравниваем, только если источник тот же (страница РУЗ и iCal по-разному пишут аудитории)
+             let lastMethod = UserDefaults.standard.string(forKey: "ruz.lastMethod")
+             UserDefaults.standard.set(r.method, forKey: "ruz.lastMethod")
+-            if !before.isEmpty && !r.events.isEmpty && lastMethod == r.method {
++            if !before.isEmpty && lastMethod == r.method {
+                 let found = ChangeDetector.diff(before: before, after: ChangeDetector.upcoming(d))
+                 if !found.isEmpty {
+                     changes = Array((found + changes).prefix(50))
+@@ -380,15 +494,17 @@
+                 }
+             }
+             d.lastSync = Date()
+-            d.syncInfo = r.events.isEmpty
+-                ? (r.notice ?? "РУЗ не вернул пар на ближайшие недели")
+-                : "Загружено пар: \(r.events.count) · \(r.method)"
++            d.syncInfo = "Загружено пар: \(r.events.count) · \(r.method)"
++            emptyCheckedAt = nil
++            refreshNotice = nil
+             data = d
+             syncMessage = d.syncInfo
+         } catch {
++            guard revision == sourceRevision, !Task.isCancelled else { return }
++            refreshNotice = .failed
+             syncMessage = Mirror.mirrorOnly(data.ruzInstitution)
+-                ? "Нет связи с расписанием колледжа, показываю сохранённое"
+-                : "Нет связи с РУЗ, показываю сохранённое расписание"
++                ? "Не удалось обновить расписание колледжа."
++                : "Не удалось обновить расписание из РУЗ."
+         }
+     }
+ }
+--- a/Sources/ScheduleView.swift
++++ b/Sources/ScheduleView.swift
+@@ -468,25 +468,46 @@
+     private var syncChip: some View {
+         Button { Task { await schedule.sync(force: true) } } label: {
+             HStack(spacing: 8) {
+-                SpinningIcon(spinning: schedule.syncing)
+-                    .font(.caption.weight(.bold))
+-                    .foregroundStyle(Color.brand)
+-                Text(schedule.syncing ? "Обновляю из РУЗ…" : schedule.lastSyncText.capitalizedFirst)
+-                    .font(.caption.weight(.semibold))
+-                    .foregroundStyle(.primary)
+-                if !schedule.data.syncInfo.isEmpty && !schedule.syncing {
+-                    Text("· " + schedule.data.syncInfo)
+-                        .font(.caption)
+-                        .foregroundStyle(.secondary)
+-                        .lineLimit(1)
++                if !schedule.syncing, let notice = schedule.refreshNotice {
++                    VStack(alignment: .leading, spacing: 3) {
++                        Text(notice.title)
++                            .font(.caption.weight(.semibold))
++                            .foregroundStyle(.primary)
++                        Text(schedule.savedScheduleCaption)
++                            .font(.caption)
++                            .foregroundStyle(.secondary)
++                    }
++                    .fixedSize(horizontal: false, vertical: true)
++                    Spacer(minLength: 0)
++                    Label("Повторить", systemImage: "arrow.clockwise")
++                        .font(.caption.weight(.semibold))
++                        .foregroundStyle(Color.brand)
++                        .fixedSize(horizontal: false, vertical: true)
++                } else {
++                    SpinningIcon(spinning: schedule.syncing)
++                        .font(.caption.weight(.bold))
++                        .foregroundStyle(Color.brand)
++                    Text(schedule.syncing ? "Обновляю расписание…" : schedule.lastSyncText.capitalizedFirst)
++                        .font(.caption.weight(.semibold))
++                        .foregroundStyle(.primary)
++                    if !schedule.data.syncInfo.isEmpty && !schedule.syncing {
++                        Text("· " + schedule.data.syncInfo)
++                            .font(.caption)
++                            .foregroundStyle(.secondary)
++                            .lineLimit(1)
++                    }
++                    Spacer(minLength: 0)
+                 }
+-                Spacer(minLength: 0)
+             }
+             .padding(.horizontal, 14)
+             .padding(.vertical, 10)
++            .frame(minHeight: 44)
+             .glass(16, interactive: true)
+         }
+         .buttonStyle(PressableStyle())
++        .disabled(schedule.syncing)
++        .accessibilityIdentifier("schedule.refresh")
++        .accessibilityHint("Обновить расписание")
+         .animation(.easeInOut(duration: 0.25), value: schedule.syncing)
+     }
+ 
+@@ -646,9 +667,16 @@
+         if blocks.isEmpty {
+             let busy = schedule.syncing || schedule.loadingWeek
+             if allRows.isEmpty {
+-                EmptyState(icon: busy ? "arrow.triangle.2.circlepath" : (isPastUnknown ? "clock.badge.questionmark" : "sun.max.fill"),
+-                           title: busy ? "Ищу в РУЗ…" : (isPastUnknown ? "Эта неделя не сохранена" : "Пар нет"),
+-                           text: emptyText)
++                if busy {
++                    EmptyState(icon: "arrow.triangle.2.circlepath", title: "Проверяю расписание…",
++                               text: "Ищу пары на этот день.")
++                } else if isPastUnknown {
++                    EmptyState(icon: "clock.badge.questionmark", title: "Эта неделя не сохранена", text: emptyText)
++                } else if schedule.data.usesRuz, let notice = schedule.refreshNotice {
++                    EmptyState(icon: "calendar", title: "Нет данных на этот день", text: notice.hint)
++                } else {
++                    EmptyState(icon: "sun.max.fill", title: "Пар нет", text: emptyText)
++                }
+             } else {
+                 VStack(spacing: 8) {
+                     EmptyState(icon: "person.2", title: "У твоей подгруппы пар нет",
+@@ -1606,7 +1634,7 @@
+                     } header: {
+                         Text("РУЗ")
+                     } footer: {
+-                        Text("\(schedule.lastSyncText.capitalizedFirst). \(schedule.data.syncInfo) В памяти: \(schedule.data.ruzEvents.count) пар, \(schedule.rememberedWeeks) нед. Если группа не находится, открой РУЗ на главной, найди свою группу и нажми «Сделать моим расписанием».")
++                        Text("\(schedule.lastSyncText.capitalizedFirst). \(schedule.syncMessage ?? schedule.data.syncInfo) В памяти: \(schedule.data.ruzEvents.count) пар, \(schedule.rememberedWeeks) нед. Если группа не находится, открой РУЗ на главной, найди свою группу и нажми «Сделать моим расписанием».")
+                     }
+ 
+                     Section {
+--- a/Sources/Registration.swift
++++ b/Sources/Registration.swift
+@@ -487,7 +487,7 @@
+                 restoring = nil
+                 switch result {
+                 case .success(let n):
+-                    schedule.reloadFromDisk()
++                    schedule.reloadFromDisk(restoringBackup: true)
+                     schedule.refreshSideEffects()
+                     restoreDone = "Вернулись настройки, расписание и файлы (\(n)). Для полного применения закрой приложение смахиванием и открой снова."
+                     Haptics.success()

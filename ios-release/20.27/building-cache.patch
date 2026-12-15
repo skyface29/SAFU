@@ -1,0 +1,10 @@
+--- a/Shared/Schedule.swift
++++ b/Shared/Schedule.swift
+@@ -537,6 +537,7 @@
+         h.combine(d.lastSync)
+         h.combine(d.ruzEvents.count)
+         d.ruzEvents.withUnsafeBufferPointer { h.combine(Int(bitPattern: $0.baseAddress)) }
++        h.combine(d.buildings)
+         h.combine(d.lessons)
+         h.combine(d.teacherPrefs)
+         h.combine(d.history.count)

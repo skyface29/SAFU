@@ -1,0 +1,66 @@
+--- a/Sources/ScheduleView.swift
++++ b/Sources/ScheduleView.swift
+@@ -1667,9 +1667,9 @@
+     var onHomework: ((LessonSlot) -> Void)? = nil
+     /// Сколько невыполненных ДЗ по предмету (для счётчика на кнопке)
+     var homeworkCount: ((String) -> Int)? = nil
+-    /// Листание свайпом: nil — текущая/следующая пара, иначе начало выбранной пары
+-    /// (запоминаем саму пару, а не сдвиг: иначе с концом пары выбранная карточка «уезжала» на соседнюю)
+-    @State private var picked: Date?
++    /// nil: текущая/следующая пара. У одновременных занятий начало совпадает,
++    /// а UUID урока меняется при обновлении РУЗ. Используем тот же ключ, что и у карточек подгрупп.
++    @State private var picked: String?
+     /// Где на карточке ряд кнопок и файлов: его листают пальцем, и пара при этом перелистываться не должна
+     @State private var stripFrame: CGRect = .zero
+     /// Счётчик ДЗ на кнопке: правка домашки обновляет только эту карточку, а не всю главную
+@@ -1682,21 +1682,36 @@
+     }
+ 
+     /// Пары за неделю назад и вперёд и индекс «главной» (идёт сейчас или ближайшая)
+-    private func around(_ now: Date) -> (all: [LessonSlot], base: Int) {
+-        let all = ScheduleQuery.slots(data, from: -7, days: 15).sorted { $0.start < $1.start }
+-        let base = all.firstIndex { $0.end > now } ?? all.count
++    private func around(_ now: Date) -> (all: [(id: String, slot: LessonSlot)], base: Int) {
++        let cal = Calendar.current
++        guard let start = cal.date(byAdding: .day, value: -7, to: cal.startOfDay(for: now)) else {
++            return ([], 0)
++        }
++        // Диапазон уже отсортирован по дням и времени. Сохраняем порядок
++        // одновременных занятий и пропускаем точные повторы из РУЗ.
++        let slots = ScheduleCache.shared.range(from: start, days: 15, data: data)
++        var seen = Set<String>()
++        let all = slots.compactMap { slot -> (id: String, slot: LessonSlot)? in
++            let id = Subgroups.displaySlotID(slot)
++            guard seen.insert(id).inserted else { return nil }
++            return (id, slot)
++        }
++        // При наложении пар первая незавершённая не обязательно видна на главной.
++        let live = ScheduleEngine.nowAndNext(at: now, data: data)
++        let liveID = (live.current ?? live.next).map(Subgroups.displaySlotID)
++        let base = all.firstIndex { $0.id == liveID } ?? all.count
+         return (all, base)
+     }
+ 
+     private func step(_ d: Int) {
+         let a = around(Date())
+-        let cur = picked.flatMap { p in a.all.firstIndex { $0.start == p } } ?? a.base
++        let cur = picked.flatMap { p in a.all.firstIndex { $0.id == p } } ?? a.base
+         let target = cur + d
+         // дальше краёв не листаем (раньше «Дальше» после последней пары уводило назад)
+         guard a.all.indices.contains(target) else { return }
+         Haptics.tap()
+         withAnimation(.spring(response: 0.32, dampingFraction: 0.85)) {
+-            picked = target == a.base ? nil : a.all[target].start
++            picked = target == a.base ? nil : a.all[target].id
+         }
+     }
+ 
+@@ -1761,7 +1776,7 @@
+     @ViewBuilder
+     private func browsed(now: Date) -> some View {
+         let a = around(now)
+-        if let s = a.all.first(where: { $0.start == picked }) {
++        if let s = a.all.first(where: { $0.id == picked })?.slot {
+             let past = s.end <= now
+             let color = SubjectColor.color(for: s.lesson.subject)
+             HStack(alignment: .top) {

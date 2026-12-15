@@ -1,0 +1,116 @@
+--- a/Shared/Schedule.swift
++++ b/Shared/Schedule.swift
+@@ -76,6 +76,10 @@
+     private var subgroupChoicesByGroup: [String: [String: String]] = [:]
+ 
+     private var subgroupScope: String { "\(ruzInstitution):" + Subgroups.key(ruzGroupNumber.isEmpty ? ruzGroupID : ruzGroupNumber) }
++
++    var hasSelectedSubgroups: Bool {
++        usesRuz && subgroupChoicesByGroup[subgroupScope]?.isEmpty == false
++    }
+ 
+     func subgroupChoice(for subject: String) -> String? {
+         subgroupChoicesByGroup[subgroupScope]?[Subgroups.key(subject)]
+--- a/Sources/ScheduleView.swift
++++ b/Sources/ScheduleView.swift
+@@ -1689,7 +1689,13 @@
+         }
+         // Диапазон уже отсортирован по дням и времени. Сохраняем порядок
+         // одновременных занятий и пропускаем точные повторы из РУЗ.
+-        let slots = ScheduleCache.shared.range(from: start, days: 15, data: data)
++        let slots: [LessonSlot]
++        if data.hasSelectedSubgroups {
++            slots = (0..<15).compactMap { cal.date(byAdding: .day, value: $0, to: start) }
++                .flatMap { homeSlots(on: $0) }
++        } else {
++            slots = ScheduleCache.shared.range(from: start, days: 15, data: data)
++        }
+         var seen = Set<String>()
+         let all = slots.compactMap { slot -> (id: String, slot: LessonSlot)? in
+             let id = Subgroups.displaySlotID(slot)
+@@ -1697,10 +1703,53 @@
+             return (id, slot)
+         }
+         // При наложении пар первая незавершённая не обязательно видна на главной.
+-        let live = ScheduleEngine.nowAndNext(at: now, data: data)
++        let live = homeLive(at: now)
+         let liveID = (live.current ?? live.next).map(Subgroups.displaySlotID)
+         let base = all.firstIndex { $0.id == liveID } ?? all.count
+         return (all, base)
++    }
++
++    // Только главная: явный выбор важнее старых настроек. Список «Пары»,
++    // виджет и Live Activity продолжают пользоваться своими правилами.
++    private func homeSlots(on day: Date) -> [LessonSlot] {
++        let normal = ScheduleEngine.slots(on: day, data: data)
++        guard data.hasSelectedSubgroups else { return normal }
++        let raw = ScheduleCache.shared.rawSlots(on: Calendar.current.startOfDay(for: day), data: data)
++        var result = normal.filter { data.subgroupChoice(for: $0.lesson.subject) == nil }
++        for slot in raw {
++            guard let saved = data.subgroupChoice(for: slot.lesson.subject) else { continue }
++            if Subgroups.isLecture(slot.lesson.kind) || Subgroups.key(slot.lesson.teacher) == Subgroups.key(saved) {
++                result.append(slot)
++            }
++        }
++        return result.sorted { $0.start < $1.start }
++    }
++
++    private func homeLive(at now: Date) -> (current: LessonSlot?, next: LessonSlot?) {
++        guard data.hasSelectedSubgroups else { return ScheduleEngine.nowAndNext(at: now, data: data) }
++        let cal = Calendar.current
++        let today = cal.startOfDay(for: now)
++        var current: LessonSlot?
++        for offset in 0..<8 {
++            guard let day = cal.date(byAdding: .day, value: offset, to: today) else { continue }
++            for slot in homeSlots(on: day) {
++                if slot.start > now { return (current, slot) }
++                if slot.end > now { current = slot }
++            }
++        }
++        return (current, nil)
++    }
++
++    private func hasRoomConflict(_ slot: LessonSlot) -> Bool {
++        guard data.hasSelectedSubgroups, !Subgroups.isLecture(slot.lesson.kind),
++              data.subgroupChoice(for: slot.lesson.subject) != nil else { return false }
++        let subject = Subgroups.key(slot.lesson.subject)
++        return homeSlots(on: slot.start).contains {
++            $0.start == slot.start && !Subgroups.isLecture($0.lesson.kind) &&
++            Subgroups.key($0.lesson.subject) == subject &&
++            (Subgroups.key($0.lesson.room) != Subgroups.key(slot.lesson.room) ||
++             Subgroups.key($0.address) != Subgroups.key(slot.address))
++        }
+     }
+ 
+     private func step(_ d: Int) {
+@@ -1812,7 +1861,7 @@
+ 
+     @ViewBuilder
+     private func live(now: Date) -> some View {
+-        let r = ScheduleEngine.nowAndNext(at: now, data: data)
++        let r = homeLive(at: now)
+             if let c = r.current {
+                 HStack(alignment: .center, spacing: 14) {
+                     VStack(alignment: .leading, spacing: 6) {
+@@ -1853,7 +1902,7 @@
+                 actions(n, photo: false)
+             } else {
+                 header("ПАРЫ", live: false, color: .brand)
+-                Text("На ближайшую неделю пар нет")
++                Text(data.hasSelectedSubgroups ? "По твоему выбору пар нет. Проверь преподавателя в «Парах»." : "На ближайшую неделю пар нет")
+                     .font(.subheadline)
+                     .foregroundStyle(.secondary)
+             }
+@@ -1899,7 +1948,11 @@
+ 
+     @ViewBuilder
+     private func placeButton(_ s: LessonSlot) -> some View {
+-        if !s.lesson.room.isEmpty || !s.address.isEmpty {
++        if hasRoomConflict(s) {
++            Label("Несколько аудиторий. Уточни в «Парах».", systemImage: "questionmark.circle")
++                .font(.subheadline)
++                .foregroundStyle(.secondary)
++        } else if !s.lesson.room.isEmpty || !s.address.isEmpty {
+             Button {
+                 if let onPlace { onPlace(s) } else { onMap(s.address) }
+             } label: {

@@ -1,0 +1,13 @@
+--- a/project.yml
++++ b/project.yml
+@@ -14,8 +14,8 @@
+ settings:
+   base:
+     SWIFT_VERSION: "5.0"
+-    MARKETING_VERSION: "20.26"
+-    CURRENT_PROJECT_VERSION: "177"
++    MARKETING_VERSION: "20.27"
++    CURRENT_PROJECT_VERSION: "178"
+     TARGETED_DEVICE_FAMILY: "1"
+     # скорость и размер: весь модуль оптимизируется целиком, неиспользуемый код вырезается
+     SWIFT_COMPILATION_MODE: wholemodule

@@ -1,0 +1,290 @@
+--- a/Sources/ScheduleView.swift
++++ b/Sources/ScheduleView.swift
+@@ -429,6 +429,16 @@
+         share = ShareItem(items: [ScheduleShare.text(span, data: schedule.data)])
+     }
+ 
++    private func shareLessonButton(_ slot: LessonSlot) -> some View {
++        Button {
++            Haptics.tap()
++            share = ShareItem(items: [ScheduleShare.lessonText(slot)])
++        } label: {
++            Label("Поделиться парой", systemImage: "square.and.arrow.up")
++        }
++        .accessibilityIdentifier("schedule.shareLesson")
++    }
++
+     private func menu(_ subgroupRows: [SubgroupRow]) -> some View {
+         Menu {
+             if schedule.data.usesRuz {
+@@ -697,6 +707,7 @@
+                 detail = slot
+             }
+             .contextMenu {
++                shareLessonButton(slot)
+                 if !schedule.data.usesRuz {
+                     Button { editing = slot.lesson } label: { Label("Изменить", systemImage: "pencil") }
+                 }
+@@ -841,6 +852,7 @@
+         .contextMenu {
+             if isMine {
+                 Button { detail = slot } label: { Label("Открыть пару", systemImage: "info.circle") }
++                shareLessonButton(slot)
+                 if !slot.address.isEmpty {
+                     Button { openMap(slot.address) } label: { Label("Открыть карту", systemImage: "map") }
+                 }
+@@ -897,6 +909,7 @@
+         .buttonStyle(.plain)
+         .contextMenu {
+             Button { detail = slot } label: { Label("Открыть пару", systemImage: "info.circle") }
++            shareLessonButton(slot)
+             if !slot.address.isEmpty {
+                 Button { openMap(slot.address) } label: { Label("Открыть карту", systemImage: "map") }
+             }
+@@ -1476,6 +1489,12 @@
+             .navigationTitle("Пара")
+             .navigationBarTitleDisplayMode(.inline)
+             .toolbar {
++                ToolbarItem(placement: .topBarLeading) {
++                    ShareLink(item: ScheduleShare.lessonText(slot)) {
++                        Label("Поделиться парой", systemImage: "square.and.arrow.up")
++                    }
++                    .accessibilityIdentifier("schedule.detail.shareLesson")
++                }
+                 ToolbarItem(placement: .confirmationAction) {
+                     Button("Готово") { dismiss() }
+                 }
+--- a/Sources/ScheduleShare.swift
++++ b/Sources/ScheduleShare.swift
+@@ -22,31 +22,40 @@
+ struct ShareDay: Identifiable {
+     let date: Date
+     let slots: [LessonSlot]
++    let filtered: Bool
++    let usesRuz: Bool
+     var id: Date { date }
++    var periodCount: Int { Set(slots.map(\.start)).count }
+ }
+ 
+ enum ScheduleShare {
+-    /// Дни для карточки. В неделе пн–пт всегда, суббота — только если в неё есть пары
++    /// В неделе пн–пт всегда; суббота также видна, если пары скрыты фильтром.
+     static func days(_ span: ScheduleSpan, data: ScheduleData) -> [ShareDay] {
+         let cal = Calendar.current
+         switch span {
+         case .day(let d):
+-            let day = cal.startOfDay(for: d)
+-            return [ShareDay(date: day, slots: sorted(ScheduleEngine.slots(on: day, data: data)))]
++            return [shareDay(cal.startOfDay(for: d), data: data)]
+         case .week(let any):
+             let monday = WeekKey.monday(of: any)
+             var out: [ShareDay] = []
+             for i in 0..<6 {
+                 guard let d = cal.date(byAdding: .day, value: i, to: monday) else { continue }
+-                let slots = sorted(ScheduleEngine.slots(on: d, data: data))
+-                if i == 5 && slots.isEmpty { continue }
+-                out.append(ShareDay(date: d, slots: slots))
++                let day = shareDay(d, data: data)
++                if i == 5 && day.slots.isEmpty && !day.filtered { continue }
++                out.append(day)
+             }
+             return out
+         }
+     }
+ 
+-    private static func sorted(_ s: [LessonSlot]) -> [LessonSlot] { s.sorted { $0.start < $1.start } }
++    // Use the same selection as the cards, not the legacy default teacher.
++    private static func shareDay(_ date: Date, data: ScheduleData) -> ShareDay {
++        let rows = ScheduleEngine.subgroupRows(on: date, data: data)
++        let blocks = Subgroups.scheduleBlocks(rows, mode: data.subgroupMode)
++        let slots = blocks.flatMap(\.allRows).map(\.slot).sorted { $0.start < $1.start }
++        let filtered = data.subgroupMode == .onlyMine && rows.contains { $0.state == .other }
++        return ShareDay(date: date, slots: slots, filtered: filtered, usesRuz: data.usesRuz)
++    }
+ 
+     /// Номер группы: из РУЗ, а если расписание своё — из профиля
+     static func group(_ data: ScheduleData) -> String {
+@@ -89,20 +98,27 @@
+         return "\(full.string(from: a)) – \(full.string(from: b))"
+     }
+ 
++    // An empty RUZ cache is not proof of a free day.
++    static func emptyMessage(_ days: [ShareDay]) -> String {
++        if days.contains(where: { $0.filtered }) { return "Нет пар по фильтру" }
++        return days.first?.usesRuz == true ? "Нет данных о парах" : "Пар нет"
++    }
++
+     static func pairs(_ n: Int) -> String { "\(n) \(HWText.plural(n, "пара", "пары", "пар"))" }
+ 
+     /// «4 пары · 8:20 – 16:05» или «18 пар · 5 учебных дней»
+     static func summary(_ span: ScheduleSpan, days: [ShareDay]) -> String {
++        let count = days.reduce(0) { $0 + $1.periodCount }
+         let all = days.flatMap(\.slots)
+         guard !all.isEmpty,
+               let start = all.map(\.start).min(),
+-              let end = all.map(\.end).max() else { return "Пар нет" }
++              let end = all.map(\.end).max() else { return emptyMessage(days) }
+         switch span {
+         case .day:
+-            return "\(pairs(all.count)) · \(hmString(start)) – \(hmString(end))"
++            return "\(pairs(count)) · \(hmString(start)) – \(hmString(end))"
+         case .week:
+             let busy = days.filter { !$0.slots.isEmpty }.count
+-            return "\(pairs(all.count)) · \(busy) \(HWText.plural(busy, "учебный день", "учебных дня", "учебных дней"))"
++            return "\(pairs(count)) · \(busy) \(HWText.plural(busy, "учебный день", "учебных дня", "учебных дней"))"
+         }
+     }
+ 
+@@ -145,32 +161,42 @@
+ 
+     // MARK: текстом
+ 
+-    private static func line(_ s: LessonSlot) -> String {
++    // A single lesson never needs the profile, group number, notes or homework.
++    static func lessonText(_ slot: LessonSlot) -> String {
++        let date = Fmt.formatter("EEEE, d MMMM yyyy").string(from: slot.start).capitalizedFirst
++        return ([date] + lessonLines(slot)).joined(separator: "\n")
++    }
++
++    private static func lessonLines(_ s: LessonSlot) -> [String] {
+         let kind = KindStyle.of(s.lesson.kind).label.lowercased()
+         let place = [room(s), address(s)].filter { !$0.isEmpty }.joined(separator: ", ")
+-        var out = "\(hmString(s.start))–\(hmString(s.end)) \(s.lesson.subject) (\(kind))"
+-        if !place.isEmpty { out += " — \(place)" }
+-        let t = teacher(s.lesson.teacher)
+-        if !t.isEmpty { out += ", \(t)" }
+-        return out
++        let time = "\(hmString(s.start))–\(hmString(s.end))"
++        let when = [s.pairCaption, time].compactMap { $0 }.joined(separator: " · ")
++        return [when, "\(s.lesson.subject) (\(kind))", place, teacher(s.lesson.teacher)]
++            .filter { !$0.isEmpty }
++    }
++
++    private static func line(_ s: LessonSlot) -> String {
++        lessonLines(s).joined(separator: " · ")
+     }
+ 
+     static func text(_ span: ScheduleSpan, data: ScheduleData) -> String {
+         let list = Self.days(span, data: data)
+-        let g = Self.group(data)
++        let g = [Self.group(data), list.contains(where: { $0.filtered }) ? "фильтр по подгруппам" : ""]
++            .filter { !$0.isEmpty }.joined(separator: " · ")
+         var lines: [String] = []
+         switch span {
+         case .day(let d):
+             lines.append("📅 \(Fmt.formatter("EEEE, d MMMM").string(from: d).capitalizedFirst)" + (g.isEmpty ? "" : " · \(g)"))
+             let slots = list.first?.slots ?? []
+-            if slots.isEmpty { lines.append("Пар нет 🎉") }
+-            for (i, s) in slots.enumerated() { lines.append("\(i + 1). \(line(s))") }
++            if slots.isEmpty { lines.append(emptyMessage(list)) }
++            lines.append(contentsOf: slots.map(line))
+         case .week:
+             lines.append("📅 Пары на неделю: \(title(span, days: list))" + (g.isEmpty ? "" : " · \(g)"))
+             for d in list {
+                 lines.append("")
+                 lines.append("▫️ \(Fmt.formatter("EEEE, d MMMM").string(from: d.date).capitalizedFirst)")
+-                if d.slots.isEmpty { lines.append("пар нет") }
++                if d.slots.isEmpty { lines.append(emptyMessage([d])) }
+                 for s in d.slots { lines.append(line(s)) }
+             }
+         }
+@@ -254,6 +280,11 @@
+             .font(.system(size: 11, weight: .heavy))
+             .foregroundStyle(.white.opacity(0.9))
+ 
++            if days.contains(where: { $0.filtered }) {
++                Text("Фильтр по подгруппам")
++                    .font(.system(size: 13, weight: .semibold))
++                    .foregroundStyle(.white)
++            }
+             Text(ScheduleShare.title(span, days: days))
+                 .font(.system(size: 24, weight: .bold, design: .rounded))
+                 .foregroundStyle(.white)
+@@ -278,10 +309,10 @@
+     private var dayContent: some View {
+         let slots = days.first?.slots ?? []
+         if slots.isEmpty {
+-            restNote("Пар нет — отдыхаем 🎉")
++            restNote(ScheduleShare.emptyMessage(days))
+         } else {
+             VStack(alignment: .leading, spacing: 10) {
+-                ForEach(Array(slots.enumerated()), id: \.element.key) { i, s in
++                ForEach(Array(slots.enumerated()), id: \.offset) { i, s in
+                     if i > 0, let gap = ScheduleShare.window(after: slots[i - 1], before: s) {
+                         gapRow(gap)
+                     }
+@@ -296,7 +327,6 @@
+         let room = ScheduleShare.room(s)
+         let address = ScheduleShare.address(s)
+         let teacher = ScheduleShare.teacher(s.lesson.teacher)
+-        let note = s.note.trimmingCharacters(in: .whitespacesAndNewlines)
+         return HStack(alignment: .top, spacing: 12) {
+             VStack(alignment: .leading, spacing: 1) {
+                 Text(hmString(s.start))
+@@ -327,12 +357,6 @@
+                 if !teacher.isEmpty {
+                     detail("person", teacher)
+                 }
+-                if !note.isEmpty && note.count <= 80 {
+-                    Text(note)
+-                        .font(.system(size: 12).italic())
+-                        .foregroundStyle(muted)
+-                        .fixedSize(horizontal: false, vertical: true)
+-                }
+             }
+             .padding(.leading, 12)
+             .overlay(alignment: .leading) {
+@@ -381,7 +405,7 @@
+     @ViewBuilder
+     private var weekContent: some View {
+         if days.allSatisfy({ $0.slots.isEmpty }) {
+-            restNote("На этой неделе пар нет 🎉")
++            restNote(ScheduleShare.emptyMessage(days))
+         } else {
+             VStack(alignment: .leading, spacing: 12) {
+                 ForEach(Array(days.enumerated()), id: \.element.id) { i, d in
+@@ -394,6 +418,7 @@
+ 
+     private func weekDay(_ d: ShareDay) -> some View {
+         let today = Calendar.current.isDateInToday(d.date)
++        let simultaneous = Dictionary(grouping: d.slots, by: \.start)
+         return VStack(alignment: .leading, spacing: 7) {
+             HStack(alignment: .firstTextBaseline, spacing: 6) {
+                 Text(Fmt.formatter("EEEE").string(from: d.date).capitalizedFirst)
+@@ -403,15 +428,17 @@
+                     .font(.system(size: 12, weight: .semibold))
+                     .foregroundStyle(muted)
+                 Spacer()
+-                Text(d.slots.isEmpty ? "пар нет" : ScheduleShare.pairs(d.slots.count))
++                Text(d.slots.isEmpty ? ScheduleShare.emptyMessage([d]) : ScheduleShare.pairs(d.periodCount))
+                     .font(.system(size: 11, weight: .bold))
+                     .foregroundStyle(d.slots.isEmpty ? Color(white: 0.6) : Color.brand)
+             }
+-            ForEach(d.slots, id: \.key) { s in weekRow(s) }
+-        }
+-    }
+-
+-    private func weekRow(_ s: LessonSlot) -> some View {
++            ForEach(Array(d.slots.enumerated()), id: \.offset) { _, s in
++                weekRow(s, showTeacher: (simultaneous[s.start]?.count ?? 0) > 1)
++            }
++        }
++    }
++
++    private func weekRow(_ s: LessonSlot, showTeacher: Bool) -> some View {
+         let st = KindStyle.of(s.lesson.kind)
+         let room = ScheduleShare.room(s)
+         return HStack(alignment: .firstTextBaseline, spacing: 10) {
+@@ -434,6 +461,12 @@
+                     }
+                 }
+                 .font(.system(size: 11, weight: .bold))
++                if showTeacher && !s.lesson.teacher.isEmpty {
++                    Text(ScheduleShare.teacher(s.lesson.teacher))
++                        .font(.system(size: 11, weight: .medium))
++                        .foregroundStyle(muted)
++                        .fixedSize(horizontal: false, vertical: true)
++                }
+             }
+             .padding(.leading, 10)
+             .overlay(alignment: .leading) {
