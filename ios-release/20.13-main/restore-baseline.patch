@@ -1,0 +1,1448 @@
+--- a/Shared/Schedule.swift
++++ b/Shared/Schedule.swift
+@@ -218,6 +218,10 @@
+     let end: Date
+     let address: String
+     var note: String = ""
++    // Только подтверждённый номер для интерфейса; lesson.pair остаётся для совместимой логики.
++    var displayPair: Int? = nil
++
++    var pairCaption: String? { displayPair.map { "\($0)-я пара" } }
+ 
+     var key: String { "\(Int(start.timeIntervalSince1970))-\(lesson.subject)-\(lesson.room)" }
+ 
+@@ -258,6 +262,16 @@
+             if diff < bestDiff { bestDiff = diff; best = i + 1 }
+         }
+         return best
++    }
++
++    /// Внешнее событие не содержит номера. Подтверждаем только точное совпадение
++    /// с университетскими звонками в московской зоне, не ближайший слот.
++    static func confirmedPair(for date: Date) -> Int? {
++        var cal = Calendar(identifier: .gregorian)
++        guard let moscow = TimeZone(identifier: "Europe/Moscow") else { return nil }
++        cal.timeZone = moscow
++        let start = cal.dateComponents([.hour, .minute], from: date)
++        return times.firstIndex { $0.0 == start.hour && $0.1 == start.minute }.map { $0 + 1 }
+     }
+ 
+     static func label(_ pair: Int) -> String {
+@@ -319,7 +333,8 @@
+                     return LessonSlot(lesson: Lesson(subject: e.subject, kind: e.kind,
+                                                      weekday: weekday(of: e.start), pair: Bells.pair(for: e.start),
+                                                      room: loc.room, building: loc.address, teacher: teacher),
+-                                      start: e.start, end: e.end, address: loc.address, note: e.note)
++                                      start: e.start, end: e.end, address: loc.address, note: e.note,
++                                      displayPair: Mirror.mirrorOnly(data.ruzInstitution) ? nil : Bells.confirmedPair(for: e.start))
+                 }
+                 .filterMySubgroup(data)
+         }
+@@ -336,7 +351,7 @@
+         }
+         let result: [LessonSlot] = matching.compactMap { l in
+             guard let iv = Bells.interval(pair: l.pair, on: day) else { return nil }
+-            return LessonSlot(lesson: l, start: iv.0, end: iv.1, address: address(for: l, in: data))
++            return LessonSlot(lesson: l, start: iv.0, end: iv.1, address: address(for: l, in: data), displayPair: l.pair)
+         }
+         return result.sorted { $0.start < $1.start }
+     }
+@@ -454,6 +469,7 @@
+     private func fingerprint(_ d: ScheduleData) -> Int {
+         var h = Hasher()
+         h.combine(d.source)
++        h.combine(d.ruzInstitution)
+         h.combine(d.semesterStart)
+         h.combine(d.lastSync)
+         h.combine(d.ruzGroupID)
+@@ -479,6 +495,7 @@
+     private func shallow(_ d: ScheduleData) -> Int {
+         var h = Hasher()
+         h.combine(d.source)
++        h.combine(d.ruzInstitution)
+         h.combine(d.semesterStart)
+         h.combine(d.lastSync)
+         h.combine(d.ruzEvents.count)
+--- a/Sources/Attendance.swift
++++ b/Sources/Attendance.swift
+@@ -320,6 +320,8 @@
+     @State private var showExcuses = false
+     @State private var showExchange = false
+     @State private var showSite = false
++    @State private var showLocal = false
++    @AppStorage("otmetki.code") private var linkedCode = ""
+     @State private var rollCall: LessonSlot?
+     @State private var share: ShareItem?
+     @State private var copiedFrom: String?
+@@ -341,7 +343,37 @@
+     private var current: LessonSlot? { selected ?? initial ?? recent.first }
+ 
+     var body: some View {
++        Group {
++            if !linkedCode.isEmpty || showSite {
++                SiteAttendanceView(initialSlot: initial, showsDismiss: false, openLocal: {
++                    if linkedCode.isEmpty { showSite = false } else { showLocal = true }
++                })
++            } else {
++                localBody
++            }
++        }
++        .sheet(isPresented: $showLocal) {
++            NavigationStack {
++                localBody.toolbar {
++                    ToolbarItem(placement: .cancellationAction) { Button("Готово") { showLocal = false } }
++                }
++            }
++        }
++    }
++
++    private var localBody: some View {
+         List {
++            Section {
++                if linkedCode.isEmpty {
++                    Button { showSite = true } label: {
++                        menuRow("Общий журнал с сайтом", "globe", .teal, nil)
++                    }
++                }
++                Label("Локальный журнал", systemImage: "iphone")
++            } footer: {
++                Text("Локальные записи остаются на этом iPhone и не отправляются на сайт.")
++            }
++
+             if attendance.students.isEmpty {
+                 Section {
+                     VStack(alignment: .leading, spacing: 10) {
+@@ -474,14 +506,6 @@
+                 }
+             }
+ 
+-            Section {
+-                Button { showSite = true } label: {
+-                    menuRow("Сайт старост: общие отметки", "globe", .teal, UserDefaults.standard.string(forKey: "otmetki.code")?.isEmpty == false ? "подключён" : nil)
+-                }
+-            } footer: {
+-                Text("Подключи группу с arktika-app.ru/otmetki по коду: отметки станут общими с сайтом, замом, куратором и студентами. Там же отметки «опоздал» и «перезачёт».")
+-            }
+-
+             if !attendance.students.isEmpty {
+                 Section {
+                     Button { showExcuses = true } label: {
+@@ -518,7 +542,6 @@
+                     Button { showMonth = true } label: { Label("Рапортичка за месяц", systemImage: "doc.richtext") }
+                     Button { showExcuses = true } label: { Label("Справки", systemImage: "cross.case") }
+                     Button { showExchange = true } label: { Label("Обмен отметками", systemImage: "arrow.left.arrow.right") }
+-                    Button { showSite = true } label: { Label("Сайт старост", systemImage: "globe") }
+                 } label: {
+                     Image(systemName: "person.3.fill")
+                 }
+@@ -538,9 +561,6 @@
+         }
+         .sheet(isPresented: $showExchange) {
+             NavigationStack { AttendanceExchangeView() }.environmentObject(attendance)
+-        }
+-        .sheet(isPresented: $showSite) {
+-            NavigationStack { SiteAttendanceView() }
+         }
+         .sheet(item: $share) { ShareSheet(items: $0.items) }
+         .fullScreenCover(item: Binding(get: { rollCall.map { RollCallTarget(slot: $0) } }, set: { rollCall = $0?.slot })) { t in
+--- a/Sources/Developer.swift
++++ b/Sources/Developer.swift
+@@ -22,6 +22,12 @@
+     var id: String { version }
+ 
+     static let all: [ChangelogEntry] = [
++        ChangelogEntry(version: "20.13", items: [
++            "Расписание показывает настоящий номер пары, даже если день начинается со второй или третьей.",
++            "Приложение и сайт «Отметки» открывают общий журнал посещаемости для подключённых групп.",
++            "В профиле появились ссылки на сервисы Арктики.",
++            "Титульный лист можно настроить, посмотреть в формате A4 и сохранить в Word или PDF.",
++        ]),
+         ChangelogEntry(version: "20.12", items: [
+             "Поздравления больше не вылезают из островка: аккуратная стеклянная карточка выезжает снизу, над вкладками. Закрыть — тап или свайп вниз",
+             "Салют как на компьютере: ракеты взлетают с золотыми искрами и раскрываются шарами и кольцами со светящимися следами",
+--- a/Sources/ProfileView.swift
++++ b/Sources/ProfileView.swift
+@@ -15,6 +15,7 @@
+     @AppStorage("animations") private var animations = true
+     @AppStorage("web.light") private var webLight = true
+     @State private var confirmClearSchedule = false
++    @State private var showProductLinks = false
+     @AppStorage("user.name") private var userName = ""
+     @AppStorage("backup.last") private var lastBackup: Double = 0
+     @AppStorage("notify.digest") private var digest = true
+@@ -217,6 +218,13 @@
+                 }
+ 
+                 Section("Учёба") {
++                    if !TeacherMode.isOn {
++                        NavigationLink {
++                            ReportView()
++                        } label: {
++                            Label("Титульный лист", systemImage: "doc.text")
++                        }
++                    }
+                     NavigationLink {
+                         MailNotifyView()
+                     } label: {
+@@ -385,6 +393,19 @@
+                 }
+ 
+                 Section {
++                    Button { showProductLinks = true } label: {
++                        LabeledContent {
++                            Image(systemName: "chevron.right")
++                                .font(.footnote.weight(.semibold))
++                                .foregroundStyle(.tertiary)
++                                .accessibilityHidden(true)
++                        } label: {
++                            Label("Продукты", systemImage: "square.grid.2x2")
++                        }
++                        .contentShape(Rectangle())
++                    }
++                    .buttonStyle(.plain)
++                    .accessibilityHint("Показывает сайты и инструменты Арктики")
+                     NavigationLink {
+                         DeveloperView()
+                     } label: {
+@@ -436,10 +457,82 @@
+             .background(AmbientBackground())
+             .pausesAmbientWhileScrolling()
+             .navigationTitle("Профиль")
++            .sheet(isPresented: $showProductLinks) { ArktikaProductsSheet() }
+             .confirmationDialog("Удалить все пары?", isPresented: $confirmClearSchedule, titleVisibility: .visible) {
+                 Button("Удалить", role: .destructive) { schedule.clearAll() }
+             }
+         }
++    }
++}
++
++private struct ArktikaProductsSheet: View {
++    @Environment(\.dismiss) private var dismiss
++
++    private struct Product: Identifiable {
++        let title: String
++        let detail: String
++        let icon: String
++        let path: String
++        var id: String { path }
++        var url: URL {
++            // Fixed first-party destinations, sourced from this repository's deployed Pages paths.
++            URL(string: "https://arktika-app.ru" + path)!
++        }
++    }
++
++    private let study: [Product] = [
++        .init(title: "Расписание", detail: "Пары и группы САФУ", icon: "calendar", path: "/raspisanie/"),
++        .init(title: "Отметки", detail: "Посещаемость для старост и заместителей", icon: "checklist", path: "/otmetki/"),
++        .init(title: "Справочник", detail: "Ответы со ссылками на положения САФУ", icon: "book.closed", path: "/spravka/")
++    ]
++
++    private let documents: [Product] = [
++        .init(title: "Айсберг", detail: "Проверка работы на совпадения", icon: "magnifyingglass", path: "/antiplagiat/#check"),
++        .init(title: "Оформление по СТО", detail: "Титульный лист и оформление документа", icon: "doc.text", path: "/antiplagiat/#sto"),
++        .init(title: "Защита", detail: "Слайды, речь и вопросы", icon: "person.and.background.dotted", path: "/antiplagiat/#zashita")
++    ]
++
++    private let app = Product(title: "Арктика", detail: "Скачать для других устройств и посмотреть версии", icon: "snowflake", path: "/")
++
++    var body: some View {
++        NavigationStack {
++            List {
++                Section("Приложение") { row(app) }
++                Section("Учёба") { ForEach(study) { row($0) } }
++                Section("Документы") { ForEach(documents) { row($0) } }
++            }
++            .listStyle(.insetGrouped)
++            .navigationTitle("Продукты")
++            .navigationBarTitleDisplayMode(.inline)
++            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } } }
++        }
++        .presentationDragIndicator(.visible)
++    }
++
++    private func row(_ product: Product) -> some View {
++        Link(destination: product.url) {
++            HStack(spacing: 12) {
++                Image(systemName: product.icon)
++                    .font(.body.weight(.medium))
++                    .foregroundStyle(Color.accentColor)
++                    .frame(minWidth: 29)
++                    .accessibilityHidden(true)
++                VStack(alignment: .leading, spacing: 3) {
++                    Text(product.title).font(.body.weight(.semibold)).foregroundStyle(.primary)
++                    Text(product.detail).font(.subheadline).foregroundStyle(.secondary)
++                }
++                Spacer(minLength: 4)
++                Image(systemName: "arrow.up.right")
++                    .font(.footnote.weight(.medium))
++                    .foregroundStyle(.tertiary)
++                    .accessibilityHidden(true)
++            }
++            .padding(.vertical, 3)
++            .contentShape(Rectangle())
++        }
++        .buttonStyle(.plain)
++        .accessibilityElement(children: .combine)
++        .accessibilityHint("Открывает сайт")
+     }
+ }
+ 
+--- a/Sources/ScheduleView.swift
++++ b/Sources/ScheduleView.swift
+@@ -865,8 +865,9 @@
+             VStack(alignment: .leading, spacing: 2) {
+                 Text(hm(slot.start)).font(.subheadline.weight(.bold)).monospacedDigit()
+                 Text(hm(slot.end)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+-                if !compact {
+-                    Text("\(slot.lesson.pair) пара").font(.caption2).foregroundStyle(.secondary)
++                if let pairCaption = slot.pairCaption {
++                    Text(pairCaption).font(.caption2).foregroundStyle(.secondary)
++                        .fixedSize(horizontal: false, vertical: true)
+                 }
+             }
+             .frame(width: 50, alignment: .leading)
+@@ -1012,7 +1013,7 @@
+                         KindBadge(kind: slot.lesson.kind, size: 12)
+                         Text(slot.lesson.subject)
+                             .font(.system(.title2, design: .rounded).weight(.bold))
+-                        Text("\(dateText) · \(hm(slot.start))–\(hm(slot.end)) · \(slot.lesson.pair) пара")
++                        Text([dateText, "\(hm(slot.start))–\(hm(slot.end))", slot.pairCaption].compactMap { $0 }.joined(separator: " · "))
+                             .font(.subheadline)
+                             .foregroundStyle(.secondary)
+                     }
+--- a/Sources/SiteAttendance.swift
++++ b/Sources/SiteAttendance.swift
+@@ -92,17 +92,20 @@
+ }
+ 
+ enum OtmetkiError: LocalizedError {
+-    case message(String), http(Int, String), offline
++    case message(String), http(Int, String), offline, writeUnconfirmed, conflict
+     var errorDescription: String? {
+         switch self {
+         case .message(let m): return m
+         case .http(_, let m): return m
+         case .offline: return "Нет связи с сервером отметок"
++        case .writeUnconfirmed: return "Сервер не подтвердил операцию. Обнови журнал перед повтором."
++        case .conflict: return "Запись изменилась на сайте или на другом устройстве. Обнови журнал и проверь отметки."
+         }
+     }
+     var status: Int { if case .http(let s, _) = self { return s }; return 0 }
+ }
+ 
++@MainActor
+ enum OtmetkiAPI {
+     static let bases = ["https://functions.yandexcloud.net/d4e8m5ak49b1ggo0cbkh",   // функция Yandex
+                         "https://otmetki-api.zarubin-kirillcka.workers.dev/"]         // тот же сервер напрямую
+@@ -126,13 +129,23 @@
+                 let (data, resp) = try await URLSession.shared.data(for: req)
+                 let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+                 let j = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] ?? [:]
+-                if code >= 200 && code < 300 { current = i; return j }
++                if code >= 200 && code < 300 {
++                    if body != nil, (j["ok"] as? Int) != 1 { throw OtmetkiError.writeUnconfirmed }
++                    current = i; return j
++                }
+                 let err = OtmetkiError.http(code, (j["error"] as? String) ?? "ошибка \(code)")
+-                if code >= 500 { last = err; continue }
++                if code >= 500 {
++                    if body != nil { throw OtmetkiError.writeUnconfirmed }
++                    last = err; continue
++                }
+                 throw err
++            } catch is CancellationError {
++                throw CancellationError()
+             } catch let e as OtmetkiError {
+                 throw e
+             } catch {
++                if Task.isCancelled { throw CancellationError() }
++                if body != nil { throw OtmetkiError.writeUnconfirmed }
+                 last = OtmetkiError.offline
+             }
+         }
+@@ -158,6 +171,7 @@
+     var t: String, e: String, subj: String, kind: String, teacher: String, sub: String
+     var saved: [String: SiteMark]?
+     var savedBy: String?
++    var revision: String? = nil
+     var id: String { key }
+ }
+ 
+@@ -175,6 +189,8 @@
+     @Published var items: [SiteLessonItem]?
+     @Published var error: String?
+     @Published var loading = false
++    @Published private(set) var writing = false
++    private var generation = UUID()
+     private var keys: OtmetkiCrypto.GroupKeys?
+     private var lessons: [String: [String: Any]] = [:]     // ключ пары → расшифрованный объект сайта
+ 
+@@ -196,16 +212,21 @@
+     }
+ 
+     /// Подключение: проверяем код, читаем список группы
+-    func connect(_ raw: String, who w: String) async throws {
++    func connect(_ raw: String, who w: String, preferred: Date? = nil) async throws {
+         let c = OtmetkiCrypto.normCode(raw)
+         guard c.count == 15 else { throw OtmetkiError.message("В коде группы 15 символов, сейчас \(c.count)") }
+         let k = OtmetkiCrypto.groupKeys(c)
+-        _ = try await readMeta(k)
++        let m = try await readMeta(k)
++        try Task.checkCancellation()
+         code = c; who = w
+-        await load()
+-    }
+-
+-    func disconnect() { code = ""; keys = nil; meta = [:]; roster = []; items = nil; lessons = [:] }
++        await load(preferred: preferred, metadata: m)
++    }
++
++    func disconnect() {
++        guard !writing else { return }
++        generation = UUID()
++        code = ""; keys = nil; meta = [:]; roster = []; items = nil; lessons = [:]; error = nil; loading = false
++    }
+ 
+     private func readMeta(_ k: OtmetkiCrypto.GroupKeys) async throws -> [String: Any] {
+         do {
+@@ -217,13 +238,17 @@
+         }
+     }
+ 
+-    func load() async {
+-        guard !code.isEmpty else { return }
++    func load(preferred: Date? = nil, metadata: [String: Any]? = nil) async {
++        guard !code.isEmpty, !loading, !writing else { return }
++        let epoch = generation
+         loading = true; error = nil
+-        defer { loading = false }
++        defer { if generation == epoch { loading = false } }
+         do {
+             let k = OtmetkiCrypto.groupKeys(code)
+-            let m = try await readMeta(k)
++            let m: [String: Any]
++            if let metadata { m = metadata } else { m = try await readMeta(k) }
++            try Task.checkCancellation()
++            guard generation == epoch else { return }
+             keys = k; meta = m
+             roster = (m["roster"] as? [[String: Any]] ?? []).compactMap {
+                 guard let id = $0["id"] as? String, let n = $0["n"] as? String, let t = $0["t"] as? String else { return nil }
+@@ -231,35 +256,69 @@
+             }
+             // неделя назад + сегодня, по Москве — как на сайте
+             let now = Date()
+-            let days = (0...7).map { Self.mskString(now.addingTimeInterval(Double($0 - 7) * 86400), "yyyy-MM-dd") }
+-            let months = Array(Set(days.map { String($0.prefix(7)) }))
++            let today = Self.mskString(now, "yyyy-MM-dd")
++            let target = preferred.flatMap { abs($0.timeIntervalSince(now)) < 400 * 86400 ? Self.mskString($0, "yyyy-MM-dd") : nil }
++            var days = (0...7).map { Self.mskString(now.addingTimeInterval(Double($0 - 7) * 86400), "yyyy-MM-dd") }
++            if let target, !days.contains(target) { days.append(target); days.sort() }
++            let months = Set(days.map { String($0.prefix(7)) }).sorted()
+             var all: [String: [String: Any]] = [:]
+             for mo in months {
+-                let r = try await OtmetkiAPI.call("month", ["g": k.gid, "m": mo])
+-                for (key, v) in r["items"] as? [String: String] ?? [:] {
+-                    guard let wrap = try? JSONSerialization.jsonObject(with: Data(v.utf8)) as? [String: Any],
+-                          let g = wrap["g"] as? String, let les = try? OtmetkiCrypto.dec(k.key, g) as? [String: Any] else { continue }
+-                    all[key] = les
+-                }
++                let r = try await readMonth(k, month: mo)
++                try Task.checkCancellation()
++                guard generation == epoch else { return }
++                all.merge(r) { _, recent in recent }
+             }
+             lessons = all
+-            let today = days.last!, soon = Self.mskString(now.addingTimeInterval(3600), "HH:mm")
++            let soonDate = now.addingTimeInterval(3600)
++            let soon = Self.mskString(soonDate, "yyyy-MM-dd") > today ? "23:59" : Self.mskString(soonDate, "HH:mm")
+             var out: [SiteLessonItem] = []
+             for d in days {
+-                for x in await dayItems(d) where x.saved != nil || d < today || x.t <= soon { out.append(x) }
+-            }
+-            items = out.reversed()
++                let entries = await dayItems(d)
++                try Task.checkCancellation()
++                guard generation == epoch else { return }
++                for x in entries where d == target || x.saved != nil || d < today || x.t <= soon { out.append(x) }
++            }
++            items = Array(out.reversed())
++        } catch is CancellationError {
++            return
+         } catch {
++            guard generation == epoch else { return }
+             self.error = error.localizedDescription
+             if items == nil { items = [] }
+         }
++    }
++
++    private func readMonth(_ k: OtmetkiCrypto.GroupKeys, month: String) async throws -> [String: [String: Any]] {
++        let r = try await OtmetkiAPI.call("month", ["g": k.gid, "m": month])
++        guard let encrypted = r["items"] as? [String: String] else {
++            throw OtmetkiError.message("Сервер вернул неполный журнал")
++        }
++        return try encrypted.mapValues { v in
++            guard let wrap = try JSONSerialization.jsonObject(with: Data(v.utf8)) as? [String: Any],
++                  let group = wrap["g"] as? String,
++                  let lesson = try OtmetkiCrypto.dec(k.key, group) as? [String: Any] else {
++                throw OtmetkiError.message("Не получилось прочитать отметки журнала")
++            }
++            return lesson
++        }
++    }
++
++    /// Optimistic preflight; the existing protocol has no atomic compare-and-set.
++    private func checkRevision(_ x: SiteLessonItem, key k: OtmetkiCrypto.GroupKeys, expected: String?) async throws {
++        let month = try await readMonth(k, month: String(x.date.prefix(7)))
++        guard try month[x.key].map(Self.revision) == expected else { throw OtmetkiError.conflict }
++    }
++
++    private static func revision(_ lesson: [String: Any]) throws -> String {
++        let canonical = try JSONSerialization.data(withJSONObject: lesson, options: [.sortedKeys])
++        return Data(SHA256.hash(data: canonical)).base64EncodedString()
+     }
+ 
+     private func item(key: String, date: String, from les: [String: Any]) -> SiteLessonItem {
+         SiteLessonItem(key: key, date: date, t: les["t"] as? String ?? "", e: les["e"] as? String ?? "",
+                        subj: les["subj"] as? String ?? "", kind: les["kind"] as? String ?? "",
+                        teacher: les["teacher"] as? String ?? "", sub: les["sub"] as? String ?? "",
+-                       saved: Self.marks(les), savedBy: les["by"] as? String)
++                       saved: Self.marks(les), savedBy: les["by"] as? String, revision: try? Self.revision(les))
+     }
+     private static func marks(_ les: [String: Any]) -> [String: SiteMark] {
+         var out: [String: SiteMark] = [:]
+@@ -323,8 +382,12 @@
+     }
+ 
+     /// Сохранить пару так же, как сайт: шифр для старост + часть каждого студента + подгруппа в meta
+-    func save(_ x: SiteLessonItem, marks: [String: SiteMark]) async throws {
++    func save(_ x: SiteLessonItem, marks: [String: SiteMark], expected: String?) async throws {
+         guard let k = keys else { throw OtmetkiError.message("Группа не открыта") }
++        guard !writing, !loading else { throw OtmetkiError.message("Подожди завершения синхронизации") }
++        writing = true
++        defer { writing = false }
++        try await checkRevision(x, key: k, expected: expected)
+         var les = lessons[x.key] ?? ["d": x.date, "t": x.t, "e": x.e, "subj": x.subj, "kind": x.kind, "teacher": x.teacher, "sub": x.sub]
+         les.removeValue(forKey: "_k")
+         les["marks"] = marks.mapValues { $0.rawValue }
+@@ -343,7 +406,9 @@
+         let ids = marks.filter { $0.value != .r || was0.contains($0.key) }.map { $0.key }.sorted()
+         var newMeta: [String: Any]?
+         if !x.sub.isEmpty && !ids.isEmpty && ids.count < roster.count && was0.sorted() != ids {
+-            var m = meta, s = subs
++            let remote = try await readMeta(k)
++            guard try Self.revision(remote) == Self.revision(meta) else { throw OtmetkiError.conflict }
++            var m = remote, s = subs
+             s[x.sub] = ids; m["subs"] = s
+             m["updated"] = Int(Date().timeIntervalSince1970 * 1000)
+             let md = try OtmetkiCrypto.enc(k.key, m)
+@@ -353,14 +418,22 @@
+         _ = try await OtmetkiAPI.call("put", body: ["g": k.gid, "w": k.w, "items": items])
+         lessons[x.key] = les
+         if let newMeta { meta = newMeta }
+-        if let i = items_index(x.key) { self.items?[i].saved = marks; self.items?[i].savedBy = who }
++        if let i = items_index(x.key) {
++            self.items?[i].saved = marks
++            self.items?[i].savedBy = who
++            self.items?[i].revision = try? Self.revision(les)
++        }
+     }
+ 
+     func delete(_ x: SiteLessonItem) async throws {
+-        guard let k = keys else { return }
++        guard let k = keys else { throw OtmetkiError.message("Группа не открыта") }
++        guard !writing, !loading else { throw OtmetkiError.message("Подожди завершения синхронизации") }
++        writing = true
++        defer { writing = false }
++        try await checkRevision(x, key: k, expected: x.revision)
+         _ = try await OtmetkiAPI.call("del", body: ["g": k.gid, "w": k.w, "k": x.key])
+         lessons[x.key] = nil
+-        if let i = items_index(x.key) { self.items?[i].saved = nil; self.items?[i].savedBy = nil }
++        if let i = items_index(x.key) { self.items?[i].saved = nil; self.items?[i].savedBy = nil; self.items?[i].revision = nil }
+     }
+ 
+     private func items_index(_ key: String) -> Int? { items?.firstIndex { $0.key == key } }
+@@ -384,6 +457,16 @@
+     @StateObject private var model = SiteAttendanceModel()
+     @Environment(\.dismiss) private var dismiss
+     @Environment(\.openURL) private var openURL
++    @Environment(\.scenePhase) private var scenePhase
++    let initialSlot: LessonSlot?
++    let showsDismiss: Bool
++    var openLocal: (() -> Void)?
++
++    init(initialSlot: LessonSlot? = nil, showsDismiss: Bool = true, openLocal: (() -> Void)? = nil) {
++        self.initialSlot = initialSlot
++        self.showsDismiss = showsDismiss
++        self.openLocal = openLocal
++    }
+     @State private var codeInput = ""
+     @State private var whoInput = "Староста"
+     @State private var busy = false
+@@ -392,6 +475,12 @@
+     @State private var draft: [String: SiteMark] = [:]
+     @State private var base: [String: SiteMark] = [:]
+     @State private var confirmUnlink = false
++    @State private var pendingDelete: SiteLessonItem?
++    @State private var draftRevision: String?
++    @State private var needsReview = false
++    private var dirty: Bool { draft != base }
++    private var locked: Bool { busy || model.loading || model.writing }
++    private var preferredDay: Date? { initialSlot?.start }
+     private let roles = ["Староста", "Зам старосты", "Куратор"]
+ 
+     var body: some View {
+@@ -401,23 +490,44 @@
+         .navigationTitle(model.code.isEmpty ? "Сайт старост" : model.name)
+         .navigationBarTitleDisplayMode(.inline)
+         .toolbar {
+-            ToolbarItem(placement: .cancellationAction) { Button("Готово") { dismiss() } }
++            if showsDismiss { ToolbarItem(placement: .cancellationAction) { Button("Готово") { dismiss() }.disabled(model.writing) } }
+             if !model.code.isEmpty {
+                 ToolbarItem(placement: .primaryAction) {
+                     Menu {
+-                        Button { Task { await model.load() } } label: { Label("Обновить", systemImage: "arrow.clockwise") }
++                        Button { Task { await model.load(preferred: preferredDay) } } label: { Label("Обновить с сайта", systemImage: "arrow.clockwise") }
++                        if let openLocal {
++                            Button(action: openLocal) { Label("Локальный журнал", systemImage: "iphone") }.disabled(locked)
++                        }
+                         Button { openURL(OtmetkiAPI.siteURL) } label: { Label("Открыть сайт", systemImage: "safari") }
+-                        Button(role: .destructive) { confirmUnlink = true } label: { Label("Отключить сайт", systemImage: "link.badge.plus") }
++                        Button(role: .destructive) { confirmUnlink = true } label: { Label("Отключить сайт", systemImage: "link.badge.plus") }.disabled(locked)
+                     } label: { Image(systemName: "ellipsis.circle") }
+                 }
+             }
+         }
+         .confirmationDialog("Отключить сайт?", isPresented: $confirmUnlink, titleVisibility: .visible) {
+-            Button("Отключить", role: .destructive) { model.disconnect(); selected = nil }
++            Button("Отключить", role: .destructive) { model.disconnect(); selected = nil; draft = [:]; base = [:] }
+         } message: {
+             Text("Отметки на сайте останутся. Посещаемость в приложении снова будет только на этом телефоне.")
+         }
+-        .task { if !model.code.isEmpty && model.items == nil { await model.load() } }
++        .confirmationDialog("Удалить отметки этой пары с сайта?", isPresented: Binding(
++            get: { pendingDelete != nil },
++            set: { if !$0 { pendingDelete = nil } }
++        ), titleVisibility: .visible, presenting: pendingDelete) { x in
++            Button("Удалить", role: .destructive) {
++                Task {
++                    do {
++                        try await model.delete(x)
++                        if let revised = current, revised.key == x.key { reset(revised) }
++                    } catch { handleWriteError(error) }
++                }
++            }
++        } message: { _ in
++            Text("Отметки пропадут из общего журнала и из личных ссылок студентов.")
++        }
++        .task { if !model.code.isEmpty && model.items == nil { await model.load(preferred: preferredDay) } }
++        .onChange(of: scenePhase) { phase in
++            if phase == .active && !model.code.isEmpty { Task { await model.load(preferred: preferredDay) } }
++        }
+     }
+ 
+     // MARK: подключение
+@@ -434,16 +544,18 @@
+                     .textInputAutocapitalization(.characters)
+                     .autocorrectionDisabled()
+             }
+-            Section("Кто ты в группе") {
+-                Picker("Роль", selection: $whoInput) { ForEach(roles, id: \.self) { Text($0 == "Зам старосты" ? "Зам" : $0).tag($0) } }
++            Section("Подпись в журнале") {
++                Picker("Подпись", selection: $whoInput) { ForEach(roles, id: \.self) { Text($0 == "Зам старосты" ? "Зам" : $0).tag($0) } }
+                     .pickerStyle(.segmented)
++                Text("Доступ к записи даёт код группы. Подпись только показывает, кто отметил.")
++                    .font(.caption).foregroundStyle(.secondary)
+             }
+             if let connectError { Section { Text(connectError).foregroundStyle(.red) } }
+             Section {
+                 Button {
+                     busy = true; connectError = nil
+                     Task {
+-                        do { try await model.connect(codeInput, who: whoInput); Haptics.success() }
++                        do { try await model.connect(codeInput, who: whoInput, preferred: preferredDay); Haptics.success() }
+                         catch { connectError = error.localizedDescription }
+                         busy = false
+                     }
+@@ -452,6 +564,9 @@
+                 }
+                 .disabled(busy || codeInput.isEmpty)
+                 Button { openURL(OtmetkiAPI.siteURL) } label: { Label("Группы ещё нет — создать на сайте", systemImage: "safari") }
++                if let openLocal {
++                    Button(action: openLocal) { Label("Открыть локальный журнал", systemImage: "iphone") }.disabled(busy)
++                }
+             } footer: {
+                 Text("Отметки, сделанные в приложении раньше, никуда не денутся.")
+             }
+@@ -460,16 +575,33 @@
+ 
+     // MARK: группа
+ 
+-    private var current: SiteLessonItem? { model.items?.first { $0.key == selected } ?? model.items?.first }
++    private var current: SiteLessonItem? {
++        if let selected { return model.items?.first { $0.key == selected } }
++        guard let initialSlot else { return model.items?.first }
++        let date = SiteAttendanceModel.mskString(initialSlot.start, "yyyy-MM-dd")
++        let time = SiteAttendanceModel.mskString(initialSlot.start, "HH:mm")
++        let subject = EventText.cleanSubject(initialSlot.lesson.subject).subject.lowercased()
++        let matches = (model.items ?? []).filter {
++            $0.date == date && $0.t == time && EventText.cleanSubject($0.subj).subject.lowercased() == subject
++        }
++        // Never choose an arbitrary subgroup for a scheduled lesson.
++        return matches.count == 1 ? matches.first : nil
++    }
+ 
+     private var groupView: some View {
+         List {
+             if let e = model.error {
+                 Section { Label(e, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange) }
+             }
+-            Section("Пары за неделю") {
++            Section {
++                Label("Общий журнал с сайтом", systemImage: "link.circle.fill").foregroundStyle(.teal)
++            } footer: {
++                Text("Отметки в приложении и на сайте хранятся в одном журнале.")
++            }
++            Section("Пары") {
+                 if model.items == nil { HStack { ProgressView(); Text("Загружаю…").foregroundStyle(.secondary) } }
+-                else if model.items?.isEmpty == true { Text("За неделю пар нет. Пару можно добавить на сайте вручную.").foregroundStyle(.secondary) }
++                else if model.items?.isEmpty == true { Text("Пар не найдено. Пару можно добавить на сайте вручную.").foregroundStyle(.secondary) }
++                else if initialSlot != nil && current == nil { Text("Проверь день и подгруппу, затем выбери пару вручную.").foregroundStyle(.secondary) }
+                 ScrollView(.horizontal, showsIndicators: false) {
+                     HStack(spacing: 8) {
+                         ForEach(model.items ?? []) { x in
+@@ -490,6 +622,7 @@
+                                             in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                             }
+                             .buttonStyle(.plain)
++                            .disabled(locked)
+                         }
+                     }
+                 }
+@@ -499,18 +632,52 @@
+                 lessonSection(x)
+             }
+         }
+-        .refreshable { await model.load() }
+-        .onChange(of: model.items) { _ in if let x = current, selected == nil || draft.isEmpty { reset(x) } }
+-    }
+-
+-    private func pick(_ x: SiteLessonItem) { selected = x.key; reset(x) }
+-    private func reset(_ x: SiteLessonItem) { draft = model.startMarks(x); base = draft }
++        .refreshable { await model.load(preferred: preferredDay) }
++        .onChange(of: model.items) { _ in
++            if let x = current {
++                if !dirty || selected == nil { reset(x) }
++                else if x.revision != draftRevision { needsReview = true }
++            }
++        }
++        .onAppear { if let x = current, selected == nil { reset(x) } }
++    }
++
++    private func pick(_ x: SiteLessonItem) { reset(x) }
++    private func reset(_ x: SiteLessonItem) {
++        selected = x.key
++        draft = model.startMarks(x); base = draft
++        draftRevision = x.revision
++        needsReview = false
++    }
++
++    private func handleWriteError(_ error: Error) {
++        if let e = error as? OtmetkiError {
++            switch e {
++            case .conflict, .writeUnconfirmed: needsReview = true
++            default: break
++            }
++        }
++        model.error = "Операция не подтверждена: " + error.localizedDescription
++    }
+ 
+     @ViewBuilder
+     private func lessonSection(_ x: SiteLessonItem) -> some View {
+         let on = model.roster.filter { draft[$0.id] == .p || draft[$0.id] == .l }.count
+         let tot = on + model.roster.filter { draft[$0.id] == .a || draft[$0.id] == .e }.count
+-        let unsaved = draft != (x.saved ?? [:])
++        let unsaved = dirty
++        if needsReview {
++            Section {
++                Button("Обновить с сайта и сбросить черновик", role: .destructive) {
++                    Task {
++                        await model.load(preferred: preferredDay)
++                        if model.error == nil, let refreshed = current { reset(refreshed) }
++                    }
++                }
++                .disabled(locked)
++            } footer: {
++                Text("Сверь отметки с сайтом, чтобы не перезаписать чужие изменения.")
++            }
++        }
+         Section {
+             HStack {
+                 VStack(alignment: .leading, spacing: 2) {
+@@ -536,11 +703,15 @@
+             }
+             .buttonStyle(.borderless)
+             .font(.subheadline.weight(.semibold))
++            .disabled(locked || needsReview)
+             Button {
+                 busy = true
+                 Task {
+-                    do { try await model.save(x, marks: draft); base = draft; Haptics.success() }
+-                    catch { model.error = "Не сохранилось: " + error.localizedDescription }
++                    do {
++                        try await model.save(x, marks: draft, expected: draftRevision)
++                        if let revised = current, revised.key == x.key { reset(revised) }
++                        Haptics.success()
++                    } catch { handleWriteError(error) }
+                     busy = false
+                 }
+             } label: {
+@@ -556,7 +727,7 @@
+                 .opacity(busy || (!unsaved && x.saved != nil) ? 0.5 : 1)
+             }
+             .buttonStyle(.plain)
+-            .disabled(busy || (!unsaved && x.saved != nil))
++            .disabled(locked || needsReview || (!unsaved && x.saved != nil))
+             .listRowInsets(EdgeInsets(top: 6, leading: 12, bottom: 6, trailing: 12))
+         } footer: {
+             if let by = x.savedBy { Text("Отметил: \(by.lowercased())") }
+@@ -587,6 +758,7 @@
+                         }
+                         .buttonStyle(.plain)
+                         .accessibilityLabel(m.title)
++                        .disabled(locked || needsReview)
+                     }
+                 }
+             }
+@@ -596,9 +768,10 @@
+ 
+         if x.saved != nil {
+             Section {
+-                Button(role: .destructive) {
+-                    Task { do { try await model.delete(x); reset(x) } catch { model.error = error.localizedDescription } }
+-                } label: { Label("Удалить пару из журнала", systemImage: "trash") }
++                Button(role: .destructive) { pendingDelete = x } label: {
++                    Label("Удалить пару из журнала", systemImage: "trash")
++                }
++                .disabled(locked || needsReview)
+             }
+         }
+     }
+--- a/Sources/Tools.swift
++++ b/Sources/Tools.swift
+@@ -3,6 +3,7 @@
+ import MapKit
+ import CoreLocation
+ import QuickLook
++import PDFKit
+ import UserNotifications
+ import PhotosUI
+ import VisionKit
+@@ -1807,7 +1808,8 @@
+ struct ReportView: View {
+     @EnvironmentObject private var schedule: ScheduleStore
+     @AppStorage("report.student") private var student = ""
+-    @AppStorage("group") private var group = ""
++    @AppStorage("group") private var profileGroup = ""
++    @AppStorage("report.groupOverride") private var groupOverride: String?
+     @AppStorage("report.supervisor") private var supervisor = ""
+     @AppStorage("report.position") private var position = ""
+     @AppStorage("report.school") private var school = ""
+@@ -1815,165 +1817,429 @@
+     @AppStorage("report.number") private var number = "1"
+     @AppStorage("report.discipline") private var discipline = ""
+     @AppStorage("report.topic") private var topic = ""
++    @AppStorage("report.direction") private var direction = ""
++    @AppStorage("report.course") private var course = ""
++    @AppStorage("report.feminine") private var feminine = false
++    @AppStorage("report.city") private var city = "Архангельск"
++    @AppStorage("report.year") private var year = ""
++    @AppStorage("report.practiceKind") private var practiceKind = ""
++    @AppStorage("report.practiceType") private var practiceType = ""
++    @AppStorage("report.practicePlace") private var practicePlace = ""
++    @AppStorage("report.practiceFrom") private var practiceFrom = ""
++    @AppStorage("report.practiceTo") private var practiceTo = ""
+     @State private var preview: URL?
+     @State private var created: URL?
+-
+-    private let kinds = ["Лабораторная работа", "Практическая работа", "Курсовая работа", "Реферат", "Отчёт по практике"]
++    @State private var previewDraft: ReportDraft?
++    @State private var error: String?
++
++    private var group: Binding<String> {
++        Binding(get: { groupOverride ?? profileGroup }, set: { groupOverride = $0 })
++    }
++
++    private var draft: ReportDraft {
++        let type = ReportKind(rawValue: kind) ?? .lab
++        return ReportDraft(type: type, number: number, school: school, discipline: discipline, topic: topic,
++                           student: student, group: group.wrappedValue, direction: direction, course: course,
++                           supervisor: supervisor, position: position, feminine: feminine, city: city, year: year,
++                           practiceKind: practiceKind, practiceType: practiceType, practicePlace: practicePlace,
++                           practiceFrom: practiceFrom, practiceTo: practiceTo)
++    }
+ 
+     var body: some View {
+         Form {
+-            Section("Работа") {
+-                Picker("Вид", selection: $kind) {
+-                    ForEach(kinds.indices, id: \.self) { i in Text(kinds[i]).tag(i) }
+-                }
+-                if kind < 2 {
+-                    TextField("Номер", text: $number).keyboardType(.numberPad)
+-                }
+-                TextField("Дисциплина", text: $discipline)
+-                let subs = ScheduleQuery.subjects(schedule.data)
+-                if !subs.isEmpty {
+-                    Menu {
+-                        ForEach(subs, id: \.self) { s in Button(s) { discipline = s } }
+-                    } label: {
+-                        Label("Выбрать из расписания", systemImage: "list.bullet")
+-                    }
+-                }
+-                TextField("Тема", text: $topic, axis: .vertical)
+-            }
+-            Section("Студент") {
+-                TextField("ФИО", text: $student)
+-                TextField("Группа", text: $group).keyboardType(.numberPad)
+-                TextField("Высшая школа", text: $school, axis: .vertical)
+-            }
+-            Section("Руководитель") {
+-                TextField("ФИО", text: $supervisor)
+-                TextField("Должность (например, доцент)", text: $position)
+-            }
+             Section {
+                 Button {
+-                    create()
++                    previewDraft = draft
+                 } label: {
+-                    Label("Создать титульник .docx", systemImage: "doc.badge.plus")
+-                        .font(.headline)
+-                }
+-                if let u = created {
+-                    Button { preview = u } label: { Label("Посмотреть", systemImage: "eye") }
+-                    ShareLink(item: u) { Label("Отправить / открыть в Word", systemImage: "square.and.arrow.up") }
++                    Label {
++                        VStack(alignment: .leading, spacing: 4) {
++                            Text("Предпросмотр A4").font(.headline)
++                            Text(draft.type.label + (draft.footer.isEmpty ? "" : " · " + draft.footer))
++                                .font(.subheadline)
++                                .foregroundStyle(.secondary)
++                        }
++                    } icon: {
++                        Image(systemName: "doc.text.magnifyingglass")
++                    }
+                 }
+             } footer: {
+-                Text("Файл сохраняется в «Файлы › Отчёты». Шрифт Times New Roman 14, поля по СТО. Сверь с методичкой преподавателя: на кафедрах бывают свои требования.")
+-            }
+-        }
+-        .navigationTitle("Титульник")
++                Text("Титульный лист собирается на этом iPhone. Данные не отправляются на сайт.")
++            }
++            workSection
++            studentSection
++            Section("Руководитель") {
++                TextField("ФИО руководителя", text: $supervisor)
++                TextField("Должность", text: $position, axis: .vertical)
++            }
++            Section("Город и год") {
++                TextField("Город", text: $city)
++                TextField("Год (\(ReportDraft.currentYear))", text: $year).keyboardType(.numberPad)
++            }
++            Section {
++                Button { export(pdf: false) } label: {
++                    Label("Сохранить в Word (.docx)", systemImage: "doc.badge.plus")
++                }
++                Button { export(pdf: true) } label: {
++                    Label("Сохранить PDF", systemImage: "doc.richtext")
++                }
++                if let created {
++                    Button { preview = created } label: { Label("Открыть файл", systemImage: "eye") }
++                    ShareLink(item: created) { Label("Поделиться файлом", systemImage: "square.and.arrow.up") }
++                }
++            } footer: {
++                Text(draft.problem ?? "Файлы сохраняются в «Файлы → Отчёты». Перед сдачей сверь титул с методичкой преподавателя.")
++            }
++        }
++        .navigationTitle("Титульный лист")
++        .onAppear { if ReportKind(rawValue: kind) == nil { kind = ReportKind.lab.rawValue } }
++        .sheet(item: $previewDraft) { ReportPreview(draft: $0) }
+         .filePreview($preview)
+-    }
+-
+-    private func create() {
+-        let workTitle: String
+-        switch kind {
+-        case 0: return makeWith("ЛАБОРАТОРНАЯ РАБОТА № \(number)")
+-        case 1: return makeWith("ПРАКТИЧЕСКАЯ РАБОТА № \(number)")
+-        case 2: workTitle = "КУРСОВАЯ РАБОТА"
+-        case 3: workTitle = "РЕФЕРАТ"
+-        default: workTitle = "ОТЧЁТ ПО ПРАКТИКЕ"
+-        }
+-        makeWith(workTitle)
+-    }
+-
+-    private func makeWith(_ workTitle: String) {
+-        let year = Calendar.current.component(.year, from: Date())
+-        let data = DocxBuilder.titlePage(school: school, workTitle: workTitle, discipline: discipline, topic: topic,
+-                                         student: student, group: group, supervisor: supervisor,
+-                                         position: position, year: year)
++        .alert("Не удалось сохранить титульный лист", isPresented: Binding(
++            get: { error != nil }, set: { if !$0 { error = nil } }
++        )) {
++            Button("OK") { error = nil }
++        } message: {
++            Text(error ?? "")
++        }
++        .onChange(of: draft) { _, _ in created = nil }
++    }
++
++    private var workSection: some View {
++        Section("Работа") {
++            Picker("Вид", selection: $kind) {
++                ForEach(ReportKind.allCases) { type in Text(type.label).tag(type.rawValue) }
++            }
++            if draft.type.numbered { TextField("Номер работы", text: $number).keyboardType(.numberPad) }
++            TextField("Высшая школа / институт / колледж", text: $school, axis: .vertical)
++            Menu {
++                ForEach(HigherSchool.all) { item in Button(item.full) { school = item.full } }
++            } label: {
++                Label("Выбрать подразделение САФУ", systemImage: "building.columns")
++            }
++            if draft.type == .practiceReport {
++                TextField("Вид практики", text: $practiceKind)
++                TextField("Тип практики", text: $practiceType)
++                TextField("Место прохождения", text: $practicePlace, axis: .vertical)
++                TextField("Начало практики", text: $practiceFrom)
++                TextField("Окончание практики", text: $practiceTo)
++            } else {
++                TextField("Дисциплина", text: $discipline)
++                let subjects = ScheduleQuery.subjects(schedule.data)
++                if !subjects.isEmpty {
++                    Menu {
++                        ForEach(subjects, id: \.self) { subject in Button(subject) { discipline = subject } }
++                    } label: {
++                        Label("Выбрать дисциплину из расписания", systemImage: "calendar")
++                    }
++                }
++                TextField("Тема", text: $topic, axis: .vertical)
++            }
++        }
++    }
++
++    private var studentSection: some View {
++        Section("Обучающийся") {
++            TextField("ФИО обучающегося", text: $student)
++            Picker("Подпись", selection: $feminine) {
++                Text("Выполнил обучающийся").tag(false)
++                Text("Выполнила обучающаяся").tag(true)
++            }
++            TextField("Направление / специальность", text: $direction, axis: .vertical)
++            TextField("Курс", text: $course).keyboardType(.numberPad)
++            TextField("Группа", text: group)
++            if groupOverride != nil {
++                Button("Использовать группу из профиля") { groupOverride = nil }
++            }
++        }
++    }
++
++    private func export(pdf: Bool) {
++        let current = draft
++        if let problem = current.problem { error = problem; return }
+         let dir = FileService.root.appendingPathComponent("Отчёты", isDirectory: true)
+-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+-        let short = kind < 2 ? "\(kind == 0 ? "ЛР" : "ПР")_\(number)" : kinds[kind]
+-        let name = "Титульник \(short)\(discipline.isEmpty ? "" : " — \(discipline.prefix(30))").docx"
+-            .replacingOccurrences(of: "/", with: "-")
+-        let url = FileService.uniqueURL(in: dir, name: name)
+         do {
+-            try data.write(to: url)
++            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
++            let url = FileService.uniqueURL(in: dir, name: current.filename + (pdf ? ".pdf" : ".docx"))
++            let checkedPDF = try ReportPDF.render(current)
++            let bytes = pdf ? checkedPDF : DocxBuilder.titlePage(current)
++            try bytes.write(to: url, options: .atomic)
+             created = url
+-            preview = url
+             Haptics.success()
+         } catch {
+-            created = nil
+-        }
+-    }
++            self.error = error.localizedDescription
++        }
++    }
++}
++
++private struct ReportPreview: View {
++    let draft: ReportDraft
++    @Environment(\.dismiss) private var dismiss
++    var body: some View {
++        NavigationStack {
++            Group {
++                if let data = try? ReportPDF.render(draft), let document = PDFDocument(data: data) {
++                    ReportPDFPreview(document: document)
++                        .accessibilityLabel("Предпросмотр титульного листа")
++                } else {
++                    ContentUnavailableView("Текст не помещается на A4", systemImage: "doc.badge.ellipsis",
++                                           description: Text("Сократи длинные поля."))
++                }
++            }
++            .navigationTitle("Предпросмотр A4")
++            .navigationBarTitleDisplayMode(.inline)
++            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } } }
++        }
++    }
++}
++
++private struct ReportPDFPreview: UIViewRepresentable {
++    let document: PDFDocument
++    func makeUIView(context: Context) -> PDFView {
++        let view = PDFView()
++        view.displayMode = .singlePage
++        view.autoScales = true
++        view.document = document
++        return view
++    }
++    func updateUIView(_ uiView: PDFView, context: Context) {}
++}
++
++enum ReportKind: Int, CaseIterable, Identifiable, Equatable {
++    // Первые пять номеров уже записаны в настройках установленных приложений.
++    case lab = 0, practical, courseWork, referat, practiceReport, essay, test, calculation, courseProject, talk
++
++    var id: Int { rawValue }
++    var numbered: Bool { self == .lab || self == .practical }
++    var label: String {
++        switch self {
++        case .lab: return "Лабораторная работа"
++        case .practical: return "Практическая работа"
++        case .courseWork: return "Курсовая работа"
++        case .referat: return "Реферат"
++        case .practiceReport: return "Отчёт по практике"
++        case .essay: return "Эссе"
++        case .test: return "Контрольная работа"
++        case .calculation: return "Расчётно-графическая работа"
++        case .courseProject: return "Курсовой проект"
++        case .talk: return "Доклад"
++        }
++    }
++}
++
++struct ReportLine {
++    var text: String
++    var size: Int = 14
++    var bold = false
++    var rightBlock = false
++    var alignLeft = false
++    var spaceBefore = 0
++    var spaceAfter = 0
++}
++
++struct ReportDraft: Equatable, Identifiable {
++    var id: String { heading + footer }
++    var type: ReportKind
++    var number, school, discipline, topic: String
++    var student, group, direction, course: String
++    var supervisor, position: String
++    var feminine: Bool
++    var city, year: String
++    var practiceKind, practiceType, practicePlace, practiceFrom, practiceTo: String
++
++    static var currentYear: Int { Calendar(identifier: .gregorian).component(.year, from: Date()) }
++
++    static func clean(_ s: String) -> String {
++        s.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
++    }
++
++    private func clean(_ s: String) -> String { Self.clean(s) }
++
++    var heading: String {
++        if type == .practiceReport { return "ОТЧЁТ" }
++        let title = type.label.uppercased()
++        let n = clean(number).trimmingCharacters(in: CharacterSet(charactersIn: "№ "))
++        return type.numbered && !n.isEmpty ? title + " № " + n : title
++    }
++
++    var footer: String {
++        let c = clean(city)
++        return (c.isEmpty ? "Архангельск" : c) + " " + (clean(year).isEmpty ? String(Self.currentYear) : clean(year))
++    }
++
++    var filename: String {
++        let suffix = type == .practiceReport ? practicePlace : discipline
++        let rejected = CharacterSet.controlCharacters.union(CharacterSet(charactersIn: "/\\:?*\"<>|"))
++        let safe = clean(suffix).components(separatedBy: rejected).filter { !$0.isEmpty }.joined(separator: "-")
++        return "Титульный лист" + (safe.isEmpty ? "" : " - " + String(safe.prefix(54)))
++    }
++
++    var problem: String? {
++        let y = clean(year)
++        if !y.isEmpty && (y.count != 4 || !(1900...2200).contains(Int(y) ?? 0)) {
++            return "Укажи четырёхзначный год или оставь поле пустым."
++        }
++        let lines = self.lines
++        if lines.contains(where: { $0.text.count > ($0.rightBlock ? 185 : 260) }) || clean(city).count > 65 {
++            return "Сократи длинные поля, чтобы титульный лист поместился на A4."
++        }
++        return nil
++    }
++
++    var lines: [ReportLine] {
++        let quoted: (String) -> String = { raw in
++            let value = Self.clean(raw).trimmingCharacters(in: CharacterSet(charactersIn: "\"«»"))
++            return value.isEmpty ? "____________________________" : "«" + value + "»"
++        }
++        let filled: (String) -> String = { raw in
++            let s = Self.clean(raw)
++            return s.isEmpty ? "_______________________" : s
++        }
++        var result: [ReportLine] = [
++            .init(text: "МИНИСТЕРСТВО НАУКИ И ВЫСШЕГО ОБРАЗОВАНИЯ РОССИЙСКОЙ ФЕДЕРАЦИИ", size: 12),
++            .init(text: "федеральное государственное автономное образовательное учреждение высшего образования", size: 12),
++            .init(text: "«Северный (Арктический) федеральный университет имени М.В. Ломоносова»", size: 14, bold: true, spaceAfter: 12),
++            .init(text: filled(school)),
++            .init(text: "(наименование высшей школы / филиала / института / колледжа)", size: 10),
++            .init(text: heading, size: 16, bold: true, spaceBefore: 48, spaceAfter: 8)
++        ]
++        if type == .practiceReport {
++            result += [
++                .init(text: "о прохождении практики", bold: true, spaceAfter: 12),
++                .init(text: "Вид практики: " + filled(practiceKind), alignLeft: true),
++                .init(text: "Тип практики: " + filled(practiceType), alignLeft: true),
++                .init(text: "Место прохождения практики: " + filled(practicePlace), alignLeft: true),
++                .init(text: "Срок прохождения: с " + filled(practiceFrom) + " по " + filled(practiceTo), alignLeft: true, spaceAfter: 20)
++            ]
++        } else {
++            result += [
++                .init(text: "По дисциплине " + quoted(discipline), spaceAfter: 5),
++                .init(text: "На тему " + quoted(topic), bold: !clean(topic).isEmpty, spaceAfter: 24)
++            ]
++        }
++        result += [
++            .init(text: feminine ? "Выполнила обучающаяся:" : "Выполнил обучающийся:", rightBlock: true),
++            .init(text: filled(student), rightBlock: true)
++        ]
++        if !clean(direction).isEmpty { result.append(.init(text: clean(direction), rightBlock: true)) }
++        if !clean(course).isEmpty { result.append(.init(text: "Курс: " + clean(course), rightBlock: true)) }
++        result += [
++            .init(text: "Группа: " + filled(group), rightBlock: true, spaceAfter: 8),
++            .init(text: type == .practiceReport ? "Руководитель практики от университета:" : "Руководитель:", rightBlock: true),
++            .init(text: filled(supervisor), rightBlock: true)
++        ]
++        if !clean(position).isEmpty { result.append(.init(text: clean(position), rightBlock: true)) }
++        let assessment: String
++        switch type {
++        case .courseWork, .courseProject: assessment = "Отметка о защите: __________"
++        case .practiceReport: assessment = "Отметка о защите отчёта: __________"
++        default: assessment = "Отметка о зачёте: __________"
++        }
++        result += [
++            .init(text: assessment, rightBlock: true, spaceBefore: 12),
++            .init(text: "Дата: __________", rightBlock: true),
++            .init(text: "Подпись руководителя: __________", rightBlock: true)
++        ]
++        return result
++    }
++}
++
++enum ReportPDF {
++    static func render(_ draft: ReportDraft) throws -> Data {
++        let page = CGRect(x: 0, y: 0, width: 595.3, height: 841.9)
++        let left: CGFloat = 85.05, right: CGFloat = 28.35, top: CGFloat = 56.7
++        let bottom: CGFloat = 56.7, offset: CGFloat = 226.8
++        func font(_ line: ReportLine) -> UIFont {
++            UIFont(name: line.bold ? "TimesNewRomanPS-BoldMT" : "TimesNewRomanPSMT", size: CGFloat(line.size))
++                ?? .systemFont(ofSize: CGFloat(line.size), weight: line.bold ? .bold : .regular)
++        }
++        func attributes(_ line: ReportLine) -> [NSAttributedString.Key: Any] {
++            let style = NSMutableParagraphStyle()
++            style.alignment = line.rightBlock || line.alignLeft ? .left : .center
++            style.lineBreakMode = .byWordWrapping
++            style.lineHeightMultiple = 1.15
++            return [.font: font(line), .foregroundColor: UIColor.black, .paragraphStyle: style]
++        }
++        var y = top
++        var rows: [(String, CGRect, [NSAttributedString.Key: Any])] = []
++        for line in draft.lines {
++            let x = left + (line.rightBlock ? offset : 0)
++            let width = page.width - x - right
++            let attr = attributes(line)
++            let height = ceil((line.text as NSString).boundingRect(
++                with: CGSize(width: width, height: page.height), options: [.usesLineFragmentOrigin, .usesFontLeading],
++                attributes: attr, context: nil
++            ).height)
++            y += CGFloat(line.spaceBefore)
++            rows.append((line.text, CGRect(x: x, y: y, width: width, height: height + 1), attr))
++            y += height + CGFloat(line.spaceAfter)
++        }
++        guard y < page.height - bottom - 25 else { throw ReportLayoutError.tooLong }
++        let footer = ReportLine(text: draft.footer)
++        rows.append((footer.text, CGRect(x: left, y: page.height - bottom - 17, width: page.width - left - right, height: 20), attributes(footer)))
++        return UIGraphicsPDFRenderer(bounds: page).pdfData { context in
++            context.beginPage()
++            for (text, rect, attrs) in rows {
++                (text as NSString).draw(with: rect, options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: attrs, context: nil)
++            }
++        }
++    }
++}
++
++enum ReportLayoutError: LocalizedError {
++    case tooLong
++    var errorDescription: String? { "Текст не помещается на A4. Сократи длинные поля." }
+ }
+ 
+ // MARK: - Сборка .docx (минимальный документ Word без сторонних библиотек)
+ 
+ enum DocxBuilder {
++    private static let w = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
++    private static let r = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
++
+     private static func esc(_ s: String) -> String {
+-        s.replacingOccurrences(of: "&", with: "&amp;")
++        let safe = s.unicodeScalars.filter {
++            switch $0.value {
++            case 0x9, 0xA, 0xD, 0x20...0xD7FF, 0xE000...0xFFFD, 0x10000...0x10FFFF: return true
++            default: return false
++            }
++        }
++        return String(String.UnicodeScalarView(safe))
++            .replacingOccurrences(of: "&", with: "&amp;")
+             .replacingOccurrences(of: "<", with: "&lt;")
+             .replacingOccurrences(of: ">", with: "&gt;")
+             .replacingOccurrences(of: "\"", with: "&quot;")
+     }
+ 
+-    private static func p(_ text: String, align: String = "center", bold: Bool = false, size: Int = 28,
+-                          caps: Bool = false, indentLeft: Int = 0) -> String {
+-        let ind = indentLeft > 0 ? "<w:ind w:left=\"\(indentLeft)\"/>" : ""
+-        let b = bold ? "<w:b/><w:bCs/>" : ""
+-        let c = caps ? "<w:caps/>" : ""
++    private static func p(_ line: ReportLine) -> String {
++        let align = line.rightBlock || line.alignLeft ? "left" : "center"
++        let indent = line.rightBlock ? "<w:ind w:left=\"4536\"/>" : ""
++        let bold = line.bold ? "<w:b/><w:bCs/>" : ""
++        let size = line.size * 2
+         return """
+-        <w:p><w:pPr><w:jc w:val="\(align)"/><w:spacing w:before="0" w:after="0" w:line="276" w:lineRule="auto"/>\(ind)</w:pPr>\
+-        <w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman"/>\(b)\(c)\
+-        <w:sz w:val="\(size)"/><w:szCs w:val="\(size)"/></w:rPr><w:t xml:space="preserve">\(esc(text))</w:t></w:r></w:p>
++        <w:p><w:pPr><w:spacing w:before="\(line.spaceBefore * 20)" w:after="\(line.spaceAfter * 20)" w:line="276" w:lineRule="auto"/>\(indent)<w:jc w:val="\(align)"/></w:pPr>        <w:r><w:rPr><w:rFonts w:ascii="Times New Roman" w:hAnsi="Times New Roman" w:cs="Times New Roman" w:eastAsia="Times New Roman"/>\(bold)        <w:sz w:val="\(size)"/><w:szCs w:val="\(size)"/></w:rPr><w:t xml:space="preserve">\(esc(line.text))</w:t></w:r></w:p>
+         """
+     }
+ 
+-    private static func blank(_ n: Int) -> String { String(repeating: p(""), count: n) }
+-
+-    static func titlePage(school: String, workTitle: String, discipline: String, topic: String,
+-                          student: String, group: String, supervisor: String, position: String, year: Int) -> Data {
+-        var body = ""
+-        body += p("МИНИСТЕРСТВО НАУКИ И ВЫСШЕГО ОБРАЗОВАНИЯ РОССИЙСКОЙ ФЕДЕРАЦИИ", size: 24)
+-        body += p("федеральное государственное автономное образовательное учреждение высшего образования", size: 24)
+-        body += p("«Северный (Арктический) федеральный университет имени М.В. Ломоносова»", bold: true, size: 24)
+-        body += blank(1)
+-        body += p(school, size: 28)
+-        body += blank(6)
+-        body += p(workTitle, bold: true, size: 32)
+-        body += blank(1)
+-        if !discipline.isEmpty { body += p("по дисциплине «\(discipline)»", size: 28) }
+-        if !topic.isEmpty { body += p("на тему: «\(topic)»", size: 28) }
+-        body += blank(6)
+-        body += p("Выполнил:", align: "left", size: 28, indentLeft: 5103)
+-        body += p("студент группы \(group)", align: "left", size: 28, indentLeft: 5103)
+-        body += p(student, align: "left", size: 28, indentLeft: 5103)
+-        body += blank(1)
+-        body += p("Проверил:", align: "left", size: 28, indentLeft: 5103)
+-        if !position.isEmpty { body += p(position, align: "left", size: 28, indentLeft: 5103) }
+-        body += p(supervisor, align: "left", size: 28, indentLeft: 5103)
+-        body += blank(7)
+-        body += p("Архангельск \(year)", size: 28)
+-
++    static func titlePage(_ draft: ReportDraft) -> Data {
++        let body = draft.lines.map(p).joined()
+         let document = """
+         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+-        <w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body>\(body)\
+-        <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="567" w:bottom="1134" w:left="1701" w:header="709" w:footer="709" w:gutter="0"/></w:sectPr>\
+-        </w:body></w:document>
++        <w:document xmlns:w="\(w)" xmlns:r="\(r)"><w:body>\(body)        <w:sectPr><w:footerReference w:type="first" r:id="rId1"/><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1134" w:right="567" w:bottom="1134" w:left="1701" w:header="709" w:footer="1000" w:gutter="0"/><w:titlePg/></w:sectPr>        </w:body></w:document>
+         """
+         let contentTypes = """
+         <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+-        <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">\
+-        <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>\
+-        <Default Extension="xml" ContentType="application/xml"/>\
+-        <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>\
+-        </Types>
++        <Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">        <Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>        <Default Extension="xml" ContentType="application/xml"/>        <Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>        <Override PartName="/word/footer1.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.footer+xml"/>        </Types>
+         """
+-        let rels = """
+-        <?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+-        <Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">\
+-        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="word/document.xml"/>\
+-        </Relationships>
+-        """
++        let relNamespace = "http://schemas.openxmlformats.org/package/2006/relationships"
++        let rootRels = "<Relationships xmlns=\"\(relNamespace)\"><Relationship Id=\"rId1\" Type=\"\(r)/officeDocument\" Target=\"word/document.xml\"/></Relationships>"
++        let documentRels = "<Relationships xmlns=\"\(relNamespace)\"><Relationship Id=\"rId1\" Type=\"\(r)/footer\" Target=\"footer1.xml\"/></Relationships>"
++        let footer = "<w:ftr xmlns:w=\"\(w)\">\(p(ReportLine(text: draft.footer)))</w:ftr>"
+         return ZipWriter.make([
+             ("[Content_Types].xml", Data(contentTypes.utf8)),
+-            ("_rels/.rels", Data(rels.utf8)),
+-            ("word/document.xml", Data(document.utf8))
++            ("_rels/.rels", Data(rootRels.utf8)),
++            ("word/document.xml", Data(document.utf8)),
++            ("word/_rels/document.xml.rels", Data(documentRels.utf8)),
++            ("word/footer1.xml", Data(footer.utf8))
+         ])
+     }
+ }
+--- a/project.yml
++++ b/project.yml
+@@ -14,8 +14,8 @@
+ settings:
+   base:
+     SWIFT_VERSION: "5.0"
+-    MARKETING_VERSION: "20.12"
+-    CURRENT_PROJECT_VERSION: "162"
++    MARKETING_VERSION: "20.13"
++    CURRENT_PROJECT_VERSION: "163"
+     TARGETED_DEVICE_FAMILY: "1"
+     # скорость и размер: весь модуль оптимизируется целиком, неиспользуемый код вырезается
+     SWIFT_COMPILATION_MODE: wholemodule
+--- /dev/null
++++ b/scripts/test-pair-numbers.sh
+@@ -0,0 +1,33 @@
++#!/usr/bin/env bash
++# Regression test for Bells itself, on macOS or Linux with a Swift toolchain.
++set -euo pipefail
++app="$(cd "$(dirname "$0")/.." && pwd)"
++work="$(mktemp -d)"
++trap 'rm -rf "$work"' EXIT
++{
++  echo 'import Foundation'
++  # Compile the actual implementation; do not keep a second copy of the bells table.
++  sed -n '/^enum Bells {$/,/^}$/p' "$app/Shared/Schedule.swift"
++  cat <<'SWIFT'
++let iso = ISO8601DateFormatter()
++let cases: [(String, Int?)] = [
++    ("2026-12-09T05:20:00Z", 1), // 08:20 Moscow
++    ("2026-12-09T07:10:00Z", 2), // first displayed lesson, still second bell
++    ("2026-12-09T09:00:00Z", 3),
++    ("2026-12-09T11:30:00Z", 4), // third bell can be absent, still fourth bell
++    ("2026-12-09T13:15:00Z", 5),
++    ("2026-12-09T15:00:00Z", 6),
++    ("2026-12-09T16:45:00Z", 7),
++    ("2026-12-09T07:09:00Z", nil),
++    ("2026-12-09T10:00:00Z", nil), // 13:00 Moscow, outside the table
++]
++for (input, expected) in cases {
++    let date = iso.date(from: input)!
++    let result = Bells.confirmedPair(for: date)
++    precondition(result == expected, "\(input): expected \(String(describing: expected)), got \(String(describing: result))")
++}
++print("PASS: verified all seven bells, gap days, off-grid starts, and Moscow time-zone conversion")
++SWIFT
++} > "$work/check.swift"
++TZ=Europe/Berlin swift "$work/check.swift"
++TZ=Asia/Vladivostok swift "$work/check.swift"

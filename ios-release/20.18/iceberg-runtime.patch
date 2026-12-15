@@ -1,0 +1,22 @@
+--- a/Sources/STOStudioView.swift
++++ b/Sources/STOStudioView.swift
+@@ -544,10 +544,15 @@
+                 navigate(web, token: token)
+                 return
+             }
+-            // Keep the existing app-specific metrics block; fail closed if
+-            // WebKit cannot install it instead of loading an unrestricted page.
+-            let metricsOnly = #"[{"trigger":{"url-filter":"^https://functions\\.yandexcloud\\.net/d4e43red8p3b1m9jftnf(/|\\?|$)"},"action":{"type":"block"}}]"#
+-            WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "arktika-sto-no-metrics-v1", encodedContentRuleList: metricsOnly) { [weak self, weak web] rules, _ in
++            // WebKit's content-rule regex parser rejects alternation, so exact
++            // and slash/query forms must be two rules. Do not load without them.
++            let metricsOnly = #"""
++            [
++              {"trigger":{"url-filter":"^https://functions\\.yandexcloud\\.net/d4e43red8p3b1m9jftnf$"},"action":{"type":"block"}},
++              {"trigger":{"url-filter":"^https://functions\\.yandexcloud\\.net/d4e43red8p3b1m9jftnf[/?]"},"action":{"type":"block"}}
++            ]
++            """#
++            WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "arktika-sto-no-metrics-v2", encodedContentRuleList: metricsOnly) { [weak self, weak web] rules, _ in
+                 DispatchQueue.main.async {
+                     guard let self, let web, self.attempt == token else { return }
+                     guard let rules else {

@@ -1,0 +1,194 @@
+--- a/Sources/SAFUApp.swift
++++ b/Sources/SAFUApp.swift
+@@ -8,6 +8,18 @@
+     /// Хранилища появляются только когда данные телефона доступны (см. LaunchGuard)
+     @StateObject private var boot = Boot()
+     @Environment(\.scenePhase) private var bootPhase
++    @Environment(\.accessibilityReduceMotion) private var reduceMotion
++    @State private var showSplash = true
++    @State private var bootMessage: String?
++
++    @MainActor
++    private func startBoot() {
++        boot.startIfReady()
++        bootMessage = boot.stores != nil ? nil :
++            (UIApplication.shared.isProtectedDataAvailable
++             ? "Не удалось открыть данные. Попробуй ещё раз."
++             : "Разблокируй iPhone, чтобы открыть данные.")
++    }
+ 
+     init() {
+         UNUserNotificationCenter.current().delegate = NotificationDelegate.shared
+@@ -17,39 +29,40 @@
+ 
+     var body: some Scene {
+         WindowGroup {
+-            if let s = boot.stores {
+-                ContentView(stores: s)
+-                    .environmentObject(s.store)
+-                    .environmentObject(s.tasks)
+-                    .environmentObject(s.schedule)
+-                    .environmentObject(s.attendance)
+-                    .modifier(MacWindowSetup())
+-            } else {
+-                VStack(spacing: 12) {
+-                    ProgressView()
+-                    Text("Открываю Арктику")
+-                        .font(.headline)
+-                    Text("Если iPhone только что перезапустился, разблокируй его.")
+-                        .font(.footnote)
+-                        .foregroundStyle(.secondary)
+-                        .multilineTextAlignment(.center)
+-                    if bootPhase == .active {
+-                        Button("Повторить") { boot.startIfReady() }
+-                    }
++            ZStack {
++                if let s = boot.stores {
++                    ContentView(showSplash: showSplash, stores: s)
++                        .environmentObject(s.store)
++                        .environmentObject(s.tasks)
++                        .environmentObject(s.schedule)
++                        .environmentObject(s.attendance)
++                        .modifier(MacWindowSetup())
++                        .allowsHitTesting(!showSplash)
++                        .accessibilityHidden(showSplash)
+                 }
+-                .padding()
+-                .frame(maxWidth: .infinity, maxHeight: .infinity)
+-                .background(Color(.systemBackground).ignoresSafeArea())
+-                .task(id: bootPhase) {
+-                    // Let the launch view get a frame before loading local stores.
+-                    try? await Task.sleep(nanoseconds: 80_000_000)
+-                    guard !Task.isCancelled else { return }
+-                    boot.startIfReady()
+-                }
+-                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
+-                    boot.startIfReady()
++                if showSplash {
++                    SplashView(message: bootMessage, retry: bootPhase == .active ? { startBoot() } : nil)
++                        .transition(.opacity)
++                        .zIndex(1)
+                 }
+             }
++            .modifier(AppearanceRoot())
++            .task(id: bootPhase) {
++                guard boot.stores == nil else { return }
++                await Task.yield()
++                guard !Task.isCancelled else { return }
++                startBoot()
++            }
++            .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
++                if boot.stores == nil { startBoot() }
++            }
++            .task(id: boot.stores != nil) {
++                guard boot.stores != nil, showSplash else { return }
++                // Подложка уже смонтирована; не держим человека на заставке по таймеру.
++                await Task.yield()
++                guard !Task.isCancelled else { return }
++                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { showSplash = false }
++            }
+         }
+         // Фоновое обновление: iOS иногда будит приложение, и Live Activity
+         // переключается на следующую пару даже без открытия приложения
+@@ -118,7 +131,7 @@
+     @AppStorage("theme") private var theme = AccentTheme.blue.rawValue
+     @AppStorage("theme.seasonal") private var seasonalTheme = false
+     @AppStorage("look.pack") private var lookPack = ""
+-    @State private var showSplash = true
++    let showSplash: Bool
+     /// Хранилища — простыми ссылками, без подписки. Раньше любое их изменение (синхронизация с РУЗ,
+     /// «Недавние», правка задачи) пересобирало корень приложения со всеми вкладками и окнами.
+     /// Экраны, которым нужны данные, подписаны на них сами
+@@ -164,9 +177,9 @@
+     private var shielded: Bool {
+         #if targetEnvironment(macCatalyst)
+         // на Mac окно неактивно, пока работаешь в другом приложении, — прячем только свёрнутое
+-        privacyShield && scenePhase == .background && !showSplash
++        privacyShield && scenePhase == .background
+         #else
+-        privacyShield && scenePhase != .active && !showSplash
++        privacyShield && scenePhase != .active
+         #endif
+     }
+ 
+@@ -204,14 +217,6 @@
+ 
+             // салют и конфетти — в своём окне поверх всего (см. FXLayer)
+ 
+-            if showSplash {
+-                SplashView()
+-                    .allowsHitTesting(false)
+-                    .accessibilityHidden(true)
+-                    .transition(.opacity)
+-                    .zIndex(1)
+-            }
+-
+             // в переключателе приложений не видно оценок, паролей и файлов
+             if shielded {
+                 PrivacyShield()
+@@ -464,11 +469,7 @@
+             let list = AppTab.parse(tabsRaw)
+             if !list.contains(where: { $0.rawValue == tab }) { tab = list.first?.rawValue ?? "home" }
+         }
+-        .task {
+-            try? await Task.sleep(nanoseconds: 450_000_000)
+-            guard !Task.isCancelled else { return }
+-            withAnimation(.easeOut(duration: 0.22)) { showSplash = false }
+-        }
++
+     }
+ 
+     /// Пара с фото для уведомления «отправь ребятам»
+@@ -536,7 +537,8 @@
+ }
+ 
+ struct SplashView: View {
+-    @State private var pop = false
++    var message: String?
++    var retry: (() -> Void)?
+ 
+     var body: some View {
+         ZStack {
+@@ -551,28 +553,33 @@
+                 Image(systemName: "snowflake")
+                     .font(.system(size: 72, weight: .semibold))
+                     .foregroundStyle(brandGradient)
+-                    .scaleEffect(pop ? 1 : 0.4)
+-                    .rotationEffect(.degrees(pop ? 0 : -120))
+                 Text(AppInfo.name)
+                     .font(.system(size: 36, weight: .heavy, design: .rounded))
+-                    .opacity(pop ? 1 : 0)
+-                    .offset(y: pop ? 0 : 12)
+                 Text("всё для учёбы в одном месте")
+                     .font(.subheadline)
+                     .foregroundStyle(.secondary)
+-                    .opacity(pop ? 1 : 0)
+                 Text("by @\(Developer.telegram)")
+                     .font(.caption2.weight(.bold))
+                     .foregroundStyle(Color.brand)
+-                    .opacity(pop ? 0.9 : 0)
+                 Text("версия \((Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "")")
+                     .font(.caption.weight(.semibold))
+                     .foregroundStyle(.secondary)
+-                    .opacity(pop ? 1 : 0)
+             }
+         }
+-        .onAppear {
+-            withAnimation(.spring(response: 0.5, dampingFraction: 0.62)) { pop = true }
++        .overlay(alignment: .bottom) {
++            if let message {
++                VStack(spacing: 8) {
++                    Text(message)
++                        .font(.footnote)
++                        .foregroundStyle(.secondary)
++                        .multilineTextAlignment(.center)
++                    if let retry {
++                        Button("Повторить", action: retry)
++                            .padding(.vertical, 8)
++                    }
++                }
++                .padding()
++            }
+         }
+     }
+ }

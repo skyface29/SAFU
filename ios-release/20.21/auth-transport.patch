@@ -1,0 +1,118 @@
+--- a/Sources/WebScreen.swift
++++ b/Sources/WebScreen.swift
+@@ -12,8 +12,6 @@
+     @Published var title = ""
+     @Published var errorText: String?
+     @Published var toast: String?
+-    /// Предложение сохранить пароль (показываем после успешного входа)
+-
+     /// Главная страница ресурса — на неё откатываемся, если сохранённая страница не открылась
+     var homeURL: URL?
+     private var triedFallback = false
+--- a/Sources/Passwords.swift
++++ b/Sources/Passwords.swift
+@@ -107,10 +107,11 @@
+         return try? JSONDecoder().decode(SiteCredential.self, from: d)
+     }
+ 
+-    static func save(_ c: SiteCredential) {
++    static func save(_ c: SiteCredential) -> Bool {
+         var c = c
+         c.host = c.host.lowercased()
+-        if let d = try? JSONEncoder().encode(c) { Keychain.set(d, for: prefix + c.host) }
++        guard let d = try? JSONEncoder().encode(c) else { return false }
++        return Keychain.set(d, for: prefix + c.host)
+     }
+ 
+     static func delete(_ host: String) {
+@@ -129,6 +130,18 @@
+     }
+ }
+ 
++// Authenticated API calls must never carry an app-supplied Cookie header through a redirect.
++final class NoCredentialRedirects: NSObject, URLSessionTaskDelegate {
++    static let shared = NoCredentialRedirects()
++
++    func urlSession(_ session: URLSession, task: URLSessionTask,
++                    willPerformHTTPRedirection response: HTTPURLResponse,
++                    newRequest request: URLRequest,
++                    completionHandler: @escaping (URLRequest?) -> Void) {
++        completionHandler(nil)
++    }
++}
++
+ // MARK: - Очистка данных сайтов
+ // WebKit сам управляет сроком жизни сессий; приложение не копирует cookie в Keychain.
+ enum WebSession {
+--- a/Sources/GradeSync.swift
++++ b/Sources/GradeSync.swift
+@@ -110,7 +110,7 @@
+         req.httpShouldHandleCookies = false
+         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+         req.setValue("application/json", forHTTPHeaderField: "Accept")
+-        guard let pair = try? await URLSession.shared.data(for: req),
++        guard let pair = try? await URLSession.shared.data(for: req, delegate: NoCredentialRedirects.shared),
+               (pair.1 as? HTTPURLResponse)?.statusCode == 200 else { return nil }
+         return try? JSONSerialization.jsonObject(with: pair.0)
+     }
+--- a/Sources/Sakai.swift
++++ b/Sources/Sakai.swift
+@@ -45,9 +45,10 @@
+         guard let url = URL(string: base + path) else { throw SyncError.bad }
+         var req = URLRequest(url: url)
+         req.timeoutInterval = 20
++        req.httpShouldHandleCookies = false
+         for (k, v) in headers { req.setValue(v, forHTTPHeaderField: k) }
+         req.setValue("application/json", forHTTPHeaderField: "Accept")
+-        let (data, resp) = try await URLSession.shared.data(for: req)
++        let (data, resp) = try await URLSession.shared.data(for: req, delegate: NoCredentialRedirects.shared)
+         if let http = resp as? HTTPURLResponse, http.statusCode == 401 || http.statusCode == 403 { throw SyncError.notLoggedIn }
+         guard let obj = try? JSONSerialization.jsonObject(with: data) else { throw SyncError.notLoggedIn }
+         return obj
+--- a/Sources/MailWatch.swift
++++ b/Sources/MailWatch.swift
+@@ -587,7 +587,7 @@
+         c.httpShouldSetCookies = true
+         c.requestCachePolicy = .reloadIgnoringLocalCacheData
+         c.urlCache = nil
+-        session = URLSession(configuration: c)
++        session = URLSession(configuration: c, delegate: NoCredentialRedirects.shared, delegateQueue: nil)
+     }
+ 
+     deinit { session.finishTasksAndInvalidate() }
+@@ -1006,8 +1006,7 @@
+                 SecureField(MailWatch.account == nil ? "Пароль" : "Пароль сохранён — можно не вводить", text: $password)
+                     .textContentType(.password)
+                 Button {
+-                    saveCredential()
+-                    test()
++                    if saveCredential() { test() }
+                 } label: {
+                     HStack {
+                         Label("Сохранить и проверить", systemImage: "checkmark.circle.fill")
+@@ -1117,12 +1116,21 @@
+         MailWatch.transport = transport
+     }
+ 
+-    private func saveCredential() {
++    private func saveCredential() -> Bool {
+         let user = login.trimmingCharacters(in: .whitespaces)
+-        let pass = password.isEmpty ? (MailWatch.account?.pass ?? "") : password
+-        guard !user.isEmpty, !pass.isEmpty else { return }
+-        CredentialStore.save(SiteCredential(host: MailWatch.webHost, user: user, pass: pass))
++        if password.isEmpty, let old = MailWatch.account, old.user == user { return true }
++        guard !user.isEmpty, !password.isEmpty else {
++            good = false
++            status = "Введи логин и пароль от почты."
++            return false
++        }
++        guard CredentialStore.save(SiteCredential(host: MailWatch.webHost, user: user, pass: password)) else {
++            good = false
++            status = "Не удалось сохранить пароль. Разблокируй устройство и попробуй снова."
++            return false
++        }
+         password = ""
++        return true
+     }
+ 
+     private func test() {

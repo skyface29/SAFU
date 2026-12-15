@@ -1,0 +1,91 @@
+name: iPhone 20.26 (177) main-source QA
+on:
+  push:
+    branches: [fix/iphone-20-26-main-qa]
+    paths: ['SAFU.zip', 'ios-release/**', '.github/workflows/build.yml', '.github/workflows/ios-20-26-check.yml']
+permissions:
+  contents: read
+concurrency:
+  group: iphone-20-26-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  verify:
+    runs-on: macos-15
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          persist-credentials: false
+      - name: Rebuild from the original archive and run release checks
+        run: |
+          set -euo pipefail
+          test "$(uname -s)" = Darwin
+          test "$(uname -m)" = arm64
+          bash ios-release/20.26/prepare.sh "$RUNNER_TEMP/arktika-verified" --verify
+          bash ios-release/20.26/prepare.sh "$RUNNER_TEMP/arktika" --assemble-only
+          # Compile exactly what the normal iPhone build will see.
+          diff -qr "$RUNNER_TEMP/arktika-verified/SAFU" "$RUNNER_TEMP/arktika/SAFU"
+      - name: Generate the Xcode project
+        timeout-minutes: 15
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+        run: |
+          set -euo pipefail
+          command -v xcodegen || brew install --force-bottle xcodegen
+          xcodegen --version
+          cd "$RUNNER_TEMP/arktika/SAFU"
+          xcodegen generate
+      - name: Compile the device target without signing or production keys
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP/arktika/SAFU"
+          xcodebuild -project SAFU.xcodeproj -scheme SAFU \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            SYMROOT="$RUNNER_TEMP/build" CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" YANDEX_MAPKIT_KEY="" \
+            -quiet build
+      - name: Validate an unsigned IPA and the bundled extensions
+        run: |
+          set -euo pipefail
+          cd "$RUNNER_TEMP"
+          mkdir Payload
+          ditto --norsrc --noextattr --noacl build/Release-iphoneos/SAFU.app Payload/SAFU.app
+          # Refuse links into files outside the product before ZIP dereferences them.
+          python3 - <<'PY'
+          from pathlib import Path
+          app = Path("Payload/SAFU.app").resolve(strict=True)
+          for entry in app.rglob("*"):
+              if entry.is_symlink():
+                  entry.resolve(strict=True).relative_to(app)
+          PY
+          for p in Payload/SAFU.app/Info.plist Payload/SAFU.app/PlugIns/*.appex/Info.plist; do
+            plutil -convert xml1 "$p"
+            plutil -lint "$p"
+          done
+          name="Arktika-20.26-177-unsigned.ipa"
+          zip -qX "$name" Payload/ Payload/SAFU.app/ Payload/SAFU.app/Info.plist
+          zip -qrX "$name" Payload -x '*.DS_Store' '*/._*' '__MACOSX*'
+          unzip -tq "$name"
+          unzip -q "$name" -d check
+          for product in check/Payload/SAFU.app check/Payload/SAFU.app/PlugIns/*.appex; do
+            info="$product/Info.plist"
+            test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$info")" = 20.26
+            test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$info")" = 177
+            exe=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$info")
+            xcrun lipo "$product/$exe" -verify_arch arm64
+          done
+          shasum -a 256 "$name"
+          echo "IPA_PATH=$RUNNER_TEMP/$name" >> "$GITHUB_ENV"
+      # A draft PR in a public repo does not make its artifacts private.
+      - name: Keep a short-lived IPA for private-repository testing only
+        if: github.event.repository.private == true
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: arktika-iphone-20.26-177-unsigned
+          path: ${{ env.IPA_PATH }}
+          retention-days: 3
+          if-no-files-found: error

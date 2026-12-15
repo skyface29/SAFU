@@ -1,0 +1,63 @@
+--- a/Sources/ScheduleView.swift
++++ b/Sources/ScheduleView.swift
+@@ -106,14 +106,14 @@
+ enum FirstPairCaption {
+     static func label(pair: Int?, time: String) -> String {
+         switch pair {
+-        case 1: return "Сегодня к первой паре"
+-        case 2: return "Сегодня ко второй паре"
+-        case 3: return "Сегодня к третьей паре"
+-        case 4: return "Сегодня к четвёртой паре"
+-        case 5: return "Сегодня к пятой паре"
+-        case 6: return "Сегодня к шестой паре"
+-        case 7: return "Сегодня к седьмой паре"
+-        default: return "Первая пара сегодня в \(time)"
++        case 1: return "К первой паре"
++        case 2: return "Ко второй паре"
++        case 3: return "К третьей паре"
++        case 4: return "К четвёртой паре"
++        case 5: return "К пятой паре"
++        case 6: return "К шестой паре"
++        case 7: return "К седьмой паре"
++        default: return "Начало в \(time)"
+         }
+     }
+ }
+@@ -596,6 +596,7 @@
+     private func firstPairBadge(_ slot: LessonSlot) -> some View {
+         let start = Fmt.formatter("H:mm").string(from: slot.start)
+         let text = FirstPairCaption.label(pair: slot.displayPair, time: start)
++        let hasPairNumber = slot.displayPair.map { (1...7).contains($0) } ?? false
+         return HStack(spacing: 7) {
+             Image(systemName: "clock")
+                 .foregroundStyle(Color.brand)
+@@ -603,7 +604,7 @@
+             Text(text)
+                 .foregroundStyle(.primary)
+                 .fixedSize(horizontal: false, vertical: true)
+-            if let pair = slot.displayPair, (1...7).contains(pair) {
++            if hasPairNumber {
+                 Text(start)
+                     .monospacedDigit()
+                     .foregroundStyle(.secondary)
+@@ -616,8 +617,8 @@
+         .background(Color.brand.opacity(0.13), in: Capsule())
+         .frame(maxWidth: .infinity, alignment: .leading)
+         .accessibilityElement(children: .ignore)
+-        .accessibilityLabel(slot.displayPair == nil ? text : "\(text), в \(start)")
+-        .accessibilityIdentifier("schedule.firstPairToday")
++        .accessibilityLabel(hasPairNumber ? "\(text), в \(start)" : text)
++        .accessibilityIdentifier("schedule.firstPairForSelectedDay")
+     }
+ 
+     // MARK: пары дня
+@@ -631,8 +632,7 @@
+                        text: emptyText)
+         } else {
+             VStack(spacing: 10) {
+-                if Calendar.current.isDateInToday(selectedDate),
+-                   let first = slots.min(by: { $0.start < $1.start }) {
++                if let first = slots.min(by: { $0.start < $1.start }) {
+                     firstPairBadge(first)
+                 }
+                 if !schedule.data.usesRuz && schedule.data.isArchived(selectedDate) {
