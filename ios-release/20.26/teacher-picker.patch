@@ -1,0 +1,254 @@
+--- a/Shared/Subgroups.swift
++++ b/Shared/Subgroups.swift
+@@ -21,6 +21,16 @@
+     var allRows: [SubgroupRow] { [primary] + alternatives }
+     var hasSubgroupDeck: Bool { isSubgroup && (primary.state != .mine || !alternatives.isEmpty) }
+     var deckRows: [SubgroupRow] { primary.state == .mine ? alternatives : allRows }
++
++    // choices is built before “Только моя” filters the cards. An already
++    // selected group must still allow changing teachers without changing mode.
++    var pickerTeachers: [String] { isSubgroup ? primary.choices : [] }
++
++    func pickerLabel(for teacher: String) -> String {
++        let matches = allRows.filter { Subgroups.key($0.slot.lesson.teacher) == Subgroups.key(teacher) }
++        guard matches.count == 1, let room = matches.first?.slot.lesson.room, !room.isEmpty else { return teacher }
++        return "\(teacher) · ауд. \(room)"
++    }
+ }
+ 
+ enum Subgroups {
+--- a/Sources/ScheduleView.swift
++++ b/Sources/ScheduleView.swift
+@@ -639,15 +639,25 @@
+ 
+     @ViewBuilder private func dayContent(_ allRows: [SubgroupRow]) -> some View {
+         subgroupDayContent(Subgroups.scheduleBlocks(allRows, mode: schedule.data.subgroupMode),
+-                           hasUnfilteredRows: !allRows.isEmpty)
+-    }
+-
+-    @ViewBuilder private func subgroupDayContent(_ blocks: [SubgroupScheduleBlock], hasUnfilteredRows: Bool) -> some View {
++                           allRows: allRows)
++    }
++
++    @ViewBuilder private func subgroupDayContent(_ blocks: [SubgroupScheduleBlock], allRows: [SubgroupRow]) -> some View {
+         if blocks.isEmpty {
+             let busy = schedule.syncing || schedule.loadingWeek
+-            EmptyState(icon: busy ? "arrow.triangle.2.circlepath" : (isPastUnknown ? "clock.badge.questionmark" : "sun.max.fill"),
+-                       title: hasUnfilteredRows ? "У твоей подгруппы пар нет" : (busy ? "Ищу в РУЗ…" : (isPastUnknown ? "Эта неделя не сохранена" : "Пар нет")),
+-                       text: hasUnfilteredRows ? "Показ подгрупп можно изменить в меню ···." : emptyText)
++            if allRows.isEmpty {
++                EmptyState(icon: busy ? "arrow.triangle.2.circlepath" : (isPastUnknown ? "clock.badge.questionmark" : "sun.max.fill"),
++                           title: busy ? "Ищу в РУЗ…" : (isPastUnknown ? "Эта неделя не сохранена" : "Пар нет"),
++                           text: emptyText)
++            } else {
++                VStack(spacing: 8) {
++                    EmptyState(icon: "person.2", title: "У твоей подгруппы пар нет",
++                               text: "Можно сменить преподавателя или посмотреть все подгруппы.")
++                    subgroupMenu(allRows)
++                        .buttonStyle(.bordered)
++                        .frame(minHeight: 44)
++                }
++            }
+         } else {
+             VStack(spacing: 10) {
+                 if let first = blocks.map(\.primary).filter({ $0.state != .other }).map(\.slot).min(by: { $0.start < $1.start }) {
+@@ -728,7 +738,7 @@
+     }
+ 
+     private func subgroupMenu(_ rows: [SubgroupRow]) -> some View {
+-        let options = Dictionary(grouping: rows.filter { !$0.choices.isEmpty }, by: { $0.slot.lesson.subject })
++        let options = Dictionary(grouping: rows.filter { $0.state != .ordinary }, by: { $0.slot.lesson.subject })
+         let onlyMine = schedule.data.subgroupMode == .onlyMine
+         return Menu {
+             Section("Показ подгрупп") {
+@@ -795,6 +805,10 @@
+                     }
+                 }
+             }
++        } else if block.isSubgroup {
++            // In “Только моя” the selected card has no deck, but the
++            // teacher control must remain reachable on that card.
++            subgroupCover(block, expanded: false)
+         } else {
+             scheduleCard(slot)
+         }
+@@ -803,23 +817,27 @@
+     private func subgroupCover(_ block: SubgroupScheduleBlock, expanded: Bool) -> some View {
+         let slot = block.primary.slot
+         let isMine = block.primary.state == .mine
+-        return Button {
+-            Haptics.tap()
+-            withAnimation(subgroupDeckAnimation) {
+-                if expanded { expandedSubgroups.remove(block.id) }
+-                else { expandedSubgroups.insert(block.id) }
+-            }
+-        } label: {
+-            SlotRow(slot: slot, onMap: {}, showsAssignment: isMine,
+-                    mapIsInteractive: false, stackExpanded: expanded)
+-                .overlay {
+-                    if jump.isHighlighted(slot) {
+-                        PairHighlight(color: SubjectColor.color(for: slot.lesson.subject))
+-                            .allowsHitTesting(false)
+-                    }
+-                }
+-        }
+-        .buttonStyle(.plain)
++        let subject = slot.lesson.subject
++        let picker = SubgroupTeacherPicker(block: block, selected: schedule.data.subgroupChoice(for: subject)) {
++            saveSubgroup($0, subject: subject)
++        }
++        return SlotRow(
++            slot: slot, onMap: { openMap(slot.address) }, showsAssignment: isMine,
++            mapIsInteractive: !block.hasSubgroupDeck, stackExpanded: block.hasSubgroupDeck ? expanded : nil,
++            teacherPicker: picker, openSubgroup: {
++                Haptics.tap()
++                guard block.hasSubgroupDeck else { detail = slot; return }
++                withAnimation(subgroupDeckAnimation) {
++                    if expanded { expandedSubgroups.remove(block.id) }
++                    else { expandedSubgroups.insert(block.id) }
++                }
++            })
++        .overlay {
++            if jump.isHighlighted(slot) {
++                PairHighlight(color: SubjectColor.color(for: slot.lesson.subject))
++                    .allowsHitTesting(false)
++            }
++        }
+         .contextMenu {
+             if isMine {
+                 Button { detail = slot } label: { Label("Открыть пару", systemImage: "info.circle") }
+@@ -828,10 +846,6 @@
+                 }
+             }
+         }
+-        .accessibilityValue(expanded ? "Развёрнуто" : "Свёрнуто")
+-        .accessibilityHint(expanded ? "Свернуть подгруппы" : "Показать подгруппы")
+-        .accessibilityIdentifier("schedule.subgroups.deck")
+-
+     }
+ 
+     private func subgroupDeckEdge(inset: CGFloat, height: CGFloat) -> some View {
+@@ -1078,6 +1092,53 @@
+ 
+ // MARK: - Строка пары
+ 
++struct SubgroupTeacherPicker: View {
++    let block: SubgroupScheduleBlock
++    let selected: String?
++    let choose: (String?) -> Void
++
++    var body: some View {
++        if !block.pickerTeachers.isEmpty || selected != nil {
++            let title = selected == nil ? "Выбрать" : "Сменить"
++            Menu {
++                ForEach(block.pickerTeachers, id: \.self) { teacher in
++                    Button { choose(teacher) } label: {
++                        let label = block.pickerLabel(for: teacher)
++                        if selected.map(Subgroups.key) == Subgroups.key(teacher) {
++                            Label(label, systemImage: "checkmark")
++                        } else {
++                            Text(label)
++                        }
++                    }
++                }
++                if selected != nil {
++                    Divider()
++                    Button { choose(nil) } label: {
++                        Label("Сбросить выбор", systemImage: "arrow.uturn.backward")
++                    }
++                }
++            } label: {
++                HStack(spacing: 6) {
++                    Image(systemName: "person.crop.circle.badge.checkmark")
++                    Text("\(title) преподавателя")
++                        .fixedSize(horizontal: false, vertical: true)
++                    Image(systemName: "chevron.down").font(.caption2.weight(.bold))
++                }
++                .font(.caption.weight(.semibold))
++                .foregroundStyle(Color.brand)
++                .padding(.horizontal, 12).padding(.vertical, 7)
++                .background(Color.brand.opacity(0.11), in: Capsule())
++                .frame(minHeight: 44)
++                .contentShape(Rectangle())
++            }
++            .menuOrder(.fixed)
++            .accessibilityLabel("\(title) преподавателя: \(block.primary.slot.lesson.subject)")
++            .accessibilityValue(selected ?? "Не выбран")
++            .accessibilityIdentifier(selected == nil ? "schedule.subgroups.pickTeacher" : "schedule.subgroups.change")
++        }
++    }
++}
++
+ struct SlotRow: View {
+     let slot: LessonSlot
+     let onMap: () -> Void
+@@ -1085,6 +1146,8 @@
+     var mapIsInteractive = true
+     var stackExpanded: Bool? = nil
+     var isSubgroupAlternative = false
++    var teacherPicker: SubgroupTeacherPicker? = nil
++    var openSubgroup: (() -> Void)? = nil
+     @ObservedObject private var school = SchoolTimetable.shared
+     @AppStorage("group") private var ownGroup = ""
+     @AppStorage("schedule.teacher") private var showTeacher = true
+@@ -1125,7 +1188,7 @@
+         let minutesLeft = Int(ceil(slot.end.timeIntervalSince(now) / 60))
+         let color = SubjectColor.color(for: slot.lesson.subject)
+ 
+-        return HStack(alignment: .top, spacing: 12) {
++        let info = HStack(alignment: .top, spacing: 12) {
+             VStack(alignment: .leading, spacing: 2) {
+                 Text(hm(slot.start)).font(.subheadline.weight(.bold)).monospacedDigit()
+                 Text(hm(slot.end)).font(.caption).foregroundStyle(.secondary).monospacedDigit()
+@@ -1163,11 +1226,11 @@
+                         locationLabel
+                     }
+                 }
+-                if showsAssignment && showTeacher && !slot.lesson.teacher.isEmpty {
++                if showsAssignment && (showTeacher || isSubgroupAlternative) && !slot.lesson.teacher.isEmpty {
+                     Label(slot.lesson.teacher, systemImage: "person.fill")
+                         .font(.caption.weight(.semibold))
+                         .foregroundStyle(.primary.opacity(0.8))
+-                        .lineLimit(1)
++                        .lineLimit(isSubgroupAlternative ? nil : 1)
+                 }
+                 let stream = showsAssignment ? StreamInfo.groups(for: slot, own: ownGroup) : []
+                 if stream.count > 1 {
+@@ -1194,6 +1257,24 @@
+                     .accessibilityHidden(true)
+             }
+         }
++        // The menu and the deck button are siblings. Tapping the menu
++        // must not toggle the deck or open the lesson behind it.
++        return VStack(alignment: .leading, spacing: 0) {
++            if let openSubgroup, let teacherPicker {
++                if let stackExpanded {
++                    Button(action: openSubgroup) { info.contentShape(Rectangle()) }
++                        .buttonStyle(.plain)
++                        .accessibilityValue(stackExpanded ? "Развёрнуто" : "Свёрнуто")
++                        .accessibilityHint(stackExpanded ? "Свернуть подгруппы" : "Показать подгруппы")
++                        .accessibilityIdentifier("schedule.subgroups.deck")
++                } else {
++                    info.contentShape(Rectangle()).onTapGesture(perform: openSubgroup)
++                }
++                teacherPicker
++            } else {
++                info
++            }
++        }
+         .padding(compact ? 11 : 14)
+         .glassRow(20)
+         .overlay(alignment: .leading) {
+@@ -1201,10 +1282,12 @@
+             UnevenRoundedRectangle(topLeadingRadius: 20, bottomLeadingRadius: 20, style: .continuous)
+                 .fill(KindStyle.of(slot.lesson.kind).color)
+                 .frame(width: 5)
++                .allowsHitTesting(false)
+         }
+         .overlay(
+             RoundedRectangle(cornerRadius: 20, style: .continuous)
+                 .strokeBorder(color.opacity(active ? 0.6 : 0), lineWidth: 1.5)
++                .allowsHitTesting(false)
+         )
+         .opacity(past ? 0.55 : 1)
+         .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
