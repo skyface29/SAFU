@@ -1,4 +1,4 @@
-name: iPhone 20.27 encrypted IPA transfer
+name: iPhone 20.27 isolated simulator smoke
 on:
   push:
     branches: [qa/iphone-20-27-encrypted-delivery]
@@ -107,6 +107,7 @@ jobs:
           #error("Startup probe must not be used outside Simulator")
           #endif
           import UIKit
+          import CoreGraphics
           enum QAColdBootTrace {
               static var token: String? {
                   let p=ProcessInfo.processInfo
@@ -116,7 +117,8 @@ jobs:
               }
               static func begin() {
                   guard token != nil else { return }
-                  if ProcessInfo.processInfo.environment["ARKTIKA_QA_SCREEN"] == "home" {
+                  let screen=ProcessInfo.processInfo.environment["ARKTIKA_QA_SCREEN"] ?? UserDefaults.standard.string(forKey:"qaScreen")
+                  if screen == "home" {
                       // Explicitly model an onboarded account following the system.
                       // A truly fresh install keeps FirstLook's real default (dark).
                       UserDefaults.standard.set(true, forKey:"onboarded")
@@ -124,10 +126,10 @@ jobs:
                   }
                   mark("started")
               }
-              static func mark(_ phase: String, ready: Bool = false) {
+              static func mark(_ phase: String, kind: String = "stage") {
                   guard let token else { return }
                   let root=URL(fileURLWithPath:NSHomeDirectory()).appendingPathComponent("Documents",isDirectory:true)
-                  let url=root.appendingPathComponent("qa-" + token + (ready ? ".txt" : ".stage"))
+                  let url=root.appendingPathComponent("qa-" + token + ("." + kind))
                   do {
                       try FileManager.default.createDirectory(at: root, withIntermediateDirectories:true)
                       try phase.write(to:url, atomically:true, encoding:.utf8)
@@ -137,6 +139,38 @@ jobs:
           @MainActor enum QAColdBootProbe {
               static var registrationShown = false
               static var homeShown = false
+              private static func visualStats(_ view: UIView) -> String? {
+                  let w=96, h=180
+                  let rect=CGRect(x:0,y:0,width:CGFloat(w),height:CGFloat(h))
+                  guard view.bounds.width>0, view.bounds.height>0 else { return nil }
+                  let format=UIGraphicsImageRendererFormat()
+                  format.scale=1
+                  format.opaque=true
+                  format.preferredRange = .standard
+                  var rendered=false
+                  let image=UIGraphicsImageRenderer(size:rect.size,format:format).image { _ in
+                      rendered=view.drawHierarchy(in:rect,afterScreenUpdates:false)
+                  }
+                  let flags=CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
+                  guard rendered, let cg=image.cgImage,
+                        let context=CGContext(data:nil,width:w,height:h,bitsPerComponent:8,bytesPerRow:w*4,
+                            space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:flags),
+                        let data=context.data else { return nil }
+                  context.draw(cg,in:rect)
+                  let p=data.assumingMemoryBound(to:UInt8.self)
+                  var colors=Set<Int>(), low=255, high=0
+                  for y in 25..<(h-25) {
+                      for x in 3..<(w-3) {
+                          let offset=(y*w+x)*4
+                          let r=Int(p[offset]), g=Int(p[offset+1]), b=Int(p[offset+2])
+                          let l=(3*r+6*g+b)/10
+                          low=min(low,l); high=max(high,l)
+                          colors.insert((r<<16)|(g<<8)|b)
+                      }
+                  }
+                  guard colors.count>20, high-low>28 else { return nil }
+                  return "visual-colors=\(colors.count) range=\(high-low)"
+              }
               static func observe() async {
                   guard let run=QAColdBootTrace.token else { return }
                   QAColdBootTrace.mark("splash-ended")
@@ -175,7 +209,15 @@ jobs:
                       state(phase)
                       guard (page == "home" ? (homeShown && !registrationShown) : registrationShown) else { continue }
                       let body=[run,mode,size,page,"offline"].joined(separator:" ")
-                      QAColdBootTrace.mark(body, ready:true)
+                      QAColdBootTrace.mark(body, kind:"txt")
+                      for _ in 0..<4 {
+                          try? await Task.sleep(nanoseconds:500_000_000)
+                          if let stats=visualStats(window) {
+                              QAColdBootTrace.mark(stats,kind:"view")
+                              return
+                          }
+                      }
+                      QAColdBootTrace.mark("no nonblank UIKit view sample",kind:"view")
                       return
                   }
               }
@@ -210,7 +252,7 @@ jobs:
             SYMROOT="$RUNNER_TEMP/sim-build" CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" YANDEX_MAPKIT_KEY="" \
             ARCHS=x86_64 ONLY_ACTIVE_ARCH=NO -quiet build
-      - name: Check seven offline launches, actual traits and nonblank content
+      - name: Check seven offline launches, actual traits and nonblank UIKit view
         run: |
           set -euo pipefail
           SIM="$(python3 .github/ios-stress/pick_sim.py)"
@@ -220,100 +262,81 @@ jobs:
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Info.plist")" = 20.27
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$APP/Info.plist")" = 178
           test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$APP/Info.plist")" = "$BID"
-          xcrun simctl bootstatus "$SIM" -b
-          xcrun simctl install "$SIM" "$APP"
-          trap 'xcrun simctl shutdown "$SIM" >/dev/null 2>&1 || true' EXIT
-          cat > "$RUNNER_TEMP/pixels.swift" <<'SWIFT'
-          import CoreGraphics
-          import Foundation
-          import ImageIO
-          let url = URL(fileURLWithPath: CommandLine.arguments[1]) as CFURL
-          guard let src = CGImageSourceCreateWithURL(url, nil), let image = CGImageSourceCreateImageAtIndex(src, 0, nil) else {
-              fatalError("Simulator did not produce an image")
-          }
-          let w=96, h=180
-          let flags=CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue
-          let ctx=CGContext(data:nil, width:w, height:h, bitsPerComponent:8, bytesPerRow:w*4,
-                            space:CGColorSpaceCreateDeviceRGB(), bitmapInfo:flags)!
-          ctx.draw(image, in: CGRect(x:0,y:0,width:CGFloat(w),height:CGFloat(h)))
-          let p=ctx.data!.assumingMemoryBound(to:UInt8.self)
-          var colors = Set<Int>(), low=255, high=0, sum=0, count=0
-          for y in 25..<(h-25) {
-              for x in 3..<(w-3) {
-                  let offset=(y*w+x)*4
-                  let r=Int(p[offset]), g=Int(p[offset+1]), b=Int(p[offset+2])
-                  let v=(r*3+g*6+b)/10
-                  low=min(low,v); high=max(high,v); sum+=v; count+=1
-                  colors.insert((r<<16)|(g<<8)|b)
-              }
-          }
-          guard colors.count>20, high-low>28 else { fatalError("Blank or nearly uniform simulator content") }
-          print("visible-colors=\(colors.count) range=\(high-low) mean=\(sum/count)")
-          SWIFT
-          xcrun --sdk macosx swiftc "$RUNNER_TEMP/pixels.swift" -o "$RUNNER_TEMP/pixels"
-          printf '%s\n' '### 20.27 (178): offline iOS Simulator cold launches' 'Fixture: empty account, URLSession offline stub, no notification prompts; no screenshots uploaded.' >> "$GITHUB_STEP_SUMMARY"
-          python3 - "$SIM" "$BID" "$RUNNER_TEMP" <<'PY'
+          printf '%s\n' '### 20.27 (178): offline iOS Simulator cold launches' 'Fixture: empty account, URLSession offline stub, no notification prompts; in-memory UIKit visual samplings only.' >> "$GITHUB_STEP_SUMMARY"
+          python3 - "$SIM" "$BID" "$APP" <<'PY'
           from pathlib import Path
-          import os, subprocess, sys, time, uuid, traceback
-          sim, bid, temp = sys.argv[1:]
+          import os, subprocess, sys, time, uuid
+          
+          sim, bid, app = sys.argv[1:]
           report=Path(os.environ["GITHUB_STEP_SUMMARY"])
+          
           def note(message):
               print(message,flush=True)
               with report.open("a") as out: print(message,file=out)
-          def call(*args,timeout=60,env=None):
-              x=subprocess.run(["xcrun","simctl",*args],capture_output=True,text=True,timeout=timeout,env=env)
-              if x.returncode: raise RuntimeError("simctl "+args[0]+" exited "+str(x.returncode))
+          
+          def call(label,*args,timeout=75,env=None):
+              note("Operation: "+label)
+              try:
+                  x=subprocess.run(["xcrun","simctl",*args],capture_output=True,text=True,timeout=timeout,env=env)
+              except subprocess.TimeoutExpired:
+                  raise RuntimeError(label+" timed out after "+str(timeout)+" s") from None
+              if x.returncode: raise RuntimeError(label+" returned "+str(x.returncode))
               return x.stdout.strip()
-          def run_case(mode,size,page):
-              token=str(uuid.uuid4()).upper()
-              image=Path(temp)/(token+".png")
-              label=f"{page} {mode} {size}"
-              note("Checking: "+label)
-              call("ui",sim,"appearance",mode)
-              call("ui",sim,"content_size",size)
-              time.sleep(2)
-              launch=call("launch","--terminate-running-process",sim,bid,"-qaToken",token,timeout=150,
-                          env={**os.environ,"SIMCTL_CHILD_ARKTIKA_QA_CASE":token,"SIMCTL_CHILD_ARKTIKA_QA_SCREEN":page})
-              pid=launch.split(":")[-1].strip()
-              docs=Path(call("get_app_container",sim,bid,"data"))/"Documents"
-              marker=docs/("qa-"+token+".txt")
-              stage=docs/("qa-"+token+".stage")
+          
+          def wait_for_marker(marker,stage,pid,limit):
               last=""
               started=time.monotonic()
-              try:
-                  while time.monotonic()-started < 90:
-                      if marker.is_file(): break
-                      if stage.is_file():
-                          current=stage.read_text()[:100]
-                          if current!=last:
-                              note("Stage: "+current)
-                              last=current
-                      if pid.isdigit() and time.monotonic()-started>6:
-                          try: os.kill(int(pid),0)
-                          except ProcessLookupError: raise RuntimeError("Process exited; last stage: "+(last or "before app init"))
-                          except PermissionError: pass
-                      time.sleep(0.5)
-                  if not marker.is_file(): raise RuntimeError("90s without readiness; last stage: "+(last or "before app init"))
-                  raw=marker.read_text().strip()
-                  if raw!=f"{token} {mode} {size} {page} offline":
-                      raise RuntimeError("Measured traits differ: "+raw.removeprefix(token)[:90])
-                  time.sleep(1.5)
-                  call("io",sim,"screenshot",str(image))
-                  m=subprocess.run([str(Path(temp)/"pixels"),str(image)],capture_output=True,text=True,timeout=25)
-                  if m.returncode or not m.stdout.startswith("visible-colors="): raise RuntimeError("Blank screen or screenshot decode failed")
-                  if pid.isdigit(): os.kill(int(pid),0)
-                  note("OK: "+label+" "+m.stdout.strip())
-              finally:
-                  image.unlink(missing_ok=True)
-                  try: call("terminate",sim,bid,timeout=15)
-                  except Exception: pass
+              while time.monotonic()-started < limit:
+                  if marker.is_file(): return marker.read_text().strip()
+                  if stage.is_file():
+                      try: current=stage.read_text()[:100]
+                      except FileNotFoundError: current=last
+                      if current!=last:
+                          note("Stage: "+current)
+                          last=current
+                  if pid.isdigit() and time.monotonic()-started>6:
+                      try: os.kill(int(pid),0)
+                      except ProcessLookupError: raise RuntimeError("Process exited; last stage: "+(last or "before app init")) from None
+                      except PermissionError: pass
+                  time.sleep(0.5)
+              raise RuntimeError("Timed out waiting for "+("view sample" if marker.suffix==".view" else "UI ready")+"; last stage: "+(last or "before app init"))
+          
+          def run_case(mode,size,page,docs):
+              token=str(uuid.uuid4()).upper()
+              label=f"{page} {mode} {size}"
+              note("Checking: "+label)
+              call("set appearance","ui",sim,"appearance",mode)
+              call("set Dynamic Type","ui",sim,"content_size",size)
+              time.sleep(2)
+              launch=call("launch app","launch","--terminate-running-process",sim,bid,"-qaToken",token,"-qaScreen",page,
+                          timeout=150,env={**os.environ,"SIMCTL_CHILD_ARKTIKA_QA_CASE":token,"SIMCTL_CHILD_ARKTIKA_QA_SCREEN":page})
+              pid=launch.split(":")[-1].strip()
+              if not pid.isdigit(): raise RuntimeError("simctl launch did not return a process ID")
+              stage=docs/("qa-"+token+".stage")
+              raw=wait_for_marker(docs/("qa-"+token+".txt"),stage,pid,90)
+              if raw!=f"{token} {mode} {size} {page} offline":
+                  raise RuntimeError("Measured traits differ: "+raw.removeprefix(token)[:90])
+              note("Ready: "+label)
+              stats=wait_for_marker(docs/("qa-"+token+".view"),stage,pid,35)
+              if not stats.startswith("visual-colors="): raise RuntimeError("No verifiable nonblank view: "+stats[:90])
+              os.kill(int(pid),0)
+              note("OK: "+label+" "+stats)
+          
           cases=[("dark","large","fresh")]+[(m,s,"home") for m in ("light","dark") for s in ("large","extra-small","accessibility-extra-extra-extra-large")]
           passed=0
-          for m,s,p in cases:
-              try: run_case(m,s,p); passed+=1
-              except Exception as e:
-                  detail=str(e) if isinstance(e,RuntimeError) else type(e).__name__
-                  note("::error::Failed "+p+" "+m+" "+s+": "+detail[:140])
+          try:
+              call("wait for Simulator SpringBoard","bootstatus",sim,"-b",timeout=430)
+              call("install unsigned simulator app","install",sim,app,timeout=180)
+              docs=Path(call("resolve installed app data container","get_app_container",sim,bid,"data"))/"Documents"
+              for m,s,p in cases:
+                  try: run_case(m,s,p,docs); passed+=1
+                  except RuntimeError as e:
+                      note("::error::Failed "+p+" "+m+" "+s+": "+str(e)[:140])
+                  except OSError as e:
+                      note("::error::Failed "+p+" "+m+" "+s+": "+type(e).__name__)
+          finally:
+              try: call("shut down Simulator","shutdown",sim,timeout=20)
+              except RuntimeError as e: note("::notice::"+str(e))
           note(f"Completed: {passed}/7 offline cold launches")
           if passed!=len(cases): sys.exit(1)
           note("PASS: 7/7 cold-launch scenarios")
