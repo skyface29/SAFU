@@ -6,12 +6,12 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: iphone-20-27-encrypted-ipa-recheck
+  group: iphone-20-27-intel-transfer
   cancel-in-progress: false
 jobs:
   transfer:
     if: github.repository == 'skyface29/SAFU'
-    runs-on: macos-15
+    runs-on: macos-15-intel
     timeout-minutes: 45
     defaults:
       run:
@@ -25,7 +25,7 @@ jobs:
       - name: Materialize reviewed iPhone source
         run: |
           set -euo pipefail
-          test "$(uname -m)" = arm64
+          test "$(uname -m)" = x86_64
           test "$(git rev-parse HEAD)" = 14707609c54262b7ba4279ea69d9e5c2e0b4cd46
           test "$(uname -s)" = Darwin
           bash ios-release/20.27/prepare.sh "$RUNNER_TEMP/arktika-verified" --verify
@@ -65,7 +65,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
-          openssl=/opt/homebrew/opt/openssl@3/bin/openssl
+          openssl="$(brew --prefix openssl@3)/bin/openssl"
           test -x "$openssl"
           "$openssl" version | grep -E '^OpenSSL 3\.' >/dev/null
           tmp="$(mktemp -d "$RUNNER_TEMP/arktika-ipa-plain.XXXXXX")"
