@@ -1,0 +1,428 @@
+--- a/Sources/SiteAttendance.swift
++++ b/Sources/SiteAttendance.swift
+@@ -355,6 +355,29 @@
+         return SiteStudentStats(studentID: student.id, months: Set(months), journal: journal)
+     }
+ 
++    /// Loads only the chosen day from the linked group's existing schedule mirror.
++    /// No student identifier is sent to RUZ; subgroup and journal matching stay on device.
++    func studentDay(_ student: SiteStudent, date: String) async throws -> SiteStudentDay {
++        let epoch = generation
++        guard keys != nil, roster.contains(where: { $0.id == student.id }) else {
++            throw OtmetkiError.message("Студента нет в подключённой группе")
++        }
++        guard let group = ruz else { return .init(availability: .notLinked, lessons: []) }
++        let schedule = await ruzLessons([date], group: group)
++        try Task.checkCancellation()
++        guard generation == epoch, ruz?.num == group.num, ruz?.inst == group.inst,
++              roster.contains(where: { $0.id == student.id }) else { throw CancellationError() }
++        guard let schedule else { return .init(availability: .unavailable, lessons: []) }
++        let lessons = (schedule[date] ?? []).compactMap { row -> SiteStudentDay.Lesson? in
++            let members = row.sub.isEmpty ? nil : subs[row.sub]
++            if let members, !members.contains(student.id) { return nil }
++            let key = OtmetkiCrypto.lessonKey(date: date, t: row.t, subj: row.subj, kind: row.kind, sub: row.sub)
++            return .init(id: key, time: row.t, end: row.e, subject: row.subj, kind: row.kind,
++                         teacher: row.teacher, subgroup: row.sub, subgroupUnknown: !row.sub.isEmpty && members == nil)
++        }
++        return .init(availability: .loaded, lessons: lessons)
++    }
++
+     private func readMonth(_ k: OtmetkiCrypto.GroupKeys, month: String) async throws -> [String: [String: Any]] {
+         let r = try await OtmetkiAPI.call("month", ["g": k.gid, "m": month])
+         guard let encrypted = r["items"] as? [String: String] else {
+@@ -593,68 +616,105 @@
+     }
+ }
+ 
++struct SiteStudentDay {
++    enum Availability: Equatable { case loaded, notLinked, unavailable }
++    struct Lesson {
++        let id: String, time: String, end: String, subject: String, kind: String
++        let teacher: String, subgroup: String, subgroupUnknown: Bool
++    }
++    struct Row: Identifiable {
++        let id: String, time: String, subject: String
++        let lesson: Lesson?
++        let mark: SiteMark?
++    }
++    let availability: Availability
++    let lessons: [Lesson]
++
++    func rows(marks: [SiteStudentStats.Entry]) -> [Row] {
++        var seen = Set<String>()
++        let indexed = Dictionary(marks.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
++        var rows = lessons.compactMap { lesson -> Row? in
++            guard seen.insert(lesson.id).inserted else { return nil }
++            return .init(id: lesson.id, time: lesson.time, subject: lesson.subject,
++                         lesson: lesson, mark: indexed[lesson.id]?.mark)
++        }
++        for mark in marks where seen.insert(mark.id).inserted {
++            rows.append(.init(id: mark.id, time: mark.time, subject: mark.subject, lesson: nil, mark: mark.mark))
++        }
++        return rows.sorted { ($0.time, $0.subject, $0.id) < ($1.time, $1.subject, $1.id) }
++    }
++}
++
+ private struct SiteStudentStatsView: View {
++    private enum Mode: String, CaseIterable, Identifiable {
++        case subjects = "По предметам", dates = "По датам"
++        var id: String { rawValue }
++    }
++    private enum Sort: String, CaseIterable, Identifiable {
++        case name = "По названию", attendance = "По посещаемости", absent = "По пропускам"
++        var id: String { rawValue }
++    }
++    private static let marks: [SiteMark] = [.p, .l, .e, .a, .r]
++    private static let labels = ["Был", "Опоздал", "Уважительная", "Пропуск", "Перезачёт"]
++    private static let headers = ["Б", "О", "У", "Н", "П"]
+     let student: SiteStudent
+     @ObservedObject var model: SiteAttendanceModel
+     @Environment(\.dismiss) private var dismiss
++    @Environment(\.dynamicTypeSize) private var typeSize
+     @State private var range: SiteStudentStatsRange = .term
++    @State private var mode: Mode = .subjects
++    @State private var sort: Sort = .name
+     @State private var attempt = UUID()
++    @State private var dayAttempt = UUID()
+     @State private var result: SiteStudentStats?
+     @State private var error: String?
+     @State private var subject: String?
++    @State private var date = Date()
++    @State private var loadedDay: (request: String, data: SiteStudentDay)?
+ 
+     private var request: String { range.rawValue + attempt.uuidString }
++    private var dayKey: String { SiteAttendanceModel.mskString(date, "yyyy-MM-dd") }
++    private var dayRequest: String { dayKey + dayAttempt.uuidString + mode.rawValue + request }
++    private var day: SiteStudentDay? { loadedDay?.request == dayRequest ? loadedDay?.data : nil }
++    private var calendar: Calendar {
++        var value = Calendar(identifier: .gregorian)
++        value.timeZone = SiteAttendanceModel.msk
++        return value
++    }
++    private var period: ClosedRange<Date> {
++        let now = Date()
++        let start = range.months(now: now, timeZone: SiteAttendanceModel.msk).first.flatMap { parseDate($0 + "-01") } ?? now
++        return calendar.startOfDay(for: start)...calendar.startOfDay(for: now)
++    }
+ 
+     var body: some View {
+         NavigationStack {
+-            List {
+-                Picker("Период", selection: $range) {
+-                    ForEach(SiteStudentStatsRange.allCases) { Text($0.rawValue).tag($0) }
+-                }
+-                .pickerStyle(.segmented)
+-                if let error {
+-                    Section {
+-                        Label(error, systemImage: "exclamationmark.triangle")
+-                        Button("Повторить") { attempt = UUID() }
++            ScrollView {
++                LazyVStack(alignment: .leading, spacing: 16) {
++                    Picker("Период", selection: $range) {
++                        ForEach(SiteStudentStatsRange.allCases) { Text($0.rawValue).tag($0) }
+                     }
+-                } else if let result {
+-                    if result.history.isEmpty {
+-                        Text("За этот период отметок нет.").foregroundStyle(.secondary)
+-                    } else {
+-                        Section {
+-                            counts(result.total)
+-                        } header: {
+-                            Text("Все предметы")
+-                        } footer: {
+-                            Text("В процент входят посещения, опоздания и уважительные причины. Перезачёты в процент не входят.")
++                    .pickerStyle(.segmented)
++                    if let error {
++                        panel {
++                            Label(error, systemImage: "exclamationmark.triangle")
++                            Button("Повторить") { attempt = UUID() }
+                         }
+-                        Section("По предметам") {
+-                            ForEach(result.subjects.keys.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }), id: \.self) { name in
+-                                DisclosureGroup(isExpanded: Binding(
+-                                    get: { subject == name },
+-                                    set: { subject = $0 ? name : nil }
+-                                )) {
+-                                    ForEach(result.history.filter { $0.subject == name }) { entry in
+-                                        HStack {
+-                                            Text(entry.date.split(separator: "-").suffix(2).reversed().joined(separator: ".") + " · " + entry.time)
+-                                            Spacer()
+-                                            Text(entry.mark.title).foregroundStyle(entry.mark.color)
+-                                        }
+-                                        .font(.subheadline)
+-                                    }
+-                                } label: {
+-                                    VStack(alignment: .leading, spacing: 5) {
+-                                        Text(name).font(.headline)
+-                                        if let values = result.subjects[name] { counts(values) }
+-                                    }
+-                                }
+-                            }
++                    } else if let result {
++                        summary(result)
++                        Picker("Разбивка", selection: $mode) {
++                            ForEach(Mode.allCases) { Text($0.rawValue).tag($0) }
+                         }
++                        .pickerStyle(.segmented)
++                        if mode == .subjects { subjects(result) }
++                        else { dates(result) }
++                    } else {
++                        panel { Label("Загружаю статистику…", systemImage: "chart.bar"); ProgressView() }
+                     }
+-                } else {
+-                    HStack { ProgressView(); Text("Загружаю статистику…").foregroundStyle(.secondary) }
+                 }
++                .padding(16)
+             }
++            .background(Color(uiColor: .systemGroupedBackground))
+             .navigationTitle(student.n)
+             .navigationBarTitleDisplayMode(.inline)
+             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Готово") { dismiss() } } }
+@@ -663,6 +723,7 @@
+             let requested = request
+             let chosenRange = range
+             result = nil; error = nil; subject = nil
++            date = min(max(date, period.lowerBound), period.upperBound)
+             do {
+                 let stats = try await model.studentStats(student, range: chosenRange)
+                 guard !Task.isCancelled, request == requested else { return }
+@@ -672,16 +733,232 @@
+                 self.error = error.localizedDescription
+             }
+         }
++        .task(id: dayRequest) {
++            loadedDay = nil
++            guard mode == .dates else { return }
++            let requested = dayRequest
++            do {
++                let loaded = try await model.studentDay(student, date: dayKey)
++                guard !Task.isCancelled, dayRequest == requested else { return }
++                loadedDay = (requested, loaded)
++            } catch is CancellationError { }
++            catch {
++                guard !Task.isCancelled, dayRequest == requested else { return }
++                loadedDay = (requested, .init(availability: .unavailable, lessons: []))
++            }
++        }
++    }
++
++    private func panel<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
++        VStack(alignment: .leading, spacing: 10, content: content)
++            .padding(14)
++            .frame(maxWidth: .infinity, alignment: .leading)
++            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 16))
++    }
++
++    private func summary(_ stats: SiteStudentStats) -> some View {
++        panel {
++            Text("Посещаемость").font(.subheadline.weight(.semibold)).foregroundStyle(.secondary)
++            Text(stats.total.percentage.map { "\($0)%" } ?? "Нет данных")
++                .font(.system(.largeTitle, design: .rounded, weight: .bold)).monospacedDigit()
++                .accessibilityIdentifier("marks.stats.percentage")
++            Text("\(stats.history.count) отметок · \(stats.subjects.count) предметов")
++                .font(.footnote).foregroundStyle(.secondary)
++            if !stats.history.isEmpty {
++                GeometryReader { geo in
++                    HStack(spacing: 0) {
++                        ForEach(Self.marks, id: \.self) { mark in
++                            if stats.total[mark] > 0 {
++                                Rectangle().fill(mark.color)
++                                    .frame(width: geo.size.width * CGFloat(stats.total[mark]) / CGFloat(stats.history.count))
++                            }
++                        }
++                    }
++                }
++                .frame(height: 8).clipShape(Capsule()).accessibilityHidden(true)
++            }
++            LazyVGrid(columns: [GridItem(.adaptive(minimum: 94), alignment: .leading)], alignment: .leading, spacing: 8) {
++                ForEach(Self.marks.indices, id: \.self) { i in
++                    let mark = Self.marks[i]
++                    Label {
++                        Text("\(Self.labels[i]): \(stats.total[mark])").monospacedDigit()
++                    } icon: {
++                        Circle().fill(mark.color).frame(width: 7, height: 7)
++                    }
++                    .font(.caption)
++                }
++            }
++            Text("В процент входят посещения, опоздания и уважительные причины. Перезачёты и пары без отметки не учитываются.")
++                .font(.caption).foregroundStyle(.secondary)
++        }
++    }
++
++    private func subjects(_ stats: SiteStudentStats) -> some View {
++        let names = stats.subjects.keys.sorted { a, b in
++            let x = stats.subjects[a], y = stats.subjects[b]
++            if sort == .attendance, x?.percentage != y?.percentage { return (x?.percentage ?? 101) < (y?.percentage ?? 101) }
++            if sort == .absent, x?[.a] != y?[.a] { return (x?[.a] ?? 0) > (y?[.a] ?? 0) }
++            return a.localizedStandardCompare(b) == .orderedAscending
++        }
++        return panel {
++            HStack {
++                Text("Предметы").font(.headline)
++                Spacer()
++                Menu {
++                    Picker("Сортировка", selection: $sort) {
++                        ForEach(Sort.allCases) { Text($0.rawValue).tag($0) }
++                    }
++                } label: {
++                    Label("Сортировка", systemImage: "arrow.up.arrow.down").labelStyle(.iconOnly)
++                        .padding(8)
++                }
++            }
++            if names.isEmpty {
++                Text("За этот период отметок нет. Расписание можно посмотреть по датам.")
++                    .font(.subheadline).foregroundStyle(.secondary)
++            } else {
++                if !typeSize.isAccessibilitySize {
++                    HStack(spacing: 4) {
++                        Text("Предмет").frame(maxWidth: .infinity, alignment: .leading)
++                        Text("%").frame(width: 42, alignment: .trailing)
++                        ForEach(Self.headers, id: \.self) { Text($0).frame(width: 22, alignment: .trailing) }
++                        Spacer().frame(width: 10)
++                    }
++                    .font(.caption2.weight(.semibold)).foregroundStyle(.secondary).accessibilityHidden(true)
++                }
++                ForEach(names, id: \.self) { name in
++                    if let value = stats.subjects[name] {
++                        Divider()
++                        Button {
++                            subject = subject == name ? nil : name
++                        } label: {
++                            VStack(alignment: .leading, spacing: 6) {
++                                HStack(alignment: .center, spacing: 4) {
++                                    Text(name).font(.subheadline.weight(.semibold)).foregroundStyle(.primary)
++                                        .frame(maxWidth: .infinity, alignment: .leading)
++                                        .fixedSize(horizontal: false, vertical: true)
++                                    Text(value.percentage.map { "\($0)%" } ?? "н/д")
++                                        .font(.caption.weight(.bold)).foregroundStyle(Color.brand).monospacedDigit()
++                                        .frame(minWidth: 42, alignment: .trailing)
++                                    if !typeSize.isAccessibilitySize {
++                                        ForEach(Self.marks, id: \.self) { mark in
++                                            Text("\(value[mark])").font(.caption).monospacedDigit()
++                                                .foregroundStyle(value[mark] == 0 ? Color.secondary : mark.color)
++                                                .frame(width: 22, alignment: .trailing)
++                                        }
++                                    }
++                                    Image(systemName: subject == name ? "chevron.down" : "chevron.right")
++                                        .font(.caption2).foregroundStyle(.secondary).frame(width: 10)
++                                }
++                                if typeSize.isAccessibilitySize {
++                                    Text(markDescription(value)).font(.caption).foregroundStyle(.secondary)
++                                }
++                            }
++                            .padding(.vertical, 6)
++                            .contentShape(Rectangle())
++                        }
++                        .buttonStyle(.plain)
++                        .accessibilityLabel(name)
++                        .accessibilityValue((value.percentage.map { "\($0) процентов. " } ?? "") + markDescription(value))
++                        .accessibilityHint(subject == name ? "Свернуть даты" : "Показать даты")
++                        if subject == name {
++                            ForEach(stats.history.filter { $0.subject == name }) { entry in
++                                Button {
++                                    if let selected = parseDate(entry.date) { date = selected; mode = .dates }
++                                } label: {
++                                    HStack {
++                                        Text(displayDate(entry.date))
++                                        Spacer()
++                                        Text(entry.mark.title).foregroundStyle(entry.mark.color)
++                                        Image(systemName: "chevron.right").font(.caption2)
++                                    }
++                                    .font(.footnote)
++                                    .padding(.vertical, 6)
++                                }
++                                .buttonStyle(.plain)
++                            }
++                        }
++                    }
++                }
++            }
++        }
++        .accessibilityIdentifier("marks.stats.subjects")
+     }
+ 
+-    private func counts(_ value: SiteStudentStats.Counts) -> some View {
+-        VStack(alignment: .leading, spacing: 3) {
+-            if let pct = value.percentage { Text("\(pct)% посещаемости").font(.subheadline.weight(.semibold)) }
+-            Text("Был: \(value[.p]) · Опоздал: \(value[.l]) · Уваж.: \(value[.e])")
+-            Text("Нет: \(value[.a]) · Перезачёт: \(value[.r])")
++    private func dates(_ stats: SiteStudentStats) -> some View {
++        let dateBinding = Binding(get: { min(max(date, period.lowerBound), period.upperBound) },
++                                  set: { date = calendar.startOfDay(for: $0) })
++        let marks = stats.history.filter { $0.date == dayKey }
++        let rows = (day ?? .init(availability: .unavailable, lessons: [])).rows(marks: marks)
++        let historyDates = Array(Set(stats.history.map(\.date))).sorted(by: >)
++        return panel {
++            DatePicker("Дата", selection: dateBinding, in: period, displayedComponents: .date)
++                .environment(\.calendar, calendar)
++                .environment(\.timeZone, SiteAttendanceModel.msk)
++                .accessibilityIdentifier("marks.stats.datePicker")
++            if !historyDates.isEmpty {
++                ScrollView(.horizontal, showsIndicators: false) {
++                    LazyHStack {
++                        ForEach(historyDates, id: \.self) { key in
++                            Button {
++                                if let selected = parseDate(key) { date = selected }
++                            } label: {
++                                Text(displayDate(key)).font(.caption.weight(.semibold))
++                                    .padding(.horizontal, 10).padding(.vertical, 7)
++                                    .background(key == dayKey ? Color.brand.opacity(0.18) : Color.secondary.opacity(0.09), in: Capsule())
++                            }
++                            .buttonStyle(.plain)
++                            .accessibilityAddTraits(key == dayKey ? .isSelected : [])
++                        }
++                    }
++                }
++            }
++            if day == nil { HStack { ProgressView(); Text("Сверяю с расписанием…").font(.footnote) } }
++            else if day?.availability == .notLinked {
++                Text("Расписание группы не подключено. Ниже только отметки из журнала.").font(.footnote).foregroundStyle(.secondary)
++            } else if day?.availability == .unavailable {
++                Text("Расписание недоступно. Ниже только отметки из журнала.").font(.footnote).foregroundStyle(.secondary)
++                Button("Обновить расписание") { dayAttempt = UUID() }.font(.footnote)
++            }
++            if rows.isEmpty, day != nil {
++                Text("На эту дату нет данных.").font(.subheadline).foregroundStyle(.secondary)
++            }
++            ForEach(rows) { row in
++                Divider()
++                HStack(alignment: .top, spacing: 10) {
++                    Text(row.time.isEmpty ? "Пара" : row.time)
++                        .font(.system(.caption, design: .monospaced, weight: .semibold))
++                        .foregroundStyle(.secondary)
++                    VStack(alignment: .leading, spacing: 3) {
++                        Text(row.subject).font(.subheadline.weight(.semibold))
++                        if let lesson = row.lesson {
++                            let parts = [lesson.end.isEmpty ? "" : "до \(lesson.end)", lesson.kind, lesson.teacher].filter { !$0.isEmpty }
++                            if !parts.isEmpty { Text(parts.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary) }
++                            if lesson.subgroupUnknown {
++                                Text("По расписанию группы: \(lesson.subgroup)").font(.caption).foregroundStyle(.secondary)
++                            }
++                        } else if day?.availability == .loaded {
++                            Text("Запись из журнала").font(.caption).foregroundStyle(.secondary)
++                        }
++                        Label(row.mark?.title ?? "Нет отметки", systemImage: row.mark == nil ? "circle" : "circle.fill")
++                            .font(.caption.weight(.medium)).foregroundStyle(row.mark?.color ?? .secondary)
++                    }
++                }
++            }
+         }
+-        .font(.caption)
+-        .foregroundStyle(.secondary)
++        .accessibilityIdentifier("marks.stats.dates")
++    }
++
++    private func markDescription(_ value: SiteStudentStats.Counts) -> String {
++        Self.marks.indices.map { "\(Self.labels[$0]): \(value[Self.marks[$0]])" }.joined(separator: " · ")
++    }
++    private func parseDate(_ key: String) -> Date? {
++        let parts = key.split(separator: "-").compactMap { Int($0) }
++        guard parts.count == 3 else { return nil }
++        return calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2]))
++    }
++    private func displayDate(_ key: String) -> String {
++        key.split(separator: "-").suffix(2).reversed().joined(separator: ".")
+     }
+ }
+ 

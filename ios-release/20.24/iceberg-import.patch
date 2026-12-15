@@ -1,0 +1,352 @@
+--- a/Sources/STOStudioView.swift
++++ b/Sources/STOStudioView.swift
+@@ -12,7 +12,9 @@
+     @State private var issue: String?
+     @State private var lastFile: URL?
+     @State private var retry = 0
+-    @State private var presentedSheet: PresentedSheet?
++    @StateObject private var documentPicker = STODocumentPickerPresenter()
++    @State private var documentTask: Task<Void, Never>?
++    @State private var showPreview = false
+     @State private var advanced = false
+ 
+     var body: some View {
+@@ -36,39 +38,52 @@
+                     Menu {
+                         Button { advanced = true } label: { Label("Расширенные настройки и PDF", systemImage: "slider.horizontal.3") }
+                         Link(destination: STOFormatterWeb.start) { Label("Открыть сайт Айсберга", systemImage: "safari") }
+-                        Button { reload() } label: { Label("Перезагрузить движок", systemImage: "arrow.clockwise") }
++                        Button { reload() } label: { Label("Перезагрузить движок", systemImage: "arrow.clockwise") }.disabled(studio.busy)
+                     } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("Действия Айсберга") }
+                 }
+             }
+         }
+-        .sheet(item: $presentedSheet) { sheet in
+-            switch sheet {
+-            case .importDocument:
+-                STODocumentPicker { url in
+-                    presentedSheet = nil
+-                    guard let url else { return }
+-                    lastFile = nil
+-                    Task { await studio.pick(url, booting: { loading }) }
+-                }
+-            case .preview:
+-                if let lastFile {
+-                    NavigationStack {
+-                        QuickLookController(url: lastFile)
+-                            .navigationTitle("Готовый документ")
+-                            .navigationBarTitleDisplayMode(.inline)
+-                            .toolbar {
+-                                ToolbarItem(placement: .cancellationAction) { Button("Готово") { presentedSheet = nil } }
+-                                ToolbarItem(placement: .primaryAction) { ShareLink(item: lastFile) }
+-                            }
+-                    }
++        .background {
++            STODocumentPickerAnchor(presenter: documentPicker)
++                .frame(width: 0, height: 0)
++                .allowsHitTesting(false)
++                .accessibilityHidden(true)
++        }
++        .sheet(isPresented: $showPreview) {
++            if let lastFile {
++                NavigationStack {
++                    QuickLookController(url: lastFile)
++                        .navigationTitle("Готовый документ")
++                        .navigationBarTitleDisplayMode(.inline)
++                        .toolbar {
++                            ToolbarItem(placement: .cancellationAction) { Button("Готово") { showPreview = false } }
++                            ToolbarItem(placement: .primaryAction) { ShareLink(item: lastFile) }
++                        }
+                 }
+             }
+         }
++        .onDisappear {
++            documentTask?.cancel()
++            documentTask = nil
++        }
+     }
+ 
+-    private enum PresentedSheet: String, Identifiable {
+-        case importDocument, preview
+-        var id: String { rawValue }
++    private func chooseDocument() {
++        studio.message = nil
++        guard documentPicker.show({ url in
++            guard let url else { return }
++            // Acquire the lease in the delegate callback, while Files is
++            // handing off the URL. Keep it through the background read.
++            let hasAccess = url.startAccessingSecurityScopedResource()
++            documentTask = Task {
++                defer { if hasAccess { url.stopAccessingSecurityScopedResource() } }
++                guard !Task.isCancelled else { return }
++                await studio.pick(url, booting: { loading }, onAccepted: { lastFile = nil })
++            }
++        }) else {
++            studio.message = "Не удалось открыть «Файлы». Закрой другие окна и попробуй снова."
++            return
++        }
+     }
+ 
+     private var nativeSurface: some View {
+@@ -83,13 +98,19 @@
+                         .font(.subheadline).foregroundStyle(.secondary)
+                 }
+                 VStack(alignment: .leading, spacing: 12) {
+-                    Button { presentedSheet = .importDocument } label: {
++                    Button(action: chooseDocument) {
+                         Label(studio.name.isEmpty ? "Выбрать документ" : "Выбрать другой документ", systemImage: "doc.badge.plus")
+-                            .frame(maxWidth: .infinity, alignment: .leading)
++                            .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
++                            .contentShape(Rectangle())
+                     }
+                     .buttonStyle(.bordered)
+                     .disabled(studio.busy)
+                     .accessibilityIdentifier("iceberg.pick")
++                    if let pendingName = studio.pendingName {
++                        Label(pendingName, systemImage: "doc")
++                            .font(.subheadline).lineLimit(2)
++                            .accessibilityIdentifier("iceberg.pendingFile")
++                    }
+                     if studio.name.isEmpty {
+                         Text("DOCX или PDF").font(.caption).foregroundStyle(.secondary)
+                     } else {
+@@ -135,7 +156,7 @@
+                             }
+                         }
+                         if let lastFile {
+-                            Button { presentedSheet = .preview } label: { Label("Предпросмотр DOCX", systemImage: "eye") }
++                            Button { showPreview = true } label: { Label("Предпросмотр DOCX", systemImage: "eye") }
+                                 .accessibilityIdentifier("iceberg.preview")
+                             ShareLink(item: lastFile) {
+                                 Label("Поделиться DOCX", systemImage: "square.and.arrow.up")
+@@ -184,32 +205,70 @@
+     }
+ }
+ 
+-/// Files is shown as its own native controller, independent of the hidden WKWebView.
++/// Gives the picker the window of this specific Iceberg screen. UIKit presents
++/// Files directly from the visible host; it is not content inside another sheet.
+ @MainActor
+-private struct STODocumentPicker: UIViewControllerRepresentable {
+-    let finish: (URL?) -> Void
++private struct STODocumentPickerAnchor: UIViewControllerRepresentable {
++    let presenter: STODocumentPickerPresenter
+ 
+-    func makeCoordinator() -> Coordinator { Coordinator(finish) }
+-    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
+-        let docx = UTType(filenameExtension: "docx", conformingTo: .data)
+-            ?? UTType(importedAs: "org.openxmlformats.wordprocessingml.document", conformingTo: .data)
+-        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf, docx], asCopy: false)
+-        picker.allowsMultipleSelection = false
+-        picker.delegate = context.coordinator
+-        return picker
++    func makeUIViewController(context: Context) -> UIViewController {
++        let controller = UIViewController()
++        presenter.anchor = controller
++        return controller
+     }
+-    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {
+-        context.coordinator.finish = finish
++
++    func updateUIViewController(_ controller: UIViewController, context: Context) {
++        presenter.anchor = controller
+     }
++}
+ 
+-    @MainActor
+-    final class Coordinator: NSObject, UIDocumentPickerDelegate {
+-        var finish: (URL?) -> Void
+-        init(_ finish: @escaping (URL?) -> Void) { self.finish = finish }
+-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+-            finish(urls.first)
++@MainActor
++private final class STODocumentPickerPresenter: NSObject, ObservableObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
++    weak var anchor: UIViewController?
++    private weak var activePicker: UIDocumentPickerViewController?
++    private var finish: ((URL?) -> Void)?
++
++    @discardableResult
++    func show(_ completion: @escaping (URL?) -> Void) -> Bool {
++        if activePicker != nil { return true }
++        guard let window = anchor?.viewIfLoaded?.window, var host = window.rootViewController else { return false }
++        while let visible = host.presentedViewController {
++            guard !visible.isBeingDismissed, !visible.isBeingPresented else { return false }
++            host = visible
+         }
+-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish(nil) }
++        guard host.viewIfLoaded?.window === window, !host.isBeingDismissed, !host.isBeingPresented else { return false }
++        // Some providers advertise DOCX as generic data. The local reader
++        // validates extension, magic and size before the formatter sees bytes.
++        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.item], asCopy: false)
++        picker.allowsMultipleSelection = false
++        picker.shouldShowFileExtensions = true
++        picker.delegate = self
++        activePicker = picker
++        finish = completion
++        host.present(picker, animated: true)
++        picker.presentationController?.delegate = self
++        return true
++    }
++
++    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
++        complete(controller, url: urls.first)
++    }
++
++    func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
++        complete(controller, url: nil)
++    }
++
++    func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
++        guard let picker = presentationController.presentedViewController as? UIDocumentPickerViewController else { return }
++        complete(picker, url: nil)
++    }
++
++    private func complete(_ picker: UIDocumentPickerViewController, url: URL?) {
++        guard activePicker === picker else { return }
++        let callback = finish
++        finish = nil
++        activePicker = nil
++        callback?(url)
+     }
+ }
+ 
+@@ -280,6 +339,7 @@
+     @Published var ready = false
+     @Published var busy = false
+     @Published var progress = ""
++    @Published var pendingName: String?
+     @Published var message: String?
+     @Published var name = ""
+     @Published var kind = ""
+@@ -288,11 +348,13 @@
+     @Published var hasResult = false
+     weak var web: WKWebView?
+     private var generation = UUID()
++    private var importing = false
+ 
+     func reset() {
+         generation = UUID()
+         web = nil
+-        ready = false; busy = false; message = nil
++        ready = false
++        if !importing { busy = false; message = nil }
+         name = ""; kind = ""; kinds = []; previewText = ""; hasResult = false
+     }
+ 
+@@ -321,12 +383,14 @@
+         return generation == token && result as? Bool == true
+     }
+ 
+-    func pick(_ url: URL, booting: @MainActor () -> Bool) async {
++    func pick(_ url: URL, booting: @MainActor () -> Bool, onAccepted: @MainActor () -> Void) async {
+         guard !busy else { return }
++        importing = true
+         busy = true; progress = "Читаю документ…"; message = nil
+-        let token = generation
+-        var bridgeOpened = false
+-        defer { if token == generation { busy = false } }
++        pendingName = String(url.lastPathComponent.prefix(140))
++        var bridgeToken: UUID?
++        var readFile = false
++        defer { importing = false; busy = false; pendingName = nil }
+         do {
+             // Files and iCloud coordination can block. Neither the provider nor
+             // the Base64 conversion runs on the main actor.
+@@ -334,13 +398,13 @@
+             let input = try await withTaskCancellationHandler(operation: {
+                 try await reader.value
+             }, onCancel: { reader.cancel() })
+-            guard generation == token, !Task.isCancelled else { return }
++            try Task.checkCancellation()
++            readFile = true
+             if !ready {
+                 progress = "Готовлю Айсберг…"
+                 for _ in 0..<150 {
+                     if ready || !booting() { break }
+                     try await Task.sleep(nanoseconds: 100_000_000)
+-                    guard generation == token else { return }
+                 }
+             }
+             guard ready else {
+@@ -348,11 +412,18 @@
+                 return
+             }
+             progress = "Определяю вид работы…"
+-            name = ""; kind = ""; kinds = []; previewText = ""; hasResult = false
++            let token = generation
++            bridgeToken = token
+             _ = try await run("window.__arktikaSTOChunks = []; return true;")
+-            bridgeOpened = true
++            guard generation == token else {
++                message = "Движок Айсберга перезапустился. Выбери документ снова."
++                return
++            }
+             for chunk in input.chunks {
+-                guard generation == token else { return }
++                guard generation == token else {
++                    message = "Движок Айсберга перезапустился. Выбери документ снова."
++                    return
++                }
+                 try Task.checkCancellation()
+                 _ = try await run("""
+                     if (!Array.isArray(window.__arktikaSTOChunks) || window.__arktikaSTOChunks.length >= 64) throw Error('limit');
+@@ -361,19 +432,31 @@
+                     return true;
+                     """, arguments: ["chunk": chunk])
+             }
+-            guard generation == token else { return }
++            guard generation == token else {
++                message = "Движок Айсберга перезапустился. Выбери документ снова."
++                return
++            }
+             try Task.checkCancellation()
++            // From here the web engine may replace its old source. Clear
++            // the old native result before sending the new file to avoid a
++            // previous DOCX result being offered for a different source.
++            onAccepted()
++            name = ""; kind = ""; kinds = []; previewText = ""; hasResult = false
+             let source = input.name
+             let result = try await run("""
+                 const chunks = window.__arktikaSTOChunks;
+                 delete window.__arktikaSTOChunks;
+                 const f = new File(chunks, name, {type: mime});
+-                if (!await stoPick(f)) return {error: document.getElementById('stoErr').textContent};
++                if (!await stoPick(f)) return {error: document.getElementById('stoErr')?.textContent || 'Не удалось открыть документ.'};
+                 try { await STO.titleP; } catch (_) {}
+                 return {selected: STO.kind, ready: STO.kindReady,
+                         options: Object.entries(WorkKinds.KINDS).map(([id,k]) => ({id, title:k.name}))};
+                 """, arguments: ["name": source, "mime": input.mime])
+-            guard generation == token else { return }
++            guard generation == token else {
++                message = "Движок Айсберга перезапустился. Выбери документ снова."
++                return
++            }
++            try Task.checkCancellation()
+             let fields = result as? [String: Any]
+             guard fields?["ready"] as? Bool == true,
+                   let selected = fields?["selected"] as? String,
+@@ -388,9 +471,10 @@
+             kind = selected
+             name = source
+         } catch {
+-            guard generation == token else { return }
+-            if bridgeOpened { _ = try? await run("delete window.__arktikaSTOChunks; return true;") }
+-            guard generation == token, !(error is CancellationError) else { return }
++            if let bridgeToken, generation == bridgeToken {
++                _ = try? await run("delete window.__arktikaSTOChunks; return true;")
++            }
++            guard !(error is CancellationError) else { return }
+             switch error as? STODocumentInput.ReadError {
+             case .unsupported:
+                 message = "Выбери файл DOCX или PDF."
+@@ -399,7 +483,9 @@
+             case .badHeader:
+                 message = "Файл пустой или не соответствует расширению DOCX/PDF."
+             default:
+-                message = "Не удалось прочитать документ. Если он в iCloud, дождись скачивания в «Файлах» и попробуй снова."
++                message = readFile
++                    ? "Файл прочитан, но Айсберг не смог его принять. Выбери документ снова."
++                    : "Не удалось прочитать документ. Если он в iCloud, дождись скачивания в «Файлах» и попробуй снова."
+             }
+         }
+     }

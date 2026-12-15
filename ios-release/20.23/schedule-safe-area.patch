@@ -1,0 +1,19 @@
+--- a/Sources/ScheduleView.swift
++++ b/Sources/ScheduleView.swift
+@@ -334,7 +334,15 @@
+                 .padding(.bottom, 40)
+             }
+             .pausesAmbientWhileScrolling()
+-            .statusBarScrim()
++            // The scroll view may extend behind the status bar on iOS 26+.
++            // Keep that region opaque without fixing a device-specific notch height.
++            .safeAreaInset(edge: .top, spacing: 0) {
++                Color(uiColor: .systemBackground)
++                    .frame(height: 1)
++                    .background(Color(uiColor: .systemBackground), ignoresSafeAreaEdges: .top)
++                    .allowsHitTesting(false)
++                    .accessibilityHidden(true)
++            }
+             .refreshable { await schedule.sync(force: true) }
+             // расписание всех групп (если уже собиралось) — для строки «Поток» на парах
+             .task(id: schedule.data.ruzInstitution) {

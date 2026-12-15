@@ -1,0 +1,25 @@
+--- a/Sources/Developer.swift
++++ b/Sources/Developer.swift
+@@ -22,6 +22,9 @@
+     var id: String { version }
+ 
+     static let all: [ChangelogEntry] = [
++        ChangelogEntry(version: "20.20", items: [
++            "Подгруппы раскрываются обычными карточками пар с последовательной анимацией.",
++        ]),
+         ChangelogEntry(version: "20.19", items: [
+             "Подгруппы раскрываются из самой карточки пары. В закрытом виде виден только край нижних карточек.",
+         ]),
+--- a/project.yml
++++ b/project.yml
+@@ -14,8 +14,8 @@
+ settings:
+   base:
+     SWIFT_VERSION: "5.0"
+-    MARKETING_VERSION: "20.19"
+-    CURRENT_PROJECT_VERSION: "169"
++    MARKETING_VERSION: "20.20"
++    CURRENT_PROJECT_VERSION: "170"
+     TARGETED_DEVICE_FAMILY: "1"
+     # скорость и размер: весь модуль оптимизируется целиком, неиспользуемый код вырезается
+     SWIFT_COMPILATION_MODE: wholemodule

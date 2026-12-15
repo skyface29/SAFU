@@ -1,0 +1,687 @@
+diff --git a/Sources/ProfileView.swift b/Sources/ProfileView.swift
+index a8a95ce..faff45e 100644
+--- a/Sources/ProfileView.swift
++++ b/Sources/ProfileView.swift
+@@ -218,6 +218,11 @@ struct ProfileView: View {
+                 }
+ 
+                 Section("Учёба") {
++                    NavigationLink {
++                        STOStudioView()
++                    } label: {
++                        Label("Оформление по СТО", systemImage: "doc.text.fill")
++                    }
+                     if !TeacherMode.isOn {
+                         NavigationLink {
+                             ReportView()
+@@ -466,74 +471,220 @@ struct ProfileView: View {
+ }
+ 
+ private struct ArktikaProductsSheet: View {
++    private enum Tool: Hashable { case sto, titlePage }
++
+     @Environment(\.dismiss) private var dismiss
++    @State private var path: [Tool] = []
++
++    var body: some View {
++        NavigationStack(path: $path) {
++            ArktikaProductCatalog(onOpenSTO: { path.append(.sto) }, onOpenTitlePage: { path.append(.titlePage) })
++                .navigationTitle("Продукты")
++                .navigationBarTitleDisplayMode(.inline)
++                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } } }
++                .navigationDestination(for: Tool.self) { tool in
++                    switch tool {
++                    case .sto: STOStudioView()
++                    case .titlePage: ReportView()
++                    }
++                }
++        }
++        .presentationDragIndicator(.visible)
++    }
++}
++
++private struct ArktikaProductCatalog: View {
++    let onOpenSTO: () -> Void
++    let onOpenTitlePage: () -> Void
++
++    @Environment(\.dynamicTypeSize) private var typeSize
++    @Environment(\.colorScheme) private var mode
++    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+ 
+     private struct Product: Identifiable {
+         let title: String
+         let detail: String
+         let icon: String
++        let tint: Color
+         let path: String
+         var id: String { path }
+-        var url: URL {
+-            // Fixed first-party destinations, sourced from this repository's deployed Pages paths.
+-            URL(string: "https://arktika-app.ru" + path)!
+-        }
+-    }
+ 
+-    private let study: [Product] = [
+-        .init(title: "Расписание", detail: "Пары и группы САФУ", icon: "calendar", path: "/raspisanie/"),
+-        .init(title: "Отметки", detail: "Посещаемость для старост и заместителей", icon: "checklist", path: "/otmetki/"),
+-        .init(title: "Справочник", detail: "Ответы со ссылками на положения САФУ", icon: "book.closed", path: "/spravka/")
+-    ]
++        // All links are fixed first-party routes.
++        var url: URL { URL(string: "https://arktika-app.ru" + path)! }
++    }
+ 
+-    private let documents: [Product] = [
+-        .init(title: "Айсберг", detail: "Проверка работы на совпадения", icon: "magnifyingglass", path: "/antiplagiat/#check"),
+-        .init(title: "Оформление по СТО", detail: "Титульный лист и оформление документа", icon: "doc.text", path: "/antiplagiat/#sto"),
+-        .init(title: "Защита", detail: "Слайды, речь и вопросы", icon: "person.and.background.dotted", path: "/antiplagiat/#zashita")
++    private let products: [Product] = [
++        .init(title: "Расписание", detail: "Пары и группы", icon: "calendar", tint: .dyn(0x2356A5, 0x83B4FF), path: "/raspisanie/"),
++        .init(title: "Отметки", detail: "Журнал группы", icon: "checklist", tint: .dyn(0x106B61, 0x70D5C1), path: "/otmetki/"),
++        .init(title: "Айсберг", detail: "Проверка совпадений", icon: "magnifyingglass", tint: .dyn(0x166585, 0x7CD1F5), path: "/antiplagiat/#check"),
++        .init(title: "Защита", detail: "Слайды и речь", icon: "rectangle.on.rectangle", tint: .dyn(0x714396, 0xCFAAFA), path: "/antiplagiat/#zashita"),
++        .init(title: "Справочник", detail: "Правила САФУ", icon: "book.closed", tint: .dyn(0x946000, 0xE9BA65), path: "/spravka/"),
++        .init(title: "Арктика", detail: "Версии и загрузки", icon: "snowflake", tint: .dyn(0x31558A, 0x9CC8F9), path: "/"),
++        .init(title: "СТО в браузере", detail: "Веб-версия Айсберга", icon: "doc.text", tint: .dyn(0x644B9C, 0xBDA3F9), path: "/antiplagiat/#sto")
+     ]
+ 
+-    private let app = Product(title: "Арктика", detail: "Скачать для других устройств и посмотреть версии", icon: "snowflake", path: "/")
++    private var grid: [GridItem] {
++        typeSize >= .xxxLarge ? [GridItem(.flexible())] : [GridItem(.adaptive(minimum: 146), spacing: 10, alignment: .top)]
++    }
+ 
+     var body: some View {
+-        NavigationStack {
+-            List {
+-                Section("Приложение") { row(app) }
+-                Section("Учёба") { ForEach(study) { row($0) } }
+-                Section("Документы") { ForEach(documents) { row($0) } }
++        ScrollView {
++            VStack(alignment: .leading, spacing: 18) {
++                VStack(alignment: .leading, spacing: 9) {
++                    sectionHeading("В приложении", icon: "iphone")
++                    formatterCard
++                    if !TeacherMode.isOn { titlePageRow }
++                }
++                VStack(alignment: .leading, spacing: 9) {
++                    sectionHeading("Сервисы на сайте", icon: "globe")
++                    LazyVGrid(columns: grid, spacing: 10) {
++                        ForEach(products) { product in productTile(product) }
++                    }
++                }
+             }
+-            .listStyle(.insetGrouped)
+-            .navigationTitle("Продукты")
+-            .navigationBarTitleDisplayMode(.inline)
+-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Готово") { dismiss() } } }
++            .padding(.horizontal, 16)
++            .padding(.top, 12)
++            .padding(.bottom, 22)
++            .frame(maxWidth: 620)
++            .frame(maxWidth: .infinity)
+         }
+-        .presentationDragIndicator(.visible)
++        .background(Color(uiColor: .systemGroupedBackground).ignoresSafeArea())
++        .accessibilityIdentifier("arktika.products.catalog")
+     }
+ 
+-    private func row(_ product: Product) -> some View {
+-        Link(destination: product.url) {
+-            HStack(spacing: 12) {
+-                Image(systemName: product.icon)
+-                    .font(.body.weight(.medium))
+-                    .foregroundStyle(Color.accentColor)
+-                    .frame(minWidth: 29)
+-                    .accessibilityHidden(true)
++    private func sectionHeading(_ title: String, icon: String) -> some View {
++        Label(title, systemImage: icon)
++            .font(.subheadline.weight(.semibold))
++            .foregroundStyle(.secondary)
++            .accessibilityAddTraits(.isHeader)
++    }
++
++    private var formatterCard: some View {
++        Button(action: onOpenSTO) {
++            VStack(alignment: .leading, spacing: 11) {
++                HStack {
++                    iconTile("doc.text.fill", tint: .brand, size: 40)
++                    Spacer(minLength: 3)
++                    Image(systemName: "arrow.right")
++                        .font(.system(size: 16, weight: .semibold))
++                        .foregroundStyle(Color.brand)
++                        .padding(9)
++                        .background(Color.brand.opacity(0.13), in: Circle())
++                        .accessibilityHidden(true)
++                }
+                 VStack(alignment: .leading, spacing: 3) {
+-                    Text(product.title).font(.body.weight(.semibold)).foregroundStyle(.primary)
+-                    Text(product.detail).font(.subheadline).foregroundStyle(.secondary)
++                    Text("Оформление по СТО")
++                        .font(.system(.title2, design: .rounded).weight(.bold))
++                        .foregroundStyle(.primary)
++                    Text("Документ, предпросмотр и экспорт по СТО САФУ")
++                        .font(.subheadline)
++                        .foregroundStyle(.secondary)
+                 }
+-                Spacer(minLength: 4)
+-                Image(systemName: "arrow.up.right")
+-                    .font(.footnote.weight(.medium))
++                .fixedSize(horizontal: false, vertical: true)
++            }
++            .frame(maxWidth: .infinity, alignment: .leading)
++            .padding(15)
++            .background {
++                RoundedRectangle(cornerRadius: 19, style: .continuous)
++                    .fill(Color(uiColor: .secondarySystemGroupedBackground))
++                    .overlay {
++                        RoundedRectangle(cornerRadius: 19, style: .continuous)
++                            .fill(LinearGradient(colors: [Color.brand.opacity(mode == .dark ? 0.22 : 0.12),
++                                                          Color.brand2.opacity(mode == .dark ? 0.07 : 0.035)],
++                                                 startPoint: .topLeading, endPoint: .bottomTrailing))
++                    }
++            }
++            .overlay {
++                RoundedRectangle(cornerRadius: 19, style: .continuous)
++                    .strokeBorder(Color.brand.opacity(mode == .dark ? 0.32 : 0.24), lineWidth: 1)
++            }
++            .contentShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
++        }
++        .buttonStyle(ProductPressStyle(reduceMotion: reduceMotion))
++        .accessibilityElement(children: .combine)
++        .accessibilityHint("Открывает оформление документа внутри Арктики")
++        .accessibilityIdentifier("arktika.products.formatter")
++    }
++
++    private var titlePageRow: some View {
++        Button(action: onOpenTitlePage) {
++            HStack(spacing: 10) {
++                iconTile("doc.richtext", tint: .dyn(0x644B9C, 0xBDA3F9), size: 34)
++                VStack(alignment: .leading, spacing: 2) {
++                    Text("Титульный лист")
++                        .font(.subheadline.weight(.semibold))
++                        .foregroundStyle(.primary)
++                    Text("Создать с нуля")
++                        .font(.caption)
++                        .foregroundStyle(.secondary)
++                }
++                Spacer(minLength: 3)
++                Image(systemName: "chevron.right")
++                    .font(.caption.weight(.semibold))
+                     .foregroundStyle(.tertiary)
+                     .accessibilityHidden(true)
+             }
+-            .padding(.vertical, 3)
+-            .contentShape(Rectangle())
++            .padding(.horizontal, 11)
++            .padding(.vertical, 8)
++            .frame(minHeight: 44)
++            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 13))
++            .contentShape(RoundedRectangle(cornerRadius: 13))
+         }
+-        .buttonStyle(.plain)
++        .buttonStyle(ProductPressStyle(reduceMotion: reduceMotion))
++        .accessibilityElement(children: .combine)
++    }
++
++    private func productTile(_ product: Product) -> some View {
++        Link(destination: product.url) {
++            VStack(alignment: .leading, spacing: 7) {
++                HStack {
++                    iconTile(product.icon, tint: product.tint, size: 30)
++                    Spacer(minLength: 3)
++                    Image(systemName: "arrow.up.right")
++                        .font(.caption2.weight(.semibold))
++                        .foregroundStyle(.tertiary)
++                        .accessibilityHidden(true)
++                }
++                VStack(alignment: .leading, spacing: 2) {
++                    Text(product.title)
++                        .font(.subheadline.weight(.semibold))
++                        .foregroundStyle(.primary)
++                    Text(product.detail)
++                        .font(.caption)
++                        .foregroundStyle(.secondary)
++                }
++                .fixedSize(horizontal: false, vertical: true)
++            }
++            .frame(maxWidth: .infinity, minHeight: 65, alignment: .topLeading)
++            .padding(10)
++            .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 13))
++            .contentShape(RoundedRectangle(cornerRadius: 13))
++        }
++        .buttonStyle(ProductPressStyle(reduceMotion: reduceMotion))
+         .accessibilityElement(children: .combine)
+         .accessibilityHint("Открывает сайт")
+     }
++
++    private func iconTile(_ name: String, tint: Color, size: CGFloat) -> some View {
++        Image(systemName: name)
++            .font(.system(size: size * 0.46, weight: .semibold))
++            .foregroundStyle(tint)
++            .frame(width: size, height: size)
++            .background(tint.opacity(mode == .dark ? 0.18 : 0.12),
++                        in: RoundedRectangle(cornerRadius: size * 0.27))
++            .accessibilityHidden(true)
++    }
++}
++
++private struct ProductPressStyle: ButtonStyle {
++    let reduceMotion: Bool
++
++    func makeBody(configuration: Configuration) -> some View {
++        configuration.label
++            .opacity(configuration.isPressed ? 0.76 : 1)
++            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.985 : 1)
++            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: configuration.isPressed)
++    }
+ }
+ 
+ struct InfoRow: View {
+diff --git a/Sources/STOStudioView.swift b/Sources/STOStudioView.swift
+new file mode 100644
+index 0000000..c0760df
+--- /dev/null
++++ b/Sources/STOStudioView.swift
+@@ -0,0 +1,241 @@
++import SwiftUI
++import WebKit
++
++/// The same browser-side formatter as the public site, in an isolated reader for Арктика.
++struct STOStudioView: View {
++    @State private var loading = true
++    @State private var issue: String?
++    @State private var lastFile: URL?
++    @State private var retry = 0
++
++    var body: some View {
++        VStack(spacing: 0) {
++            HStack(spacing: 9) {
++                Image(systemName: "doc.badge.gearshape")
++                    .foregroundStyle(Color.brand)
++                    .accessibilityHidden(true)
++                Text("Айсберг в Арктике · СТО САФУ")
++                    .font(.subheadline.weight(.semibold))
++                Spacer(minLength: 0)
++            }
++            .padding(.horizontal, 16)
++            .padding(.vertical, 11)
++            .background(.bar)
++            if loading { ProgressView().progressViewStyle(.linear).accessibilityLabel("Открывается оформление") }
++            if let issue {
++                HStack(spacing: 10) {
++                    Text(issue).font(.footnote)
++                    Spacer(minLength: 0)
++                    Button("Повторить") { retry += 1 }
++                        .font(.footnote.weight(.semibold))
++                }
++                .padding(12)
++                .background(Color.orange.opacity(0.10))
++            }
++            STOFormatterWeb(retry: retry, loading: $loading, issue: $issue, lastFile: $lastFile)
++            if let lastFile {
++                HStack(spacing: 10) {
++                    Label("Сохранено в «Файлы» → «Загрузки»", systemImage: "checkmark.circle.fill")
++                        .font(.footnote)
++                        .foregroundStyle(.secondary)
++                        .frame(maxWidth: .infinity, alignment: .leading)
++                    ShareLink(item: lastFile) { Label("Поделиться", systemImage: "square.and.arrow.up").labelStyle(.iconOnly) }
++                }
++                .padding(.horizontal, 16).padding(.vertical, 10)
++                .background(.bar)
++            }
++        }
++        .navigationTitle("Оформление по СТО")
++        .navigationBarTitleDisplayMode(.inline)
++        .toolbar {
++            ToolbarItem(placement: .primaryAction) {
++                Menu {
++                    Link(destination: STOFormatterWeb.start) { Label("Открыть в браузере", systemImage: "safari") }
++                    Button { retry += 1 } label: { Label("Перезагрузить", systemImage: "arrow.clockwise") }
++                } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("Действия СТО") }
++            }
++        }
++    }
++}
++
++private struct STOFormatterWeb: UIViewRepresentable {
++    static let start = URL(string: "https://arktika-app.ru/antiplagiat/#sto")!
++    static let host = "arktika-app.ru"
++    // Separate cookies/preferences from Sakai, without a credential bridge.
++    static let storeID = UUID(uuidString: "8A7B822D-48C6-41B4-8735-C8A3208E4362")!
++    let retry: Int
++    @Binding var loading: Bool
++    @Binding var issue: String?
++    @Binding var lastFile: URL?
++
++    func makeCoordinator() -> Coordinator { Coordinator(owner: self) }
++
++    func makeUIView(context: Context) -> WKWebView {
++        let c = WKWebViewConfiguration()
++        c.websiteDataStore = WKWebsiteDataStore(forIdentifier: Self.storeID)
++        let userContent = c.userContentController
++        userContent.addUserScript(WKUserScript(source: Self.focusedUI, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
++        context.coordinator.printBridge.install(in: userContent)
++        let web = WKWebView(frame: .zero, configuration: c)
++        web.navigationDelegate = context.coordinator
++        web.uiDelegate = context.coordinator
++        web.allowsBackForwardNavigationGestures = false
++        context.coordinator.bootstrap(web)
++        return web
++    }
++
++    func updateUIView(_ web: WKWebView, context: Context) {
++        context.coordinator.owner = self
++        if context.coordinator.seenRetry != retry {
++            context.coordinator.seenRetry = retry
++            context.coordinator.load(web)
++        }
++    }
++
++    static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
++        coordinator.printBridge.uninstall(from: web.configuration.userContentController)
++        web.stopLoading()
++        web.navigationDelegate = nil
++        web.uiDelegate = nil
++    }
++
++    static func trusted(_ url: URL) -> Bool {
++        url.scheme == "https" && url.host == host && (url.port == nil || url.port == 443)
++            && url.user == nil && url.password == nil
++    }
++
++    static func page(_ url: URL) -> Bool {
++        trusted(url) && ["/antiplagiat", "/antiplagiat/", "/antiplagiat/index.html"].contains(url.path)
++    }
++
++    static func trustedBlob(_ url: URL) -> Bool {
++        url.scheme == "blob" && URL(string: String(url.absoluteString.dropFirst(5))).map(trusted) == true
++    }
++
++    @MainActor
++    final class Coordinator: NSObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
++        var owner: STOFormatterWeb
++        var seenRetry: Int
++        private var destinations: [ObjectIdentifier: URL] = [:]
++        private var initialized = false
++        lazy var printBridge: STOPrintBridge = {
++            let bridge = STOPrintBridge()
++            bridge.onError = { [weak self] message in self?.owner.issue = message }
++            return bridge
++        }()
++
++        init(owner: STOFormatterWeb) { self.owner = owner; seenRetry = owner.retry }
++
++        func bootstrap(_ web: WKWebView) {
++            // No analytics traffic from the app. Payment/credit API is a different endpoint and stays intact.
++            let metricsOnly = #"[{"trigger":{"url-filter":"^https://functions\\.yandexcloud\\.net/d4e43red8p3b1m9jftnf(/|\\?|$)"},"action":{"type":"block"}}]"#
++            WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "arktika-sto-no-metrics-v1", encodedContentRuleList: metricsOnly) { [weak self, weak web] rules, _ in
++                DispatchQueue.main.async {
++                    guard let self, let web else { return }
++                    if let rules { web.configuration.userContentController.add(rules) }
++                    self.initialized = true
++                    self.load(web)
++                }
++            }
++        }
++
++        func load(_ web: WKWebView) {
++            guard initialized else { return }
++            DispatchQueue.main.async { [weak self] in self?.owner.issue = nil; self?.owner.loading = true }
++            web.load(URLRequest(url: STOFormatterWeb.start, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 35))
++        }
++
++        func webView(_ web: WKWebView, decidePolicyFor action: WKNavigationAction,
++                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
++            guard let url = action.request.url else { decisionHandler(.cancel); return }
++            let sourceMain = action.sourceFrame.isMainFrame && action.sourceFrame.request.url.map(STOFormatterWeb.page) == true
++            if action.shouldPerformDownload {
++                decisionHandler(sourceMain && STOFormatterWeb.trustedBlob(url) ? .download : .cancel)
++                return
++            }
++            if action.targetFrame?.isMainFrame == false {
++                let preview = STOFormatterWeb.trusted(url) && url.path == "/antiplagiat/sto-print.html"
++                decisionHandler(preview || url.absoluteString == "about:blank" ? .allow : .cancel)
++                return
++            }
++            if action.targetFrame != nil && STOFormatterWeb.page(url) {
++                decisionHandler(.allow)
++                return
++            }
++            decisionHandler(.cancel)
++            if sourceMain && url.scheme == "https" && action.navigationType == .linkActivated {
++                UIApplication.shared.open(url)
++            } else if sourceMain && url.scheme == "https" {
++                owner.issue = "Внешний переход закрыт. Для оплаты открой Айсберг в браузере через меню ···."
++            }
++        }
++
++        func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) {
++            owner.loading = false
++        }
++
++        func webView(_ web: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
++        func webView(_ web: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
++        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
++            owner.loading = false
++            owner.issue = "iPhone выгрузил страницу. Открой её снова и выбери файл."
++        }
++
++        private func failed(_ error: Error) {
++            let e = error as NSError
++            if e.code == NSURLErrorCancelled || (e.domain == "WebKitErrorDomain" && [102, 204].contains(e.code)) { return }
++            owner.loading = false
++            owner.issue = "Не удалось открыть Айсберг. Проверь интернет."
++        }
++
++        func webView(_ web: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {
++            download.delegate = self
++        }
++
++        func download(_ download: WKDownload, decideDestinationUsing response: URLResponse,
++                      suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
++            let raw = (suggestedFilename as NSString).lastPathComponent
++            let ext = (raw as NSString).pathExtension.lowercased()
++            guard ["docx", "pdf"].contains(ext), response.url.map(STOFormatterWeb.trustedBlob) ?? true,
++                  response.expectedContentLength <= 64 * 1024 * 1024 else { completionHandler(nil); return }
++            let stem = FileService.sanitize((raw as NSString).deletingPathExtension)
++                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
++            let name = String((stem.isEmpty ? "Работа (СТО САФУ)" : stem).prefix(108)) + "." + ext
++            let dir = FileService.root.appendingPathComponent("Загрузки", isDirectory: true)
++            do { try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true) }
++            catch { owner.issue = "Не удалось открыть папку «Загрузки»."; completionHandler(nil); return }
++            let target = FileService.uniqueURL(in: dir, name: name)
++            destinations[ObjectIdentifier(download)] = target
++            completionHandler(target)
++        }
++
++        func downloadDidFinish(_ download: WKDownload) {
++            guard let url = destinations.removeValue(forKey: ObjectIdentifier(download)) else { return }
++            WebDownloads.shared.add(url, source: STOFormatterWeb.start)
++            owner.lastFile = url
++            Haptics.success()
++        }
++
++        func download(_ download: WKDownload, didFailWithError error: Error, resumeData: Data?) {
++            if let url = destinations.removeValue(forKey: ObjectIdentifier(download)) { try? FileManager.default.removeItem(at: url) }
++            owner.issue = "Не удалось сохранить файл. Попробуй скачать ещё раз."
++        }
++    }
++
++    private static let focusedUI = #"""
++    (() => {
++      if (location.protocol !== 'https:' || location.host !== 'arktika-app.ru' || !/^\/antiplagiat\/(?:index\.html)?$/.test(location.pathname)) return;
++      const style = document.createElement('style');
++      style.textContent = `#hero,#modes,#routeSentinel,footer,.sto-stat,#stoRingOpt,#dock{display:none!important}
++        #sto{padding-top:12px!important} #sto .sto-head{margin-bottom:10px} #sto .sto-head h3{display:none}`;
++      document.head.append(style);
++      const lockOptOut = () => {
++        const ring = document.getElementById('stoRing');
++        if (ring) { ring.checked = false; ring.disabled = true; }
++      };
++      lockOptOut();
++      document.addEventListener('click', lockOptOut, true);
++      if (document.body.dataset.mode !== 'sto') document.querySelector('#modes button[data-mode="sto"]')?.click();
++    })();
++    """#
++}
+diff --git a/Sources/STOPrintBridge.swift b/Sources/STOPrintBridge.swift
+new file mode 100644
+index 0000000..42c6775
+--- /dev/null
++++ b/Sources/STOPrintBridge.swift
+@@ -0,0 +1,156 @@
++import SwiftUI
++import UIKit
++import WebKit
++
++/// Opens the system print sheet using the formatter's already paginated local preview.
++/// No document content is sent to the site by this bridge.
++@MainActor
++final class STOPrintBridge: NSObject, WKScriptMessageHandler, WKNavigationDelegate {
++    private static let channel = "arktikaSTOPrint"
++    private static let world = WKContentWorld.world(name: "Arktika.STO.Print")
++    private static let maxBytes = 16 * 1024 * 1024
++    var onError: ((String) -> Void)?
++    private var printView: WKWebView?
++    private var printRequest: UUID?
++
++    func install(in controller: WKUserContentController) {
++        controller.add(self, contentWorld: Self.world, name: Self.channel)
++        controller.addUserScript(WKUserScript(source: Self.script, injectionTime: .atDocumentEnd,
++                                             forMainFrameOnly: false, in: Self.world))
++    }
++
++    func uninstall(from controller: WKUserContentController) {
++        controller.removeScriptMessageHandler(forName: Self.channel, contentWorld: Self.world)
++    }
++
++    func userContentController(_ userContentController: WKUserContentController,
++                               didReceive message: WKScriptMessage) {
++        guard message.name == Self.channel,
++              !message.frameInfo.isMainFrame,
++              let origin = message.frameInfo.request.url,
++              Self.isPrintFrame(origin),
++              let body = message.body as? [String: String] else { return }
++        if body["tooLarge"] == "1" {
++            onError?("Документ слишком большой для печати в приложении. Сохрани DOCX и экспортируй его в Word.")
++            return
++        }
++        guard let html = body["html"], !html.isEmpty, html.utf8.count <= Self.maxBytes else { return }
++        guard printView == nil else { return }
++        guard UIPrintInteractionController.isPrintingAvailable, let parent = message.webView,
++              parent.window != nil else {
++            onError?("Не удалось открыть печать. Сохрани DOCX и экспортируй его в Word.")
++            return
++        }
++        let config = WKWebViewConfiguration()
++        config.websiteDataStore = .nonPersistent()
++        config.defaultWebpagePreferences.allowsContentJavaScript = false
++        let renderer = WKWebView(frame: CGRect(x: 0, y: 0, width: 794, height: 1123), configuration: config)
++        renderer.navigationDelegate = self
++        let request = UUID()
++        printRequest = request
++        printView = renderer
++        // The second WebView is not visible or accessible and shares no website session.
++        renderer.isAccessibilityElement = false
++        renderer.accessibilityElementsHidden = true
++        renderer.isUserInteractionEnabled = false
++        renderer.alpha = 0.001
++        parent.addSubview(renderer)
++        let prefix = """
++        <!doctype html><html lang="ru"><head><meta charset="utf-8">
++        <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:; base-uri 'none'; form-action 'none'; frame-src 'none'; object-src 'none'">
++        <meta name="viewport" content="width=device-width, initial-scale=1"><title>Работа по СТО</title>
++        """
++        renderer.loadHTMLString(prefix + html + "</body></html>", baseURL: nil)
++        DispatchQueue.main.asyncAfter(deadline: .now() + 12) { [weak self] in
++            guard let self, self.printRequest == request else { return }
++            self.finishWithError()
++        }
++    }
++
++    func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
++                 decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
++        // Never allow a resource in the print document to navigate away.
++        decisionHandler(webView === printView && action.targetFrame?.isMainFrame == true &&
++                        action.request.url?.absoluteString == "about:blank" ? .allow : .cancel)
++    }
++
++    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
++        guard webView === printView, printRequest != nil else { return }
++        printRequest = nil
++        let info = UIPrintInfo(dictionary: nil)
++        info.outputType = .general
++        info.jobName = "Работа по СТО"
++        let controller = UIPrintInteractionController.shared
++        controller.printInfo = info
++        controller.printFormatter = webView.viewPrintFormatter()
++        let presented = controller.present(animated: true) { [weak self] _, _, error in
++            // UIKit calls this when the print sheet is dismissed, including normal cancellation.
++            self?.clearRenderer()
++            if error != nil { self?.onError?("Не удалось напечатать документ. Попробуй экспортировать DOCX из Word.") }
++        }
++        if !presented { finishWithError() }
++    }
++
++    func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
++        if webView === printView { finishWithError() }
++    }
++
++    func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
++        if webView === printView { finishWithError() }
++    }
++
++    private func clearRenderer() {
++        printRequest = nil
++        printView?.removeFromSuperview()
++        printView = nil
++    }
++
++    private func finishWithError() {
++        clearRenderer()
++        onError?("Не удалось открыть печать. Сохрани DOCX и экспортируй его в Word.")
++    }
++
++    private static func isPrintFrame(_ url: URL) -> Bool {
++        guard url.scheme == "https", url.host == "arktika-app.ru", url.port == nil || url.port == 443,
++              url.user == nil, url.password == nil, url.path == "/antiplagiat/sto-print.html" else { return false }
++        return !(URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? [])
++            .contains { $0.name == "inline" }
++    }
++
++    private static let script = #"""
++    (() => {
++      const address = new URL(location.href);
++      if (window.top === window || address.origin !== 'https://arktika-app.ru' ||
++          address.pathname !== '/antiplagiat/sto-print.html' || address.searchParams.has('inline')) return;
++      const max = 16 * 1024 * 1024;
++      document.addEventListener('click', event => {
++        if (!event.isTrusted || !event.target.closest?.('button#print') || document.getElementById('print')?.disabled) return;
++        const source = document.querySelector('#pages');
++        if (!source?.querySelector('.pagedjs_page')) return;
++        const channel = window.webkit?.messageHandlers?.arktikaSTOPrint;
++        if (!channel) return;
++        event.preventDefault();
++        event.stopImmediatePropagation();
++        // These are Paged.js styles after pagination, not arbitrary site code.
++        let styles = '';
++        for (const style of document.querySelectorAll('style')) {
++          styles += '<style>' + style.textContent.replace(/<\/style/gi, '<\\/style') + '</style>';
++          if (styles.length > max) { channel.postMessage({tooLarge:'1'}); return; }
++        }
++        const pages = source.cloneNode(true);
++        for (const el of pages.querySelectorAll('script,iframe,object,embed,link,meta,form,input,button,video,audio,foreignObject')) el.remove();
++        for (const el of pages.querySelectorAll('*')) {
++          for (const a of Array.from(el.attributes)) {
++            const name = a.name.toLowerCase();
++            if (name.startsWith('on') || name === 'srcset' || name === 'ping' || name === 'action' || name === 'formaction' || name === 'poster' || name === 'background') el.removeAttribute(a.name);
++            else if (name === 'src' && !/^data:image\//i.test(a.value)) el.removeAttribute(a.name);
++            else if ((name === 'href' || name === 'xlink:href') && !a.value.startsWith('#')) el.removeAttribute(a.name);
++          }
++        }
++        const html = styles + '</head><body>' + pages.outerHTML;
++        if (new TextEncoder().encode(html).length > max) { channel.postMessage({tooLarge:'1'}); return; }
++        channel.postMessage({html});
++      }, true);
++    })();
++    """#
++}

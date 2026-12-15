@@ -1,0 +1,297 @@
+--- a/Sources/STOStudioView.swift
++++ b/Sources/STOStudioView.swift
+@@ -12,9 +12,8 @@
+     @State private var issue: String?
+     @State private var lastFile: URL?
+     @State private var retry = 0
+-    @State private var importer = false
++    @State private var presentedSheet: PresentedSheet?
+     @State private var advanced = false
+-    @State private var quickLook = false
+ 
+     var body: some View {
+         ZStack {
+@@ -42,30 +41,36 @@
+                 }
+             }
+         }
+-        .fileImporter(isPresented: $importer, allowedContentTypes: [.pdf, .init(filenameExtension: "docx") ?? .item]) { result in
+-            switch result {
+-            case .success(let url):
+-                lastFile = nil
+-                Task { await studio.pick(url) }
+-            case .failure:
+-                studio.message = "Не удалось открыть выбранный файл."
+-            }
+-        }
+-        .sheet(isPresented: $quickLook) {
+-            if let lastFile {
+-                NavigationStack {
+-                    QuickLookController(url: lastFile)
+-                        .navigationTitle("Готовый документ")
+-                        .navigationBarTitleDisplayMode(.inline)
+-                        .toolbar {
+-                            ToolbarItem(placement: .cancellationAction) { Button("Готово") { quickLook = false } }
+-                            ToolbarItem(placement: .primaryAction) { ShareLink(item: lastFile) }
+-                        }
++        .sheet(item: $presentedSheet) { sheet in
++            switch sheet {
++            case .importDocument:
++                STODocumentPicker { url in
++                    presentedSheet = nil
++                    guard let url else { return }
++                    lastFile = nil
++                    Task { await studio.pick(url, booting: { loading }) }
++                }
++            case .preview:
++                if let lastFile {
++                    NavigationStack {
++                        QuickLookController(url: lastFile)
++                            .navigationTitle("Готовый документ")
++                            .navigationBarTitleDisplayMode(.inline)
++                            .toolbar {
++                                ToolbarItem(placement: .cancellationAction) { Button("Готово") { presentedSheet = nil } }
++                                ToolbarItem(placement: .primaryAction) { ShareLink(item: lastFile) }
++                            }
++                    }
+                 }
+             }
+         }
+     }
+ 
++    private enum PresentedSheet: String, Identifiable {
++        case importDocument, preview
++        var id: String { rawValue }
++    }
++
+     private var nativeSurface: some View {
+         ScrollView {
+             VStack(alignment: .leading, spacing: 16) {
+@@ -78,12 +83,12 @@
+                         .font(.subheadline).foregroundStyle(.secondary)
+                 }
+                 VStack(alignment: .leading, spacing: 12) {
+-                    Button { importer = true } label: {
++                    Button { presentedSheet = .importDocument } label: {
+                         Label(studio.name.isEmpty ? "Выбрать документ" : "Выбрать другой документ", systemImage: "doc.badge.plus")
+                             .frame(maxWidth: .infinity, alignment: .leading)
+                     }
+                     .buttonStyle(.bordered)
+-                    .disabled(loading || !studio.ready || studio.busy)
++                    .disabled(studio.busy)
+                     .accessibilityIdentifier("iceberg.pick")
+                     if studio.name.isEmpty {
+                         Text("DOCX или PDF").font(.caption).foregroundStyle(.secondary)
+@@ -130,7 +135,7 @@
+                             }
+                         }
+                         if let lastFile {
+-                            Button { quickLook = true } label: { Label("Предпросмотр DOCX", systemImage: "eye") }
++                            Button { presentedSheet = .preview } label: { Label("Предпросмотр DOCX", systemImage: "eye") }
+                                 .accessibilityIdentifier("iceberg.preview")
+                             ShareLink(item: lastFile) {
+                                 Label("Поделиться DOCX", systemImage: "square.and.arrow.up")
+@@ -179,6 +184,92 @@
+     }
+ }
+ 
++/// Files is shown as its own native controller, independent of the hidden WKWebView.
++@MainActor
++private struct STODocumentPicker: UIViewControllerRepresentable {
++    let finish: (URL?) -> Void
++
++    func makeCoordinator() -> Coordinator { Coordinator(finish) }
++    func makeUIViewController(context: Context) -> UIDocumentPickerViewController {
++        let docx = UTType(filenameExtension: "docx", conformingTo: .data)
++            ?? UTType(importedAs: "org.openxmlformats.wordprocessingml.document", conformingTo: .data)
++        let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.pdf, docx], asCopy: false)
++        picker.allowsMultipleSelection = false
++        picker.delegate = context.coordinator
++        return picker
++    }
++    func updateUIViewController(_ controller: UIDocumentPickerViewController, context: Context) {
++        context.coordinator.finish = finish
++    }
++
++    @MainActor
++    final class Coordinator: NSObject, UIDocumentPickerDelegate {
++        var finish: (URL?) -> Void
++        init(_ finish: @escaping (URL?) -> Void) { self.finish = finish }
++        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
++            finish(urls.first)
++        }
++        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) { finish(nil) }
++    }
++}
++
++private struct STODocumentInput: Sendable {
++    enum ReadError: Error, Equatable { case unsupported, tooLarge, badHeader }
++    let name: String
++    let mime: String
++    let chunks: [String]
++    private static let cap = 24 * 1024 * 1024
++    private static let chunkSize = 384 * 1024
++
++    static func read(_ url: URL) throws -> Self {
++        let ext = url.pathExtension.lowercased()
++        guard ext == "docx" || ext == "pdf" else { throw ReadError.unsupported }
++        let access = url.startAccessingSecurityScopedResource()
++        defer { if access { url.stopAccessingSecurityScopedResource() } }
++        let coordinator = NSFileCoordinator(filePresenter: nil)
++        var coordinationError: NSError?
++        var chunks: Result<[String], Error>?
++        coordinator.coordinate(readingItemAt: url, options: [], error: &coordinationError) { coordinated in
++            chunks = Result { try readChunks(coordinated, ext: ext) }
++        }
++        if let coordinationError { throw coordinationError }
++        guard let chunks else { throw CocoaError(.fileReadNoSuchFile) }
++        let stem = url.deletingPathExtension().lastPathComponent
++        return Self(
++            name: String(stem.prefix(135)) + "." + ext,
++            mime: ext == "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
++            chunks: try chunks.get()
++        )
++    }
++
++    private static func readChunks(_ url: URL, ext: String) throws -> [String] {
++        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey, .fileSizeKey])
++        guard values.isRegularFile == true, values.isSymbolicLink != true else { throw ReadError.badHeader }
++        if let size = values.fileSize, size > cap { throw ReadError.tooLarge }
++        let file = try FileHandle(forReadingFrom: url)
++        defer { try? file.close() }
++        var encoded: [String] = []
++        var total = 0
++        let magic: [UInt8] = ext == "pdf" ? [37, 80, 68, 70] : [80, 75, 3, 4]
++        while true {
++            try Task.checkCancellation()
++            var data = Data()
++            // Coalesce short File Provider reads; the bridge is capped at 64 messages.
++            while data.count < chunkSize {
++                guard let part = try file.read(upToCount: chunkSize - data.count), !part.isEmpty else { break }
++                total += part.count
++                guard total <= cap else { throw ReadError.tooLarge }
++                data.append(part)
++            }
++            guard !data.isEmpty else { break }
++            if encoded.isEmpty, !data.starts(with: magic) { throw ReadError.badHeader }
++            encoded.append(data.base64EncodedString())
++        }
++        guard !encoded.isEmpty else { throw ReadError.badHeader }
++        return encoded
++    }
++}
++
+ @MainActor
+ private final class STONativeSession: ObservableObject {
+     struct Kind: Identifiable {
+@@ -197,7 +288,6 @@
+     @Published var hasResult = false
+     weak var web: WKWebView?
+     private var generation = UUID()
+-    private static let cap = 24 * 1024 * 1024
+ 
+     func reset() {
+         generation = UUID()
+@@ -231,40 +321,49 @@
+         return generation == token && result as? Bool == true
+     }
+ 
+-    func pick(_ url: URL) async {
+-        guard ready, !busy else { return }
++    func pick(_ url: URL, booting: @MainActor () -> Bool) async {
++        guard !busy else { return }
+         busy = true; progress = "Читаю документ…"; message = nil
+-        name = ""; kind = ""; kinds = []; previewText = ""; hasResult = false
+         let token = generation
++        var bridgeOpened = false
+         defer { if token == generation { busy = false } }
+-        let ext = url.pathExtension.lowercased()
+-        guard ["docx", "pdf"].contains(ext) else { message = "Выбери файл DOCX или PDF."; return }
+-        let access = url.startAccessingSecurityScopedResource()
+-        defer { if access { url.stopAccessingSecurityScopedResource() } }
+         do {
+-            let vals = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
+-            guard vals.isRegularFile == true, let size = vals.fileSize, size > 0 else {
+-                message = "Документ пустой или недоступен."; return
++            // Files and iCloud coordination can block. Neither the provider nor
++            // the Base64 conversion runs on the main actor.
++            let reader = Task.detached(priority: .userInitiated) { try STODocumentInput.read(url) }
++            let input = try await withTaskCancellationHandler(operation: {
++                try await reader.value
++            }, onCancel: { reader.cancel() })
++            guard generation == token, !Task.isCancelled else { return }
++            if !ready {
++                progress = "Готовлю Айсберг…"
++                for _ in 0..<150 {
++                    if ready || !booting() { break }
++                    try await Task.sleep(nanoseconds: 100_000_000)
++                    guard generation == token else { return }
++                }
++            }
++            guard ready else {
++                message = "Документ прочитан, но движок Айсберга не загрузился. Повтори загрузку и выбери файл снова."
++                return
+             }
+-            guard size <= Self.cap else { message = "Здесь доступны файлы до 24 МБ. Для больших файлов используй сайт."; return }
+-            let file = try FileHandle(forReadingFrom: url)
+-            defer { try? file.close() }
++            progress = "Определяю вид работы…"
++            name = ""; kind = ""; kinds = []; previewText = ""; hasResult = false
+             _ = try await run("window.__arktikaSTOChunks = []; return true;")
+-            var n = 0
+-            let magic: [UInt8] = ext == "pdf" ? [37, 80, 68, 70] : [80, 75, 3, 4]
+-            while let chunk = try file.read(upToCount: 384 * 1024), !chunk.isEmpty {
+-                if n == 0 && !chunk.starts(with: magic) { throw CocoaError(.fileReadCorruptFile) }
+-                n += chunk.count
+-                guard n <= Self.cap, generation == token else { throw CocoaError(.fileReadTooLarge) }
++            bridgeOpened = true
++            for chunk in input.chunks {
++                guard generation == token else { return }
++                try Task.checkCancellation()
+                 _ = try await run("""
+                     if (!Array.isArray(window.__arktikaSTOChunks) || window.__arktikaSTOChunks.length >= 64) throw Error('limit');
+                     const raw = atob(chunk);
+                     window.__arktikaSTOChunks.push(Uint8Array.from(raw, c => c.charCodeAt(0)));
+                     return true;
+-                    """, arguments: ["chunk": chunk.base64EncodedString()])
++                    """, arguments: ["chunk": chunk])
+             }
+-            guard n > 0, generation == token else { throw CocoaError(.fileReadCorruptFile) }
+-            let source = String(url.lastPathComponent.prefix(140))
++            guard generation == token else { return }
++            try Task.checkCancellation()
++            let source = input.name
+             let result = try await run("""
+                 const chunks = window.__arktikaSTOChunks;
+                 delete window.__arktikaSTOChunks;
+@@ -273,7 +372,7 @@
+                 try { await STO.titleP; } catch (_) {}
+                 return {selected: STO.kind, ready: STO.kindReady,
+                         options: Object.entries(WorkKinds.KINDS).map(([id,k]) => ({id, title:k.name}))};
+-                """, arguments: ["name": source, "mime": ext == "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.wordprocessingml.document"])
++                """, arguments: ["name": source, "mime": input.mime])
+             guard generation == token else { return }
+             let fields = result as? [String: Any]
+             guard fields?["ready"] as? Bool == true,
+@@ -289,9 +388,18 @@
+             kind = selected
+             name = source
+         } catch {
+-            if generation == token {
+-                _ = try? await run("delete window.__arktikaSTOChunks; return true;")
+-                message = "Не удалось прочитать документ. Проверь файл и попробуй снова."
++            guard generation == token else { return }
++            if bridgeOpened { _ = try? await run("delete window.__arktikaSTOChunks; return true;") }
++            guard generation == token, !(error is CancellationError) else { return }
++            switch error as? STODocumentInput.ReadError {
++            case .unsupported:
++                message = "Выбери файл DOCX или PDF."
++            case .tooLarge:
++                message = "Здесь доступны файлы до 24 МБ. Для больших файлов используй сайт."
++            case .badHeader:
++                message = "Файл пустой или не соответствует расширению DOCX/PDF."
++            default:
++                message = "Не удалось прочитать документ. Если он в iCloud, дождись скачивания в «Файлах» и попробуй снова."
+             }
+         }
+     }

@@ -1,0 +1,238 @@
+--- a/Sources/SAFUApp.swift
++++ b/Sources/SAFUApp.swift
+@@ -221,7 +221,8 @@
+             // даже из листов и окон
+             SiteOverlayInstaller(bottomExtra: quickPlace == "bar" ? 54 : (tab == AppTab.home.rawValue && quickPlace == "dock" ? 80 : 0),
+                                  followsBar: quickPlace == "bar",
+-                                 hidden: showSplash || shielded,
++                                 visibility: .init(splash: showSplash, shielded: shielded,
++                                                   inactive: scenePhase == .inactive),
+                                  store: store,
+                                  schedule: schedule)
+                 .frame(width: 0, height: 0)
+--- a/Sources/SiteOverlay.swift
++++ b/Sources/SiteOverlay.swift
+@@ -8,20 +8,51 @@
+ // открывается карточкой откуда угодно — из главной, из папки предмета, из любого листа или окна —
+ // и его так же можно свернуть в плашку внизу и собрать в стопку. Мимо карточек нажатия проходят в приложение.
+ 
++// Password AutoFill briefly deactivates the scene for Face ID. Removing the
++// input window at that point breaks the system's return to the focused field.
++enum SiteOverlayVisibility {
++    case hidden, covered, visible
++
++    init(splash: Bool, shielded: Bool, inactive: Bool) {
++        if splash { self = .hidden }
++        else if !shielded { self = .visible }
++        else { self = inactive ? .covered : .hidden }
++    }
++}
++
+ /// Параметры слоя, которые знает только главный экран (где плашка над вкладками)
+ final class SiteOverlayConfig: ObservableObject {
+     static let shared = SiteOverlayConfig()
+     @Published var bottomExtra: CGFloat = 0
+     @Published var followsBar = false
+-    @Published var hidden = true
++    var visibility: SiteOverlayVisibility = .hidden
++    var hidden: Bool { visibility != .visible }
+     weak var store: ResourceStore?
+     weak var schedule: ScheduleStore?
+ }
+ 
+ /// Окно-слой: забирает только нажатия по карточке, стопке и окошкам, остальное — приложению под ним
+ final class SiteOverlayWindow: UIWindow {
++    // A solid cover sits above the entire page, including any presented sheet.
++    // Do not change the active responder, reparent the WKWebView or make another
++    // window key while iOS is authenticating the user.
++    private let privacyCover = UIView()
++
++    func setCovered(_ covered: Bool) {
++        guard covered else { privacyCover.removeFromSuperview(); return }
++        privacyCover.frame = bounds
++        privacyCover.autoresizingMask = [.flexibleWidth, .flexibleHeight]
++        privacyCover.backgroundColor = .systemBackground
++        privacyCover.accessibilityViewIsModal = true
++        addSubview(privacyCover)
++    }
++
+     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
++        if privacyCover.superview != nil { return privacyCover }
+         guard let hit = super.hitTest(point, with: event) else { return nil }
++        // UIKit can place the standard edit/paste menu outside the hosted card.
++        let tabs = SiteTabs.shared
++        if let tab = tabs.active, !tab.isFile, !tabs.busy { return hit }
+         // открыто окно поверх слоя (Safari, «Поделиться») — оно целиком наше
+         if rootViewController?.presentedViewController != nil { return hit }
+         var v: UIView? = hit
+@@ -48,8 +79,8 @@
+         w.windowLevel = .normal + 1
+         w.backgroundColor = .clear
+         w.rootViewController = host
+-        w.isHidden = SiteOverlayConfig.shared.hidden
+         window = w
++        applyVisibility(SiteOverlayConfig.shared.visibility)
+         // открыт лист или окно в приложении — плашка над ним не висит
+         sheetTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { _ in
+             let covered = mainWindow(of: scene)?.rootViewController?.presentedViewController != nil
+@@ -63,7 +94,7 @@
+             .removeDuplicates()
+             .receive(on: DispatchQueue.main)
+             .sink { id in
+-                guard let w = window, !w.isHidden else { return }
++                guard let w = window, !w.isHidden, !SiteOverlayConfig.shared.hidden else { return }
+                 if id != nil {
+                     if !w.isKeyWindow { w.makeKey() }
+                 } else if w.isKeyWindow {
+@@ -72,10 +103,27 @@
+             }
+     }
+ 
+-    static func setHidden(_ hidden: Bool) {
+-        guard let w = window, w.isHidden != hidden else { return }
+-        w.isHidden = hidden
+-        if hidden, w.isKeyWindow, let scene = w.windowScene { mainWindow(of: scene)?.makeKey() }
++    static func applyVisibility(_ visibility: SiteOverlayVisibility) {
++        guard let w = window else { return }
++        switch visibility {
++        case .covered:
++            if !w.isHidden { w.setCovered(true) }
++        case .hidden:
++            // Splash and protected background snapshots still hide the window.
++            let wasKey = w.isKeyWindow
++            w.isHidden = true
++            w.setCovered(false)
++            if wasKey, let scene = w.windowScene { mainWindow(of: scene)?.makeKey() }
++        case .visible:
++            w.setCovered(false)
++            if w.isHidden { w.isHidden = false }
++            // activeID does not change just because the scene returns.
++            if SiteTabs.shared.activeID != nil {
++                if !w.isKeyWindow { w.makeKey() }
++            } else if w.isKeyWindow, let scene = w.windowScene {
++                mainWindow(of: scene)?.makeKey()
++            }
++        }
+     }
+ 
+     private static func mainWindow(of scene: UIWindowScene) -> UIWindow? {
+@@ -105,7 +153,7 @@
+ struct SiteOverlayInstaller: UIViewRepresentable {
+     let bottomExtra: CGFloat
+     let followsBar: Bool
+-    let hidden: Bool
++    let visibility: SiteOverlayVisibility
+     let store: ResourceStore
+     let schedule: ScheduleStore
+ 
+@@ -129,15 +177,17 @@
+ 
+     private func push() {
+         let cfg = SiteOverlayConfig.shared
+-        let b = bottomExtra, f = followsBar, h = hidden
++        let b = bottomExtra, f = followsBar, mode = visibility
+         let st = store, sc = schedule
+         DispatchQueue.main.async {
+             if cfg.store !== st { cfg.store = st; cfg.objectWillChange.send() }
+             if cfg.schedule !== sc { cfg.schedule = sc; cfg.objectWillChange.send() }
+             if cfg.bottomExtra != b { cfg.bottomExtra = b }
+             if cfg.followsBar != f { cfg.followsBar = f }
+-            if cfg.hidden != h { cfg.hidden = h }
+-            SiteOverlay.setHidden(h)
++            if cfg.visibility != mode {
++                cfg.visibility = mode
++                SiteOverlay.applyVisibility(mode)
++            }
+         }
+     }
+ }
+--- a/Sources/WebScreen.swift
++++ b/Sources/WebScreen.swift
+@@ -23,6 +23,7 @@
+     @Published var jsHistory = false
+     /// Сайты, которые уже один раз обновили после первой загрузки
+     private var reloadedOnce = Set<String>()
++    private var navigationGeneration = 0
+     private var downloadNames: [ObjectIdentifier: URL] = [:]
+     /// В какой предмет кладём скачивание (nil — «Загрузки»)
+     private var downloadSubjects: [ObjectIdentifier: String] = [:]
+@@ -305,17 +306,37 @@
+ 
+     // MARK: навигация
+ 
++    // Only inspect structure and focus, never the values or the pasteboard.
++    private static let plainRefreshAllowed = #"""
++    document.visibilityState === 'visible' &&
++      !document.querySelector('input[type="password" i], input[autocomplete~="username" i], input[autocomplete~="current-password" i], input[autocomplete~="one-time-code" i], input:focus, textarea:focus, [contenteditable]:focus, iframe:focus')
++    """#
++
++    private func canRefreshPlainPage(_ page: URL, _ generation: Int) -> Bool {
++        generation == navigationGeneration && webView.url == page && !webView.isLoading &&
++        webView.window?.isKeyWindow == true && webView.window?.windowScene?.activationState == .foregroundActive
++    }
++
+     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
++        navigationGeneration &+= 1
+         errorText = nil
+         update()
+     }
+     func webView(_ webView: WKWebView, didCommit navigation: WKNavigation!) { update() }
+     func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+-        // Почта (режим «Как в Safari») при самой первой загрузке рисует белый текст и не показывает подсказки,
+-        // а после обновления всё нормально. Делаем это обновление сами — один раз за открытие.
+-        if let host = webView.url?.host, Self.isPlain(host), !reloadedOnce.contains(host) {
+-            reloadedOnce.insert(host)
+-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak webView] in webView?.reload() }
++        // Preserve the plain-mode mail rendering workaround, never reload a
++        // login, an editor, or a new document that replaced this navigation.
++        if let page = webView.url, let host = page.host, Self.isPlain(host),
++           reloadedOnce.insert(host).inserted {
++            let generation = navigationGeneration
++            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
++                guard let self, self.canRefreshPlainPage(page, generation) else { return }
++                self.webView.evaluateJavaScript(Self.plainRefreshAllowed, in: nil, in: .defaultClient) { [weak self] result in
++                    guard let self, case .success(let allowed) = result, (allowed as? Bool) == true,
++                          self.canRefreshPlainPage(page, generation) else { return }
++                    self.webView.reload()
++                }
++            }
+         }
+         triedFallback = true
+         update()
+@@ -645,6 +666,7 @@
+           return url.origin === location.origin && !url.username && !url.password;
+         } catch { return false; }
+       }
++      if (!ownTarget(location.href)) return;
+       function eligible(control) {
+         return !control.disabled && !control.readOnly && control.getClientRects().length > 0;
+       }
+@@ -652,16 +674,24 @@
+         if (!form || form.method !== 'post' || !ownTarget(form.action) ||
+             (form.getAttribute('autocomplete') || '').toLowerCase() === 'off') return;
+         const controls = Array.from(form.elements);
+-        if (controls.some(el => el.hasAttribute('formaction') && !ownTarget(el.formAction))) return;
++        if (controls.some(el => (el.hasAttribute('formaction') && !ownTarget(el.formAction)) ||
++            (el.hasAttribute('formmethod') && el.formMethod !== 'post'))) return;
+         const inputs = controls.filter(el => el.tagName === 'INPUT');
+         const passwords = inputs.filter(el => el.type === 'password');
+-        const usernames = inputs.filter(el => ['text','email','tel'].includes(el.type) && eligible(el));
++        // R7 puts a password recovery email inside the same form as the login.
++        const r7 = location.origin === 'https://office.edu.narfu.ru' && form.id === 'aspnetForm' &&
++                   passwords.length === 1 && passwords[0].id === 'pwd' && inputs.some(el => el.id === 'login');
++        const usernames = inputs.filter(el => ['text','email','tel'].includes(el.type) &&
++          !(r7 && el.id === 'studio_emailPwdReminder') && eligible(el));
+         if (passwords.length !== 1 || usernames.length !== 1 || !eligible(passwords[0])) return;
+         const tagged = [[usernames[0], 'username'], [passwords[0], 'current-password']];
+-        if (tagged.some(([el, token]) => el.hasAttribute('autocomplete') && el.getAttribute('autocomplete') !== token)) return;
+-        for (const [el, token] of tagged) if (!el.hasAttribute('autocomplete')) el.setAttribute('autocomplete', token);
++        const hint = el => (el.getAttribute('autocomplete') || '').trim().toLowerCase();
++        if (tagged.some(([el, token]) => !['', 'on', token].includes(hint(el)))) return;
++        for (const [el, token] of tagged) if (hint(el) !== token) el.setAttribute('autocomplete', token);
+       }
+       for (const form of document.forms) annotate(form);
++      // A late-mounted form needs its hints before WebKit opens the keyboard.
++      document.addEventListener('pointerdown', event => annotate(event.target.form), true);
+       document.addEventListener('focusin', event => annotate(event.target.form), true);
+     })();
+     """#

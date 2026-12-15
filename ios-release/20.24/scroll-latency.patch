@@ -1,0 +1,89 @@
+--- a/Sources/ResourcesView.swift
++++ b/Sources/ResourcesView.swift
+@@ -96,18 +96,7 @@
+                         .padding(.top, compact ? -6 : -12)
+ 
+                     ForEach(sections, id: \.self) { sec in
+-                        homeBlockWithQuick(sec, quick: quick, homework: homework)
+-                            .scrollFX()
+-                            // удержал блок — всё покачивается, тащишь вверх или вниз — блоки расступаются
+-                            .arrangeable("home:" + sec.rawValue, kind: .home, amount: 0.35,
+-                                         move: moveSectionIDs,
+-                                         onRemove: { removeSection(sec) }) {
+-                                Label(sec.title, systemImage: sec.icon)
+-                                    .font(.subheadline.weight(.semibold))
+-                                    .padding(.horizontal, 14)
+-                                    .padding(.vertical, 10)
+-                                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+-                            }
++                        homeFeedBlock(sec, quick: quick, homework: homework)
+                     }
+ 
+                     if HomeSection.parse(homeOrder).isEmpty {
+@@ -131,7 +120,7 @@
+                 .padding(.horizontal, compact ? 14 : 20)
+                 .padding(.top, compact ? 6 : 12)
+                 .padding(.bottom, 40)
+-                .arrangeDropZone(.home)
++                .modifier(HomeFeedDropZone(editing: arrange.editing == .home))
+             }
+             .pausesAmbientWhileScrolling()
+             .statusBarScrim()
+@@ -631,6 +620,25 @@
+         }
+     }
+ 
++    // Register the section-level drag/drop recognizers only in edit mode. In
++    // normal use the feed is a native ScrollView, not a series of drag targets.
++    @ViewBuilder
++    private func homeFeedBlock(_ sec: HomeSection, quick: HomeSection?, homework: HomeSection?) -> some View {
++        let block = homeBlockWithQuick(sec, quick: quick, homework: homework).scrollFX()
++        if arrange.editing == .home {
++            block.arrangeable("home:" + sec.rawValue, kind: .home, amount: 0.35,
++                              move: moveSectionIDs, onRemove: { removeSection(sec) }) {
++                Label(sec.title, systemImage: sec.icon)
++                    .font(.subheadline.weight(.semibold))
++                    .padding(.horizontal, 14)
++                    .padding(.vertical, 10)
++                    .background(Color(.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
++            }
++        } else {
++            block
++        }
++    }
++
+     private var addMenu: some View {
+         Menu {
+             Button {
+@@ -640,6 +648,12 @@
+             Button { showHomeEditor = true } label: {
+                 Label("Настроить главную и плитки", systemImage: "slider.horizontal.3")
+             }
++            if !homeSections.isEmpty {
++                Button { arrange.enter(.home) } label: {
++                    Label("Переставить блоки", systemImage: "arrow.up.arrow.down")
++                }
++                .accessibilityIdentifier("home.arrange.enter")
++            }
+             if !store.recents.isEmpty {
+                 Button { withAnimation { store.clearMemory() } } label: {
+                     Label("Очистить недавние", systemImage: "clock.arrow.circlepath")
+@@ -1083,3 +1097,18 @@
+             .accessibilityHidden(true)
+     }
+ }
++
++
++// Keep the whole-feed drop target out of the normal scrolling hierarchy too.
++private struct HomeFeedDropZone: ViewModifier {
++    let editing: Bool
++
++    @ViewBuilder
++    func body(content: Content) -> some View {
++        if editing {
++            content.arrangeDropZone(.home)
++        } else {
++            content
++        }
++    }
++}
