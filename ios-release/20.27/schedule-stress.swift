@@ -15,7 +15,7 @@ private func navigationTests() {
     let heights = [-100,-60,-50,-40,0,40,50,60,100]
     for w in widths {
         for h in heights {
-            let t = CGSize(width: w, height: h)
+            let t = CGSize(width: CGFloat(w), height: CGFloat(h))
             for week in [-52,-1,0,1,52] {
                 for day in 1...6 {
                     view.day = day
@@ -73,8 +73,8 @@ private func attendanceTests() {
     for (dx,dy,mark) in directions {
         for length in [0,23,24,37,38,39,104,105,106,210] {
             for predicted in [-220,0,204,205,206] {
-                let t = CGSize(width: dx * length, height: dy * length)
-                let end = CGSize(width: dx * predicted, height: dy * predicted)
+                let t = CGSize(width: CGFloat(dx * length), height: CGFloat(dy * length))
+                let end = CGSize(width: CGFloat(dx * predicted), height: CGFloat(dy * predicted))
                 let expect = length >= 105 || (length >= 38 && predicted >= 205)
                 require(RollCallSwipe.decision(t, predicted: end) == (expect ? mark : nil),
                         "attendance \(mark) length=\(length) predicted=\(predicted)")
@@ -86,7 +86,7 @@ private func attendanceTests() {
     }
     for x in [-215,-205,205,215] {
         for y in [-215,-205,205,215] {
-            let v = CGSize(width: x, height: y)
+            let v = CGSize(width: CGFloat(x), height: CGFloat(y))
             require(RollCallSwipe.decision(v, predicted: v) == nil, "ambiguous diagonal \(x),\(y)")
             cases += 1
         }

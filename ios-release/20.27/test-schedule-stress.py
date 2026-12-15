@@ -40,6 +40,9 @@ def generate(app):
     # No SwiftUI / UIKit needed: lightweight stand-ins model just the transaction
     # and touch payload. Day/week shifts and both onEnded bodies are copied verbatim.
     support.append("""
+#if canImport(CoreGraphics)
+import CoreGraphics
+#endif
 enum Haptics {
     static var count = 0
     static func tap() { count += 1 }
@@ -50,7 +53,7 @@ struct Animation {
 func withAnimation(_ animation: Animation?, _ update: () -> Void) { update() }
 struct Touch {
     let translation: CGSize
-    var startLocation = CGPoint.zero
+    var startLocation = CGPoint(x: 0, y: 0)
 }
 final class ScheduleView {
     static var todayIndex = 1
