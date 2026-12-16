@@ -1,0 +1,203 @@
+name: Android parity QA
+on:
+  workflow_dispatch:
+  push:
+    branches: ['android/night-*']
+    paths: ['android/**', '.github/workflows/android-parity-qa.yml']
+permissions:
+  contents: read
+concurrency:
+  group: android-parity-qa-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  compose:
+    name: Robolectric and Compose screenshots
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    env:
+      ARKTIKA_CI_MAVEN_MIRROR: '1'
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - name: Check manual login policy
+        run: node android/scripts/test-webview-policy.cjs
+      - name: Run Android suite
+        working-directory: android
+        run: |
+          set -o pipefail
+          for attempt in 1 2 3; do
+            if bash gradlew --no-daemon :app:testDebugUnitTest 2>&1 | tee "$RUNNER_TEMP/android-parity-tests.log"; then
+              exit 0
+            fi
+            if [ "$attempt" -eq 3 ] || ! grep -Eq 'Received status code 429|MavenArtifactFetcher\.java' "$RUNNER_TEMP/android-parity-tests.log"; then
+              exit 1
+            fi
+            sleep "$((attempt * 30))"
+          done
+      - name: Build ARM64 without a production key
+        working-directory: android
+        run: |
+          set -euo pipefail
+          bash gradlew --no-daemon :app:assembleRelease :app:lintDebug
+          apk=app/build/outputs/apk/release/app-arm64-v8a-release-unsigned.apk
+          "$ANDROID_HOME/build-tools/36.0.0/aapt" dump badging "$apk" > "$RUNNER_TEMP/arm64-badging.txt"
+          grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/arm64-badging.txt"
+          grep -m1 'package: name=' "$RUNNER_TEMP/arm64-badging.txt"
+          python3 scripts/check-arm64-page-size.py "$apk"
+          sha256sum "$apk"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: android-parity-compose-evidence
+          path: |
+            android/app/build/test-results/testDebugUnitTest/
+            android/app/build/shots/
+            android/app/build/reports/lint-results-debug.xml
+            ${{ runner.temp }}/arm64-badging.txt
+  emulator:
+    name: Android 16 offline runtime QA
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - name: Prepare KVM if the hosted runner exposes it
+        run: |
+          if [ -c /dev/kvm ]; then
+            sudo setfacl -m "u:$(id -un):rw" /dev/kvm
+          else
+            echo "KVM unavailable; the emulator action will use software acceleration."
+          fi
+          echo "ANDROID_I_WANT_MY_TCG=yes" >> "$GITHUB_ENV"
+      - name: Build a debug-only x86_64 emulator APK
+        working-directory: android
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path("app/build.gradle.kts")
+          text = p.read_text()
+          old = 'include("arm64-v8a", "armeabi-v7a")'
+          assert text.count(old) == 1, "ABI list changed; review override"
+          p.write_text(text.replace(old, 'include("x86_64")'))
+          PY
+          bash gradlew --no-daemon :app:assembleDebug
+          git restore -- app/build.gradle.kts
+          test -f app/build/outputs/apk/debug/app-x86_64-debug.apk
+          sha256sum app/build/outputs/apk/debug/app-x86_64-debug.apk
+      - name: Boot a disposable Android 16 emulator and exercise candidate
+        uses: reactivecircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2
+        with:
+          api-level: 36
+          disable-linux-hw-accel: auto
+          emulator-boot-timeout: 1100
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          emulator-options: -no-snapshot -no-window -noaudio -gpu swiftshader_indirect -no-boot-anim -camera-back none
+          disable-animations: true
+          script: python3 android/qa/emulator-smoke.py --apk android/app/build/outputs/apk/debug/app-x86_64-debug.apk --out qa-results
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: android-parity-emulator-evidence
+          path: qa-results/
+
+  arm64-private-qa:
+    name: Android ARM64 isolated QA (encrypted)
+    if: github.ref == 'refs/heads/android/night-20261212'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '21'
+      - uses: gradle/actions/setup-gradle@ed408507eac070d1f99cc633dbcf757c94c7933a # v4
+      - name: Build and verify a separately installed test app
+        working-directory: android
+        run: |
+          set -euo pipefail
+          umask 077
+          export SAFU_KEYSTORE="$RUNNER_TEMP/arktika-isolated-qa.p12" SAFU_KEYSTORE_PASSWORD="$(openssl rand -hex 24)" SAFU_KEY_ALIAS=qa
+          export SAFU_KEY_PASSWORD="$SAFU_KEYSTORE_PASSWORD"
+          echo "::add-mask::$SAFU_KEYSTORE_PASSWORD"
+          trap 'rm -f -- "$SAFU_KEYSTORE"' EXIT
+          keytool -genkeypair -keystore "$SAFU_KEYSTORE" -storetype PKCS12 -storepass:env SAFU_KEYSTORE_PASSWORD -alias qa -keyalg RSA -keysize 3072 -validity 365 -dname "CN=Arktika isolated QA" > /dev/null 2>&1
+          python3 - <<'PYBUILD'
+          from pathlib import Path
+          gradle = Path("app/build.gradle.kts")
+          text = gradle.read_text()
+          package = 'applicationId = "ru.student.safuhub"'
+          abi = 'include("arm64-v8a", "armeabi-v7a")'
+          assert text.count(package) == text.count(abi) == 1
+          gradle.write_text(text.replace(package, 'applicationId = "ru.student.safuhub.qa"').replace(abi, 'include("arm64-v8a")'))
+          strings = Path("app/src/main/res/values/strings.xml")
+          text = strings.read_text()
+          assert text.count('name="app_name">Арктика<') == 1
+          strings.write_text(text.replace('name="app_name">Арктика<', 'name="app_name">Арктика QA<'))
+          PYBUILD
+          bash gradlew --no-daemon :app:assembleRelease
+          apk=app/build/outputs/apk/release/app-arm64-v8a-release.apk
+          tools="$ANDROID_HOME/build-tools/36.0.0"
+          "$tools/apksigner" verify --print-certs "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/qa-badging.txt"
+          grep -F "package: name='ru.student.safuhub.qa' versionCode='156' versionName='19.11.2'" "$RUNNER_TEMP/qa-badging.txt"
+          grep -F "native-code: 'arm64-v8a'" "$RUNNER_TEMP/qa-badging.txt"
+          grep -F "application-label:'Арктика QA'" "$RUNNER_TEMP/qa-badging.txt"
+          cat > "$RUNNER_TEMP/qa-recipient.pem" <<'PEM'
+          -----BEGIN CERTIFICATE-----
+          MIIEPTCCAqWgAwIBAgIUAqIi0ezE3hzq5P+zssLbCCphgUUwDQYJKoZIhvcNAQEL
+          BQAwLjEsMCoGA1UEAwwjQXJrdGlrYSAxOS4xMS4xIHByaXZhdGUgUUEgYXJ0aWZh
+          Y3QwHhcNMjYxMjExMjIzNTU0WhcNMjYxMjEyMjIzNTU0WjAuMSwwKgYDVQQDDCNB
+          cmt0aWthIDE5LjExLjEgcHJpdmF0ZSBRQSBhcnRpZmFjdDCCAaIwDQYJKoZIhvcN
+          AQEBBQADggGPADCCAYoCggGBAMdCexNnwzbHnoffce/Jc/QqlU9PKtJ77a1Z1Ht2
+          ndnReeiEQJr+DTA5rnsEU1eNub3IkrnIQak5fSKO4KKL4I7c7ETRNvtob/72KrlM
+          itZJWfduBAEIkj4xvIh+ZaIeGEzINWW9gLnBJIZetd56qNItqqjV5R58V/UJA40p
+          1oeZoDXLT6a0q/4T2X3g5Fzutlh+ig46EjsfosieDI4w8GBCPrh5GN0eQeVa/P9Z
+          fDX4f1MrH/lY5tgVa2nVbmrChgy7WYYy84WVD9GGXuaaYO6EhVz9adsaaLFtOlQM
+          Ww7bK1U0GDduLTgo0eKbb6d74szY1QWhBUmAdH3G7Hqq6o+uylWApiP0r46PUnbn
+          KwdeolpHDdWg2yb6adVfo6T4NjNxEl3VmN/bSlAobBo7PnrZe3gt72GtztJeg9aT
+          1pKnwGRe5cYI8euOIlEG+HbGFFiZyobBExfVDvq70E4alfiLAVLeujvHz0FTXWYh
+          HweDlKy/go3tfGOx1jGeQNAkdQIDAQABo1MwUTAdBgNVHQ4EFgQUT0aYj9XgMcna
+          A2LMXjNau43QOiIwHwYDVR0jBBgwFoAUT0aYj9XgMcnaA2LMXjNau43QOiIwDwYD
+          VR0TAQH/BAUwAwEB/zANBgkqhkiG9w0BAQsFAAOCAYEAEv5ZzTpYR+kLCFcRQdjZ
+          /mMoputtXzKXjgapT/t8V8kczPEFziMwFvZAF4vpqhgue0eSwjLM/mjSsAajAgw2
+          z+L/KZx0ZjUmroKRIAAC//TvBhV7Ac/95vE6zbIj78puid9pfg5SufJ0g1IWmvPI
+          q/pF5q6Y1ZavRolrn6SIjwdt1JSjcKZnkJy8GJcgKARlXaw1sfkfqGSj+TPsZMHe
+          p3+RE9bFKhTLIdgNFgf6B90VQeuLetNvXsn/E0FE2w9/GeVDn6a2WfnsbUK3Gc5t
+          KQr5ARKYloxZyhowNVsd6umvK8xzkvqlDptkdJQRAfmUp9irxBoGimGTfYik0iB4
+          i+HK4GOUdaxBgrHS+4sM23DNndtvPtWHY2bdq5ex+LAKZq016e7OPbl/GJ9j7MKB
+          rOmh2XxOUcCeJTCzXOw+SGJMY4CYySSYxhTLpHmHovLBtSWHSffFPDQ7JwbI13iv
+          hQ0mb64DDuFP0dMKHeXNzqqyJieN1OpRCUAd1hryc8OV
+          -----END CERTIFICATE-----
+
+          PEM
+          openssl cms -encrypt -binary -aes-256-gcm -outform DER -in "$apk" -out "$RUNNER_TEMP/Arktika-19.11.2-arm64-qa.apk.cms" "$RUNNER_TEMP/qa-recipient.pem"
+          python3 scripts/check-arm64-page-size.py "$apk"
+          sha256sum "$apk"
+          rm -- "$apk"
+      - name: Save encrypted package for private QA delivery
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: arktika-android-19.11.2-arm64-qa-encrypted
+          path: ${{ runner.temp }}/Arktika-19.11.2-arm64-qa.apk.cms
+          if-no-files-found: error
+          retention-days: 1
