@@ -55,9 +55,13 @@ async function handle(op, q, body, S) {
   switch (op) {
     case 'create': {
       if (!body || typeof body.w !== 'string' || !W.test(body.w)) return out(400, { error: 'нет пропуска' });
+      const digest = await sha(body.w);
+      if (typeof S.registerGroup === 'function') {
+        return same(await S.registerGroup(g, digest), digest) ? out(200, { ok: 1 }) : out(409, { error: 'такая группа уже есть' });
+      }
       const was = await S.get(g, '_w');
-      if (was) return same(was, await sha(body.w)) ? out(200, { ok: 1 }) : out(409, { error: 'такая группа уже есть' });
-      await S.put(g, [{ k: '_w', d: await sha(body.w) }]);
+      if (was) return same(was, digest) ? out(200, { ok: 1 }) : out(409, { error: 'такая группа уже есть' });
+      await S.put(g, [{ k: '_w', d: digest }]);
       return out(200, { ok: 1 });
     }
     case 'get': {
@@ -78,17 +82,24 @@ async function handle(op, q, body, S) {
       if (!body || !(await checkWrite(S, g, body.w))) return out(403, { error: 'код группы не подходит' });
       const items = body.items;
       if (!Array.isArray(items) || !items.length || items.length > LIM.items || !items.every(okItem)) return out(400, { error: 'неверные данные' });
-      const rows = [], gone = [], now = Date.now();
+      const rows = [], gone = [], lessons = [], now = Date.now();
       for (const it of items) {
         if (!it.k.startsWith('l/')) { rows.push({ k: it.k, d: it.d }); continue; }
         const key = it.k.slice(2), o = JSON.parse(it.d), tags = Object.keys(o.s);
         if (Math.abs(Date.parse(key.slice(0, 10)) - now) > 400 * 864e5) return out(400, { error: 'неверная дата пары' });
-        const old = await S.get(g, it.k);   // при правке: убрать части студентов, у которых отметку сняли
-        if (old) { try { for (const t of JSON.parse(old).t || []) if (!o.s[t]) gone.push('s/' + t + '/' + key); } catch (e) {} }
+        if (rows.length + tags.length + 1 > LIM.rows) return out(413, { error: 'слишком большой запрос' });
+        lessons.push({ k: it.k, key, parts: o.s });
         rows.push({ k: it.k, d: JSON.stringify({ g: o.g, t: tags }) });
         for (const t of tags) rows.push({ k: 's/' + t + '/' + key, d: o.s[t] });
       }
       if (rows.length > LIM.rows) return out(413, { error: 'слишком большой запрос' });
+      if (!S.replacesLessonParts) {
+        // Legacy stores keep student parts as separate keys and still need explicit removal.
+        for (const { k, key, parts } of lessons) {
+          const old = await S.get(g, k);
+          if (old) { try { for (const t of JSON.parse(old).t || []) if (!parts[t]) gone.push('s/' + t + '/' + key); } catch (e) {} }
+        }
+      }
       await S.put(g, rows);
       if (gone.length) await S.delMany(g, gone);
       return out(200, { ok: 1, n: items.length });
@@ -96,8 +107,11 @@ async function handle(op, q, body, S) {
     case 'del': {
       if (!body || !(await checkWrite(S, g, body.w))) return out(403, { error: 'код группы не подходит' });
       if (typeof body.k !== 'string' || !/^l\//.test(body.k) || !KEY.test(body.k)) return out(400, { error: 'неверный ключ' });
-      const old = await S.get(g, body.k), key = body.k.slice(2), keys = [body.k];
-      if (old) { try { for (const t of JSON.parse(old).t || []) keys.push('s/' + t + '/' + key); } catch (e) {} }
+      const keys = [body.k];
+      if (!S.replacesLessonParts) {
+        const old = await S.get(g, body.k), key = body.k.slice(2);
+        if (old) { try { for (const t of JSON.parse(old).t || []) keys.push('s/' + t + '/' + key); } catch (e) {} }
+      }
       await S.delMany(g, keys);
       return out(200, { ok: 1 });
     }

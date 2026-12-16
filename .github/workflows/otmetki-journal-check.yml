@@ -6,12 +6,24 @@ on:
       - site/otmetki/index.html
       - otmetki-api/tests/journal-*.cjs
       - otmetki-api/dev-server.js
+      - otmetki-api/core.js
+      - otmetki-api/store-d1.js
+      - otmetki-api/d1-*.js
+      - otmetki-api/pack.js
+      - otmetki-api/proxy.js
+      - otmetki-api/tests/d1-*.cjs
       - .github/workflows/otmetki-journal-check.yml
   pull_request:
     paths:
       - site/otmetki/index.html
       - otmetki-api/tests/journal-*.cjs
       - otmetki-api/dev-server.js
+      - otmetki-api/core.js
+      - otmetki-api/store-d1.js
+      - otmetki-api/d1-*.js
+      - otmetki-api/pack.js
+      - otmetki-api/proxy.js
+      - otmetki-api/tests/d1-*.cjs
       - .github/workflows/otmetki-journal-check.yml
 permissions:
   contents: read
@@ -28,6 +40,10 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
+      - name: Check D1 writes and read-only fallback
+        run: |
+          node otmetki-api/pack.js
+          node --test otmetki-api/tests/d1-write-safety.cjs otmetki-api/tests/d1-rest-read.cjs
       - name: Check full response deadline and fallback
         run: node otmetki-api/tests/journal-timeout.cjs
       - name: Check recovery and journal speed at mobile and desktop sizes

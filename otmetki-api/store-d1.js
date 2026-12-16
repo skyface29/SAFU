@@ -15,6 +15,16 @@ module.exports = function d1Store(db, { initialize = true } = {}) {
   const part = k => k.startsWith('s/') ? { tag: k.slice(2, 18), lk: 'l/' + k.slice(19) } : null;
   const range = p => [p, p.slice(0, -1) + String.fromCharCode(p.charCodeAt(p.length - 1) + 1)];   // все ключи, начинающиеся с p
   return {
+    // All parts are stored in the lesson row and replaced by its single upsert.
+    replacesLessonParts: true,
+    async registerGroup(g, digest) {
+      await ready();
+      const inserted = await db.prepare("INSERT INTO kv (g, k, d, upd) VALUES (?1, '_w', ?2, ?3) ON CONFLICT (g, k) DO NOTHING RETURNING d")
+        .bind(g, digest, Date.now()).first();
+      if (inserted) return inserted.d;
+      const existing = await db.prepare("SELECT d FROM kv WHERE g = ?1 AND k = '_w'").bind(g).first();
+      return existing ? existing.d : null;
+    },
     async get(g, k) {
       await ready(); const w = part(k);
       if (!w) { const r = await db.prepare('SELECT d FROM kv WHERE g = ?1 AND k = ?2').bind(g, k).first(); return r ? r.d : null; }
