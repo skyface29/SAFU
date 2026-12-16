@@ -1,0 +1,37 @@
+--- a/Sources/SiteTabs.swift
++++ b/Sources/SiteTabs.swift
+@@ -2484,14 +2484,7 @@
+         let ready = atRest && frozen == nil
+         let becameReady = ready && !host.view.isUserInteractionEnabled
+         host.view.isUserInteractionEnabled = ready
+-        if isLive && becameReady, let tab, !tab.isFile {
+-            // WKWebView can be covered by the animation snapshot until after its
+-            // first document/readiness event. Retry once when the live card settles.
+-            DispatchQueue.main.async { [weak tab] in
+-                guard let tab, SiteTabs.shared.activeID == tab.id else { return }
+-                tab.loadedModel?.wakeUniversityAutofill()
+-            }
+-        }
++        if becameReady { wakeAutofillForLiveCard() }
+ 
+         if !animated {
+             // карточка появилась сжатой в плашку — под живой шапкой снимок страницы, пока она оживает
+@@ -2555,6 +2548,18 @@
+         unfreeze(animated: true)
+         wasExpanded = true
+         host.view.isUserInteractionEnabled = true
++        // Animated apply() can finish under a snapshot. settle() is the
++        // first moment the live view is ready in that path.
++        wakeAutofillForLiveCard()
++    }
++
++    private func wakeAutofillForLiveCard() {
++        guard isLive, let tab, !tab.isFile else { return }
++        // Run after UIKit exposes this view and MiniMotion returns from completion.
++        DispatchQueue.main.async { [weak tab] in
++            guard let tab, SiteTabs.shared.activeID == tab.id else { return }
++            tab.loadedModel?.wakeUniversityAutofill()
++        }
+     }
+ 
+     // MARK: неподвижная копия на время движения

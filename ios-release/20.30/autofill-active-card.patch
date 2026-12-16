@@ -1,0 +1,50 @@
+--- a/Sources/WebScreen.swift
++++ b/Sources/WebScreen.swift
+@@ -406,11 +406,25 @@
+         showToast(message)
+     }
+ 
++    private func canUseUniversityPage(_ page: URL, generation: Int) -> Bool {
++        guard canRefreshPlainPage(page, generation) else { return false }
++        if webView.window is SiteOverlayWindow {
++            // Several cards can temporarily share the same key overlay window.
++            // Only the active web card can ever receive the site's data.
++            return SiteOverlayConfig.shared.visibility == .visible && !SiteTabs.shared.showSwitcher
++                && SiteTabs.shared.active?.loadedModel === self
++        }
++        return true
++    }
++
+     func considerUniversityAutofill(frame: WKFrameInfo? = nil) {
+         guard universityProbe == nil, UIApplication.shared.isProtectedDataAvailable,
+               let page = webView.url, let site = UniversityWebSite.forPage(page),
+-              site.isEnabled(), canRefreshPlainPage(page, navigationGeneration) else { return }
+-        let allowOpen = site == .sakai && frame == nil && site.hasAutofillAccount()
++              site.isEnabled(), canUseUniversityPage(page, generation: navigationGeneration) else {
++            showUniversityResult("Открой активную форму входа и повтори проверку.")
++            return
++        }
++        let allowOpen = !reportUniversityResult && site == .sakai && frame == nil && site.hasAutofillAccount()
+         let originalGeneration = navigationGeneration
+         let request = UUID()
+         universityProbe = request
+@@ -419,7 +433,7 @@
+             arguments: ["page": page.absoluteString, "allowOpen": allowOpen], in: frame, in: UniversityWebAutofill.world
+         ) { [weak self] result in
+             guard let self, self.universityProbe == request else { return }
+-            guard self.canRefreshPlainPage(page, originalGeneration), UIApplication.shared.isProtectedDataAvailable,
++            guard self.canUseUniversityPage(page, generation: originalGeneration), UIApplication.shared.isProtectedDataAvailable,
+                   site.isEnabled() else {
+                 self.finishUniversityProbe(request)
+                 return
+@@ -430,9 +444,7 @@
+                 return
+             }
+             guard let nonce = value as? String, Self.isUniversityNonce(nonce) else {
+-                if !allowOpen || !site.hasAutofillAccount() {
+-                    self.showUniversityResult("Нет пустой формы входа. Уже введённые поля Арктика не меняет.")
+-                }
++                self.showUniversityResult("Нет пустой формы входа. Уже введённые поля Арктика не меняет.")
+                 self.finishUniversityProbe(request)
+                 return
+             }

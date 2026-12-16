@@ -1,0 +1,273 @@
+--- a/Sources/UniversityWebAutofill.swift
++++ b/Sources/UniversityWebAutofill.swift
+@@ -1,5 +1,6 @@
+ import Foundation
+ import WebKit
++import UIKit
+ 
+ enum UniversityWebSite: String, CaseIterable, Identifiable {
+     case sakai, mail
+@@ -73,6 +74,15 @@
+ 
+     // No password capture, generic site scanning, clipboard access, or automatic login.
+     // Portal and mobile login properties are based on the actual public NArFU pages.
++    // A cached document can predate our registration. Restore the bridge in
++    // its isolated world before probing, without sending any credentials.
++    static var probe: String {
++        """
++        if (!globalThis.arktikaUniversityAutofill) { \(source) }
++        return globalThis.arktikaUniversityAutofill?.offer(page, allowOpen) ?? null;
++        """
++    }
++
+     static let source = #"""
+     (() => {
+       'use strict';
+@@ -83,6 +93,7 @@
+       const isGateway = initialURL === portal || initialURL === portal.slice(0, -1);
+       if (window !== window.top || (!isGateway && initialURL !== standaloneSakai && initialURL !== mail)) return;
+ 
++      if (globalThis.arktikaUniversityAutofill) return;
+       let ticket = null, filled = false, changePending = false, opened = false;
+       function visible(e) {
+         if (!e || !e.isConnected || e.closest('[inert], [hidden], [aria-hidden="true"]')) return false;
+@@ -236,3 +247,36 @@
+         model?.universityFormReady(message)
+     }
+ }
++
++
++// A document can finish before attachment or before the overlay's queued makeKey().
++final class AutofillWebView: WKWebView {
++    var autofillWake: (() -> Void)?
++    private var keyObserver: NSObjectProtocol?
++
++    override func didMoveToWindow() {
++        super.didMoveToWindow()
++        if let keyObserver {
++            NotificationCenter.default.removeObserver(keyObserver)
++            self.keyObserver = nil
++        }
++        guard let window else { return }
++        keyObserver = NotificationCenter.default.addObserver(
++            forName: UIWindow.didBecomeKeyNotification, object: window, queue: .main
++        ) { [weak self] _ in
++            DispatchQueue.main.async { self?.scheduleAutofillWake() }
++        }
++        scheduleAutofillWake()
++    }
++
++    private func scheduleAutofillWake() {
++        DispatchQueue.main.async { [weak self] in
++            guard let self, self.window?.isKeyWindow == true else { return }
++            self.autofillWake?()
++        }
++    }
++
++    deinit {
++        if let keyObserver { NotificationCenter.default.removeObserver(keyObserver) }
++    }
++}
+--- a/Sources/WebScreen.swift
++++ b/Sources/WebScreen.swift
+@@ -3,7 +3,7 @@
+ import UIKit
+ 
+ final class WebModel: NSObject, ObservableObject, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
+-    let webView: WKWebView
++    let webView: AutofillWebView
+     @Published var canGoBack = false
+     @Published var canGoForward = false
+     @Published var isLoading = false
+@@ -26,6 +26,7 @@
+     private var navigationGeneration = 0
+     private var universityProbe: UUID?
+     private var reconsiderUniversityForm = false
++    private var reportUniversityResult = false
+     private var downloadNames: [ObjectIdentifier: URL] = [:]
+     /// В какой предмет кладём скачивание (nil — «Загрузки»)
+     private var downloadSubjects: [ObjectIdentifier: String] = [:]
+@@ -66,11 +67,12 @@
+             WKUserScript(source: ContrastFix.source, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: .defaultClient))
+         config.userContentController.addUserScript(SchoolPasswordAutofill.userScript)
+         config.userContentController.addUserScript(UniversityWebAutofill.userScript)
+-        webView = WKWebView(frame: .zero, configuration: config)
++        webView = AutofillWebView(frame: .zero, configuration: config)
+         super.init()
+         webView.configuration.userContentController.add(UniversityFormReadyHandler(self),
+                                                          contentWorld: UniversityWebAutofill.world,
+                                                          name: UniversityWebAutofill.messageName)
++        webView.autofillWake = { [weak self] in self?.wakeUniversityAutofill() }
+         webView.navigationDelegate = self
+         webView.uiDelegate = self
+         webView.allowsBackForwardNavigationGestures = true
+@@ -329,6 +331,7 @@
+         navigationGeneration &+= 1
+         universityProbe = nil
+         reconsiderUniversityForm = false
++        reportUniversityResult = false
+         errorText = nil
+         update()
+     }
+@@ -355,7 +358,7 @@
+             courseTitle = t
+         }
+         applyRestore()
+-        considerUniversityAutofill()
++        wakeUniversityAutofill()
+     }
+ 
+     // Only the isolated, top-frame script can send this notification. It contains
+@@ -368,12 +371,7 @@
+               origin.protocol == "https", origin.host == site.host,
+               origin.port == 0 || origin.port == 443,
+               let nonce = message.body as? String, Self.isUniversityNonce(nonce) else { return }
+-        if universityProbe != nil {
+-            // The mobile modal can appear before the first offer round trip returns.
+-            reconsiderUniversityForm = true
+-        } else {
+-            considerUniversityAutofill(frame: message.frameInfo)
+-        }
++        wakeUniversityAutofill(frame: message.frameInfo)
+     }
+ 
+     private func finishUniversityProbe(_ request: UUID) {
+@@ -387,6 +385,25 @@
+ 
+     private static func isUniversityNonce(_ value: String) -> Bool {
+         value.utf8.count == 32 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
++    }
++
++    func wakeUniversityAutofill(frame: WKFrameInfo? = nil) {
++        if universityProbe != nil {
++            reconsiderUniversityForm = true
++        } else {
++            considerUniversityAutofill(frame: frame)
++        }
++    }
++
++    func checkUniversityAutofill() {
++        reportUniversityResult = true
++        wakeUniversityAutofill()
++    }
++
++    private func showUniversityResult(_ message: String) {
++        guard reportUniversityResult else { return }
++        reportUniversityResult = false
++        showToast(message)
+     }
+ 
+     func considerUniversityAutofill(frame: WKFrameInfo? = nil) {
+@@ -398,13 +415,29 @@
+         let request = UUID()
+         universityProbe = request
+         webView.callAsyncJavaScript(
+-            "return globalThis.arktikaUniversityAutofill?.offer(page, allowOpen) ?? null;",
++            UniversityWebAutofill.probe,
+             arguments: ["page": page.absoluteString, "allowOpen": allowOpen], in: frame, in: UniversityWebAutofill.world
+         ) { [weak self] result in
+             guard let self, self.universityProbe == request else { return }
+             guard self.canRefreshPlainPage(page, originalGeneration), UIApplication.shared.isProtectedDataAvailable,
+-                  case .success(let value) = result, let nonce = value as? String, Self.isUniversityNonce(nonce),
+-                  let account = site.credential(), site.isEnabled() else {
++                  site.isEnabled() else {
++                self.finishUniversityProbe(request)
++                return
++            }
++            guard case .success(let value) = result else {
++                self.showUniversityResult("Не удалось проверить эту страницу. Используй «Пароли» iPhone.")
++                self.finishUniversityProbe(request)
++                return
++            }
++            guard let nonce = value as? String, Self.isUniversityNonce(nonce) else {
++                if !allowOpen || !site.hasAutofillAccount() {
++                    self.showUniversityResult("Нет пустой формы входа. Уже введённые поля Арктика не меняет.")
++                }
++                self.finishUniversityProbe(request)
++                return
++            }
++            guard let account = site.credential(), site.isEnabled() else {
++                self.showUniversityResult("Сохранённые данные недоступны. Проверь автозаполнение в профиле.")
+                 self.finishUniversityProbe(request)
+                 return
+             }
+@@ -414,8 +447,14 @@
+                 "return globalThis.arktikaUniversityAutofill?.fill(page, nonce, login, secret) ?? false;",
+                 arguments: ["page": page.absoluteString, "nonce": nonce, "login": account.user, "secret": account.pass],
+                 in: frame, in: UniversityWebAutofill.world
+-            ) { [weak self] _ in
+-                self?.finishUniversityProbe(request)
++            ) { [weak self] result in
++                guard let self, self.universityProbe == request else { return }
++                if case .success(let value) = result, (value as? Bool) == true {
++                    self.showUniversityResult("Данные подставлены. Нажми «Войти».")
++                } else {
++                    self.showUniversityResult("Не удалось подставить данные. Уже введённые поля не изменены.")
++                }
++                self.finishUniversityProbe(request)
+             }
+         }
+     }
+@@ -812,7 +851,7 @@
+             WebSession.retireLegacyBackup()
+             // развернули свёрнутый сайт — страница уже открыта, ничего не перезагружаем
+             guard model.webView.url == nil else {
+-                model.considerUniversityAutofill()
++                model.wakeUniversityAutofill()
+                 return
+             }
+             let start = model.startOverride ?? store.lastURL(for: resource) ?? homeURL
+@@ -820,7 +859,7 @@
+             if let u = start { model.load(u) }
+         }
+         .onChange(of: webScenePhase) { phase in
+-            if phase == .active { model.considerUniversityAutofill() }
++            if phase == .active { model.wakeUniversityAutofill() }
+         }
+         .onDisappear(perform: remember)
+         .sheet(item: $model.fileList) { list in
+@@ -1064,6 +1103,11 @@
+             }
+         }
+         Section {
++            if let currentURL, let site = UniversityWebSite.forPage(currentURL), site.isEnabled() {
++                Button { model.checkUniversityAutofill() } label: {
++                    Label("Проверить подстановку", systemImage: "key")
++                }
++            }
+             if let host = currentURL?.host {
+                 let plain = WebModel.isPlain(host)
+                 Button {
+--- a/Sources/SiteTabs.swift
++++ b/Sources/SiteTabs.swift
+@@ -2481,7 +2481,17 @@
+ 
+         let atRest = c < 0.001 && s.slide < 0.001 && abs(s.drag) < 0.5
+         // пока карточка не развёрнута, страница не принимает нажатия
+-        host.view.isUserInteractionEnabled = atRest && frozen == nil
++        let ready = atRest && frozen == nil
++        let becameReady = ready && !host.view.isUserInteractionEnabled
++        host.view.isUserInteractionEnabled = ready
++        if isLive && becameReady, let tab, !tab.isFile {
++            // WKWebView can be covered by the animation snapshot until after its
++            // first document/readiness event. Retry once when the live card settles.
++            DispatchQueue.main.async { [weak tab] in
++                guard let tab, SiteTabs.shared.activeID == tab.id else { return }
++                tab.loadedModel?.wakeUniversityAutofill()
++            }
++        }
+ 
+         if !animated {
+             // карточка появилась сжатой в плашку — под живой шапкой снимок страницы, пока она оживает
+--- a/Sources/UniversityWebAutofillSettings.swift
++++ b/Sources/UniversityWebAutofillSettings.swift
+@@ -13,7 +13,8 @@
+         List {
+             ForEach(UniversityWebSite.allCases) { site in
+                 Section {
+-                    LabeledContent("Подстановка", value: statuses.contains(site) ? "Включена" : "Выключена")
++                    LabeledContent("Подстановка", value: statuses.contains(site)
++                        ? (savedAutofill.contains(site) ? "Включена" : "Нужны данные") : "Выключена")
+                     if statuses.contains(site) {
+                         Button("Заменить логин и пароль") { edited = site }
+                     } else {

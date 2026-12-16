@@ -1,0 +1,94 @@
+--- a/Sources/UniversityWebAutofill.swift
++++ b/Sources/UniversityWebAutofill.swift
+@@ -3,11 +3,23 @@
+ import UIKit
+ 
+ enum UniversityWebSite: String, CaseIterable, Identifiable {
+-    case sakai, mail
++    case sakai, mail, cabinet
+ 
+     var id: String { rawValue }
+-    var title: String { self == .sakai ? "Sakai" : "Почта САФУ" }
+-    var host: String { self == .sakai ? "sakai.narfu.ru" : "edu.narfu.ru" }
++    var title: String {
++        switch self {
++        case .sakai: "Sakai"
++        case .mail: "Почта САФУ"
++        case .cabinet: "Личный кабинет"
++        }
++    }
++    var host: String {
++        switch self {
++        case .sakai: "sakai.narfu.ru"
++        case .mail: "edu.narfu.ru"
++        case .cabinet: "lk.narfu.ru"
++        }
++    }
+     var origin: String { "https://" + host }
+ 
+     static func forPage(_ url: URL) -> Self? {
+@@ -20,6 +32,8 @@
+             return .sakai
+         case ("edu.narfu.ru", "/", "Skin=hPronto-"):
+             return .mail
++        case ("lk.narfu.ru", "/login", nil):
++            return .cabinet
+         default:
+             return nil
+         }
+@@ -89,9 +103,10 @@
+       const portal = 'https://sakai.narfu.ru/portal/';
+       const standaloneSakai = portal + 'xlogin';
+       const mail = 'https://edu.narfu.ru/?Skin=hPronto-';
++      const cabinet = 'https://lk.narfu.ru/login';
+       const initialURL = location.href;
+       const isGateway = initialURL === portal || initialURL === portal.slice(0, -1);
+-      if (window !== window.top || (!isGateway && initialURL !== standaloneSakai && initialURL !== mail)) return;
++      if (window !== window.top || (!isGateway && ![standaloneSakai, mail, cabinet].includes(initialURL))) return;
+ 
+       if (globalThis.arktikaUniversityAutofill) return;
+       let ticket = null, filled = false, changePending = false, opened = false;
+@@ -104,6 +119,20 @@
+         }
+         return true;
+       }
++      // Official top-frame Laravel sign-in. No other host, path, SSO or embedded forms.
++      function cabinetForm() {
++        const forms = document.querySelectorAll('form[method="post" i][action="' + cabinet + '"]');
++        if (forms.length !== 1) return null;
++        const form = forms[0];
++        const controls = Array.from(form.elements);
++        if (document.querySelector('base') ||
++            !form.querySelector('input[type="hidden"][name="_token"]') ||
++            !form.querySelector('button[type="submit"]') ||
++            controls.filter(e => e.name === 'login').length !== 1 ||
++            controls.filter(e => e.name === 'password').length !== 1 ||
++            form.getAttribute('autocomplete')?.toLowerCase() === 'off') return null;
++        return form;
++      }
+       function controls(checkOccupied) {
+         if (filled || initialURL !== location.href || document.visibilityState !== 'visible') return null;
+         let form, user, pass, action, scope;
+@@ -118,6 +147,12 @@
+           if (visible(error) && error.textContent.trim()) return null;
+           action = mail;
+           if (form?.getAttribute('action') !== '') return null;
++        } else if (initialURL === cabinet) {
++          form = cabinetForm();
++          scope = form;
++          user = scope?.querySelector('input[name="login"][type="text"][required]');
++          pass = scope?.querySelector('input[name="password"][type="password"][required]');
++          action = cabinet;
+         } else {
+           const modal = document.querySelector('#mobileLoginModal.modal.mobile-login.show');
+           const challenge = initialURL === standaloneSakai || !!modal;
+@@ -229,7 +264,8 @@
+         new MutationObserver(observeModal).observe(document.body, {childList: true});
+         observeModal();
+       } else {
+-        const scope = document.querySelector(initialURL === mail ? '#mainFrom' : '.modal-dialog');
++        const scope = initialURL === cabinet ? cabinetForm() :
++          document.querySelector(initialURL === mail ? '#mainFrom' : '.modal-dialog');
+         if (scope) new MutationObserver(queue).observe(scope, {subtree: true, childList: true, attributes: true,
+           attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'disabled', 'readonly']});
+         queue();
