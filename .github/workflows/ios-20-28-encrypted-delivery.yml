@@ -1,0 +1,154 @@
+name: iPhone 20.28 encrypted IPA transfer
+on:
+  push:
+    branches: [qa/iphone-20-28-encrypted-delivery]
+    paths: ['.github/workflows/ios-20-28-encrypted-delivery.yml']
+permissions:
+  contents: read
+concurrency:
+  group: iphone-20-28-intel-transfer
+  cancel-in-progress: false
+jobs:
+  transfer:
+    if: github.repository == 'skyface29/SAFU'
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the exact validated iPhone revision
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: f43a9cdea38dfbf6f10f03776a181c64c836bcb2
+          persist-credentials: false
+      - name: Materialize reviewed iPhone source
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = f43a9cdea38dfbf6f10f03776a181c64c836bcb2
+          test "$(uname -s)" = Darwin
+          bash ios-release/20.28/prepare.sh "$RUNNER_TEMP/arktika-verified" --verify
+          bash ios-release/20.28/prepare.sh "$RUNNER_TEMP/arktika-source" --assemble-only
+          diff -qr "$RUNNER_TEMP/arktika-verified/SAFU" "$RUNNER_TEMP/arktika-source/SAFU"
+      - name: Build and verify the unsigned iPhone app in isolated temporary storage
+        id: seal
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+          RECIPIENT_CERT_PEM: |
+            -----BEGIN CERTIFICATE-----
+            MIIESDCCArCgAwIBAgIUbwBkVPh+lzSkxIhLcEmzBaL+JO8wDQYJKoZIhvcNAQEL
+            BQAwLTErMCkGA1UEAwwiQXJrdGlrYSAyMC4yOCBRQSBvbmUtdGltZSB0cmFuc2Zl
+            cjAeFw0yNjEyMTYwMzM0MzZaFw0yNjEyMTkwMzM0MzZaMC0xKzApBgNVBAMMIkFy
+            a3Rpa2EgMjAuMjggUUEgb25lLXRpbWUgdHJhbnNmZXIwggGiMA0GCSqGSIb3DQEB
+            AQUAA4IBjwAwggGKAoIBgQCn8yoO9zpnBnEKhruR88EisPD2FeS9VlevQNOzVBq6
+            Su+om0ZloVFUSX/EbkX+FIGxeSBxsETrx3QMTtQfnPCOllBt/tOCE9m3WVNTlXm1
+            tGqHKpHtUensDyoh7Jsh5T8ZOxArr0A6V/iHPABl3weN+/4qLVp6DGUzWMWsnMsD
+            hgmZM3JKpQfpGOwl0YkEt2HMPn8wGXhCTkwIIfhY7cD2H6WFfxKHtakxAFlrnLJY
+            VYv6lUaeOG3Tny8Lc27KOdyw8OiZuSJlPpFZ4DbW3n0CpuvDFB1ES/+WrgQ3XYR7
+            zU3zqsoqfKOKU3xmwLXTC/H5XH3F8bAqZwwOoHug7RH7u0yo1myqfIZ/7uEyk4AJ
+            575Ue072m18FsclBBUiBPWMp/xAErG1W6AIDryy24Ig0MQOeV4+D2v3aaZqMoCaV
+            X2pY+bXMrTyOARCh1qDZTn2N7zOS+0t96+VKvlgEH9xFgj+ZKO2W8aGS9wBAb8kv
+            wQSRpAbKgD+HEot140P2BYECAwEAAaNgMF4wHQYDVR0OBBYEFDOqu3AtRokGIuN9
+            lH+2w3iet1U+MB8GA1UdIwQYMBaAFDOqu3AtRokGIuN9lH+2w3iet1U+MAwGA1Ud
+            EwEB/wQCMAAwDgYDVR0PAQH/BAQDAgWgMA0GCSqGSIb3DQEBCwUAA4IBgQBrdLhR
+            i/s/oKHOV911OOrSqkqfaBRNE3zUYL37iAb24QE1+9hDBrJCZvaN/bkCKu2XMb1l
+            EIZmtpQS2sA1ENCTwyY+dppRqtEu5WtKb885aFZlLllNg/j50SAC+/hY1hhjpC6b
+            qiIdQy+JA5uhk1NA1H53pZITBndnKrVQn8YIAt5N51+mVi5G7xH03J+wrCOIm9Hz
+            XZ5JNBz5VqQBUnusEMjOQraggjYJf3MGKnS+WOiIsg6a4Q/Vhtp6+2rlB4VAI7cU
+            mGE0ra3NEP9qSoTyZiS0j47GLKbQvcyGQTerkL9KgZ2CGFSNDLna0CGFghhgEdOO
+            O4+AeuS4L3saKKupIVWb3lkBOYvwggNuKi/u6hR7aoDjGrBoL9EJrc/yqE8v98hh
+            QkGDh5j+EsXoNnxRJJdT+tRKOzolYZ3y2vyzKB/LJE/VqtmV5LMcgH1hvkZn1VW6
+            s4/R5H3HWxFEtT/lPCxDtUQBf+p8EZUzOipkthOx2OyygSNnjflgctBD8UE=
+            -----END CERTIFICATE-----
+        run: |
+          set -euo pipefail
+          umask 077
+          openssl="$(brew --prefix openssl@3)/bin/openssl"
+          test -x "$openssl"
+          "$openssl" version | grep -E '^OpenSSL 3\.' >/dev/null
+          tmp="$(mktemp -d "$RUNNER_TEMP/arktika-ipa-plain.XXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$RECIPIENT_CERT_PEM" > "$tmp/recipient.crt"
+          fingerprint="$("$openssl" x509 -in "$tmp/recipient.crt" -noout -fingerprint -sha256 | sed 's/.*=//; s/://g')"
+          test "$fingerprint" = 98041463E8D937009FD1397E46E141DD45ED1562F165CEA9CF3F4E80D0285886
+          "$openssl" x509 -in "$tmp/recipient.crt" -noout -checkend 0 >/dev/null
+
+          # Pin the official Universal XcodeGen archive; no Intel bottle or installer needed.
+          curl --fail --silent --show-error --location --proto '=https' \
+            --connect-timeout 20 --max-time 120 --retry 2 --retry-max-time 240 \
+            --output "$tmp/xcodegen.zip" \
+            'https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip'
+          printf '%s  %s\n' 85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b "$tmp/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$tmp/xcodegen.zip" -d "$tmp/tools"
+          xg="$tmp/tools/xcodegen"
+          test -d "$xg/share/xcodegen/SettingPresets"
+          test -x "$xg/bin/xcodegen"
+          xcrun lipo "$xg/bin/xcodegen" -verify_arch x86_64
+          export PATH="$xg/bin:$PATH"
+          "$xg/bin/xcodegen" --version
+          cd "$RUNNER_TEMP/arktika-source/SAFU"
+          "$xg/bin/xcodegen" generate
+          xcodebuild -project SAFU.xcodeproj -scheme SAFU \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            SYMROOT="$tmp/build" CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" YANDEX_MAPKIT_KEY="" \
+            -quiet build
+          cd "$tmp"
+          mkdir Payload
+          ditto --norsrc --noextattr --noacl build/Release-iphoneos/SAFU.app Payload/SAFU.app
+          # Before ZIP dereferences symlinks, prove their targets stay inside the app.
+          python3 - <<'PY'
+          from pathlib import Path
+          app = Path("Payload/SAFU.app").resolve(strict=True)
+          for entry in app.rglob("*"):
+              if entry.is_symlink():
+                  entry.resolve(strict=True).relative_to(app)
+          PY
+          for p in Payload/SAFU.app/Info.plist Payload/SAFU.app/PlugIns/*.appex/Info.plist; do
+            plutil -convert xml1 "$p"
+            plutil -lint "$p"
+          done
+          name="Arktika-20.28-179-unsigned.ipa"
+          zip -qX "$name" Payload/ Payload/SAFU.app/ Payload/SAFU.app/Info.plist
+          zip -qrX "$name" Payload -x '*.DS_Store' '*/._*' '__MACOSX*'
+          unzip -tq "$name"
+          unzip -q "$name" -d check
+          if [[ -n "$(find check/Payload -name embedded.mobileprovision -o -name _CodeSignature)" ]]; then
+            echo 'Unexpected signature/profile in the unsigned test IPA.' >&2
+            exit 1
+          fi
+          for product in check/Payload/SAFU.app check/Payload/SAFU.app/PlugIns/*.appex; do
+            info="$product/Info.plist"
+            test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$info")" = 20.28
+            test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$info")" = 179
+            bundle=ru.student.safuhub
+            if [[ "$product" == *.appex ]]; then bundle=ru.student.safuhub.widget; fi
+            test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$info")" = "$bundle"
+            exe=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$info")
+            xcrun lipo "$product/$exe" -verify_arch arm64
+          done
+          printf 'IPA_SHA256=%s\n' "$(shasum -a 256 "$name" | cut -d' ' -f1)"
+
+          # Only place a finished, authenticated envelope in the upload directory.
+          "$openssl" cms -encrypt -binary -aes-256-gcm -outform DER \
+            -in "$name" -out "$name.cms" -recip "$tmp/recipient.crt" \
+            -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256 -keyopt rsa_mgf1_md:sha256
+          test -s "$name.cms"
+          structure="$("$openssl" asn1parse -inform DER -in "$name.cms" | cut -c 1-160)"
+          for algorithm in id-smime-ct-authEnvelopedData rsaesOaep aes-256-gcm; do
+            printf '%s\n' "$structure" | grep -F "$algorithm" >/dev/null
+          done
+          printf 'CMS_SHA256=%s\n' "$(shasum -a 256 "$name.cms" | cut -d' ' -f1)"
+          mkdir -m 700 "$RUNNER_TEMP/arktika-encrypted-only"
+          mv "$name.cms" "$RUNNER_TEMP/arktika-encrypted-only/$name.cms"
+      - name: Retain the encrypted envelope only
+        if: ${{ success() && steps.seal.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: arktika-iphone-20.28-179-encrypted
+          path: ${{ runner.temp }}/arktika-encrypted-only/Arktika-20.28-179-unsigned.ipa.cms
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
