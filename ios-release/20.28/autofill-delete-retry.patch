@@ -1,0 +1,45 @@
+--- a/Sources/UniversityWebAutofillSettings.swift
++++ b/Sources/UniversityWebAutofillSettings.swift
+@@ -5,6 +5,7 @@
+     @State private var edited: UniversityWebSite?
+     @State private var statuses: Set<UniversityWebSite> = []
+     @State private var savedLegacy: Set<UniversityWebSite> = []
++    @State private var savedAutofill: Set<UniversityWebSite> = []
+     @State private var message: String?
+     @State private var pendingEnable: UniversityWebSite?
+ 
+@@ -15,15 +16,22 @@
+                     LabeledContent("Подстановка", value: statuses.contains(site) ? "Включена" : "Выключена")
+                     if statuses.contains(site) {
+                         Button("Заменить логин и пароль") { edited = site }
+-                        Button("Выключить и удалить эти данные", role: .destructive) {
+-                            if !site.disable() { message = "Подстановка выключена. Не удалось удалить запись. Попробуй ещё раз." }
+-                            refresh()
+-                        }
+                     } else {
+                         if savedLegacy.contains(site) {
+                             Button("Включить с сохранённым паролем") { pendingEnable = site }
+                         }
+                         Button("Ввести логин и пароль") { edited = site }
++                    }
++                    if statuses.contains(site) || savedAutofill.contains(site) {
++                        Button(statuses.contains(site) ? "Выключить и удалить эти данные" : "Удалить сохранённые данные",
++                               role: .destructive) {
++                            let deleted = site.disable()
++                            refresh()
++                            if !deleted {
++                                savedAutofill.insert(site)
++                                message = "Подстановка выключена. Не удалось удалить запись. Попробуй ещё раз."
++                            }
++                        }
+                     }
+                 } header: {
+                     Text(site.title)
+@@ -74,6 +82,7 @@
+     private func refresh() {
+         statuses = Set(UniversityWebSite.allCases.filter { $0.isEnabled() })
+         savedLegacy = Set(UniversityWebSite.allCases.filter { $0.hasPreviousAccount() })
++        savedAutofill = Set(UniversityWebSite.allCases.filter { $0.hasAutofillAccount() })
+     }
+ }
+ 

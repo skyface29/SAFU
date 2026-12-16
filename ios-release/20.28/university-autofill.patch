@@ -1,0 +1,626 @@
+--- /dev/null
++++ b/Sources/UniversityWebAutofill.swift
+@@ -0,0 +1,234 @@
++import Foundation
++import WebKit
++
++enum UniversityWebSite: String, CaseIterable, Identifiable {
++    case sakai, mail
++
++    var id: String { rawValue }
++    var title: String { self == .sakai ? "Sakai" : "Почта САФУ" }
++    var host: String { self == .sakai ? "sakai.narfu.ru" : "edu.narfu.ru" }
++    var origin: String { "https://" + host }
++
++    static func forPage(_ url: URL) -> Self? {
++        guard let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
++              c.scheme == "https", c.port == nil, c.user == nil,
++              c.password == nil, c.fragment == nil else { return nil }
++        switch (c.host, c.percentEncodedPath, c.percentEncodedQuery) {
++        case ("sakai.narfu.ru", "/portal/", nil), ("sakai.narfu.ru", "/portal", nil),
++             ("sakai.narfu.ru", "/portal/xlogin", nil):
++            return .sakai
++        case ("edu.narfu.ru", "/", "Skin=hPronto-"):
++            return .mail
++        default:
++            return nil
++        }
++    }
++
++    private var setting: String { "web.universityAutofill." + rawValue + ".v1" }
++    private var item: String { "web-autofill-v1:" + host }
++
++    func isEnabled(_ defaults: UserDefaults = .standard) -> Bool { defaults.bool(forKey: setting) }
++
++    func credential() -> SiteCredential? {
++        guard isEnabled(), let data = Keychain.get(item, uncached: true),
++              let saved = try? JSONDecoder().decode(SiteCredential.self, from: data),
++              validates(saved) else { return nil }
++        return saved
++    }
++
++    func validates(_ account: SiteCredential) -> Bool {
++        account.host == host && !account.user.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty &&
++            !account.pass.isEmpty && account.user.utf8.count <= 256 && account.pass.utf8.count <= 2048
++    }
++
++    // Only the explicit, locally authenticated settings action calls this.
++    @discardableResult
++    func enable(_ account: SiteCredential) -> Bool {
++        guard validates(account), let data = try? JSONEncoder().encode(account),
++              Keychain.set(data, for: item, whenUnlocked: true) else { return false }
++        UserDefaults.standard.set(true, forKey: setting)
++        return true
++    }
++
++    @discardableResult
++    func disable() -> Bool {
++        UserDefaults.standard.removeObject(forKey: setting)
++        return Keychain.delete(item)
++    }
++
++    func hasAutofillAccount() -> Bool { Keychain.accounts().contains(item) }
++
++    func hasPreviousAccount() -> Bool {
++        Keychain.accounts().contains("cred:" + host)
++    }
++}
++
++enum UniversityWebAutofill {
++    static let world = WKContentWorld.world(name: "ArktikaUniversityAutofill")
++    static let messageName = "arktikaUniversityFormReady"
++
++    static var userScript: WKUserScript {
++        WKUserScript(source: source, injectionTime: .atDocumentEnd, forMainFrameOnly: true, in: world)
++    }
++
++    // No password capture, generic site scanning, clipboard access, or automatic login.
++    // Portal and mobile login properties are based on the actual public NArFU pages.
++    static let source = #"""
++    (() => {
++      'use strict';
++      const portal = 'https://sakai.narfu.ru/portal/';
++      const standaloneSakai = portal + 'xlogin';
++      const mail = 'https://edu.narfu.ru/?Skin=hPronto-';
++      const initialURL = location.href;
++      const isGateway = initialURL === portal || initialURL === portal.slice(0, -1);
++      if (window !== window.top || (!isGateway && initialURL !== standaloneSakai && initialURL !== mail)) return;
++
++      let ticket = null, filled = false, changePending = false, opened = false;
++      function visible(e) {
++        if (!e || !e.isConnected || !e.getClientRects().length || e.closest('[inert], [hidden], [aria-hidden="true"]')) return false;
++        const style = getComputedStyle(e);
++        return style.visibility === 'visible' && style.opacity !== '0';
++      }
++      function controls() {
++        if (filled || initialURL !== location.href || document.visibilityState !== 'visible') return null;
++        let form, user, pass, action, scope;
++        if (initialURL === mail) {
++          form = document.querySelector('form#mainFrom.pronto-login__form');
++          scope = form?.querySelector('#pronto-login__start');
++          user = scope?.querySelector('input.pronto-login__login[name="username"][type="text"]');
++          pass = scope?.querySelector('input.pronto-login__password[name="Password"][type="password"]');
++          const domain = scope?.querySelector('#pronto-login__domain-selector');
++          const error = scope?.querySelector('.pronto-login__error-common');
++          if (domain && visible(domain) && domain.value !== 'edu.narfu.ru') return null;
++          if (visible(error) && error.textContent.trim()) return null;
++          action = mail;
++          if (form?.getAttribute('action') !== '') return null;
++        } else {
++          const modal = document.querySelector('#mobileLoginModal.modal.mobile-login.show');
++          const challenge = initialURL === standaloneSakai || !!modal;
++          if (challenge) {
++            const root = modal || document.querySelector('#sakai-login-dialog.modal.position-static');
++            scope = root?.querySelector('.modal-dialog .modal-content');
++            form = scope?.querySelector('form.px-3');
++          } else {
++            form = document.querySelector('form#loginForm');
++            scope = form;
++          }
++          user = scope?.querySelector('input#eid[name="eid"][type="text"]');
++          pass = scope?.querySelector('input#pw[name="pw"][type="password"]');
++          action = portal + (challenge ? 'relogin' : 'xlogin');
++          if (form?.getAttribute('autocomplete')?.toLowerCase() === 'off') return null;
++        }
++        if (!form || !scope || form.method !== 'post' || form.action !== action ||
++            (form.target && form.target.toLowerCase() !== '_self') ||
++            !visible(form) || !visible(user) || !visible(pass) ||
++            user.form !== form || pass.form !== form ||
++            user.disabled || user.readOnly || pass.disabled || pass.readOnly ||
++            user.classList.contains('is-invalid') || pass.classList.contains('is-invalid') ||
++            pass.value.length || pass.defaultValue.length) return null;
++        const inputs = Array.from(form.elements);
++        if (inputs.some(e => e.hasAttribute('formaction') || e.hasAttribute('formmethod') || e.hasAttribute('formtarget'))) return null;
++        const interactive = [...scope.querySelectorAll('input[type="text"], input[type="email"], input[type="password"], input[type="tel"]')].filter(visible);
++        if (interactive.length !== 2 || !interactive.includes(user) || !interactive.includes(pass)) return null;
++        if (!['', 'on', 'username'].includes((user.getAttribute('autocomplete') || '').toLowerCase()) ||
++            !['', 'on', 'current-password'].includes((pass.getAttribute('autocomplete') || '').toLowerCase())) return null;
++        return {form, user, pass};
++      }
++
++      function openGuestSakaiForm() {
++        if (opened || !isGateway || location.href !== initialURL ||
++            document.visibilityState !== 'visible' || document.getElementById('mobileLoginModal')) return;
++        const button = document.querySelector('header button#mobileLoginBtn.d-md-none');
++        const guestForm = document.querySelector('header form#loginForm.d-md-flex');
++        if (!visible(button) || button.form || button.disabled || !guestForm ||
++            guestForm.method !== 'post' || guestForm.action !== portal + 'xlogin' ||
++            !guestForm.querySelector('input#eid[name="eid"]') || !guestForm.querySelector('input#pw[name="pw"]')) return;
++        opened = true;
++        // The official guest-only button opens a form. It is not a form submitter.
++        button.click();
++      }
++
++      function offer(page, allowOpen) {
++        if (page !== initialURL) return null;
++        const fields = controls();
++        if (!fields) {
++          ticket = null;
++          if (!filled && allowOpen === true) openGuestSakaiForm();
++          return null;
++        }
++        if (!ticket || ticket.user !== fields.user || ticket.pass !== fields.pass || performance.now() >= ticket.expires) {
++          const nonce = Array.from(crypto.getRandomValues(new Uint32Array(4)), n => n.toString(16).padStart(8, '0')).join('');
++          ticket = {...fields, nonce, expires: performance.now() + 2000, sent: false};
++        }
++        return ticket.nonce;
++      }
++
++      function fill(page, nonce, login, secret) {
++        if (page !== initialURL || !ticket || ticket.nonce !== nonce || performance.now() >= ticket.expires ||
++            typeof login !== 'string' || typeof secret !== 'string' || !login.trim() || !secret) return false;
++        const fields = controls();
++        if (!fields || fields.form !== ticket.form || fields.user !== ticket.user || fields.pass !== ticket.pass) return false;
++        // An iOS/system-filled or user-typed login is kept. Never combine with a different account.
++        if (fields.user.value && fields.user.value !== login) return false;
++        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')?.set;
++        if (!set) return false;
++        filled = true;
++        ticket = null;
++        const addLogin = !fields.user.value;
++        if (addLogin) set.call(fields.user, login);
++        set.call(fields.pass, secret);
++        for (const e of addLogin ? [fields.user, fields.pass] : [fields.pass]) {
++          e.dispatchEvent(new Event('input', {bubbles: true}));
++          e.dispatchEvent(new Event('change', {bubbles: true}));
++        }
++        return true;
++      }
++
++      Object.defineProperty(globalThis, 'arktikaUniversityAutofill', {value: Object.freeze({offer, fill})});
++
++      function notify() {
++        changePending = false;
++        const nonce = offer(initialURL);
++        if (!nonce || ticket.sent) return;
++        ticket.sent = true;
++        window.webkit?.messageHandlers?.arktikaUniversityFormReady?.postMessage(nonce);
++      }
++      function queue() {
++        if (filled || changePending) return;
++        changePending = true;
++        setTimeout(notify, 80);
++      }
++
++      if (isGateway) {
++        // Sakai on iPhone mounts the official xlogin response in this top-frame modal
++        // whenever the user taps «Вход», potentially minutes after the page opened.
++        const modalObserver = new MutationObserver(queue);
++        function observeModal() {
++          const modal = document.getElementById('mobileLoginModal');
++          if (modal) modalObserver.observe(modal, {
++            subtree: true, childList: true, attributes: true,
++            attributeFilter: ['class', 'style', 'aria-hidden']
++          });
++          queue();
++        }
++        new MutationObserver(observeModal).observe(document.body, {childList: true});
++        observeModal();
++      } else {
++        const scope = document.querySelector(initialURL === mail ? '#mainFrom' : '.modal-dialog');
++        if (scope) new MutationObserver(queue).observe(scope, {subtree: true, childList: true, attributes: true,
++          attributeFilter: ['class', 'style', 'hidden', 'aria-hidden', 'disabled', 'readonly']});
++        queue();
++      }
++      document.addEventListener('visibilitychange', queue);
++      window.addEventListener('pageshow', queue);
++    })();
++    """#
++}
++
++final class UniversityFormReadyHandler: NSObject, WKScriptMessageHandler {
++    weak var model: WebModel?
++    init(_ model: WebModel) { self.model = model }
++    func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
++        model?.universityFormReady(message)
++    }
++}
+--- /dev/null
++++ b/Sources/UniversityWebAutofillSettings.swift
+@@ -0,0 +1,136 @@
++import SwiftUI
++
++struct UniversityWebAutofillSettings: View {
++    @Environment(\.scenePhase) private var phase
++    @State private var edited: UniversityWebSite?
++    @State private var statuses: Set<UniversityWebSite> = []
++    @State private var savedLegacy: Set<UniversityWebSite> = []
++    @State private var message: String?
++    @State private var pendingEnable: UniversityWebSite?
++
++    var body: some View {
++        List {
++            ForEach(UniversityWebSite.allCases) { site in
++                Section {
++                    LabeledContent("Подстановка", value: statuses.contains(site) ? "Включена" : "Выключена")
++                    if statuses.contains(site) {
++                        Button("Заменить логин и пароль") { edited = site }
++                        Button("Выключить и удалить эти данные", role: .destructive) {
++                            if !site.disable() { message = "Подстановка выключена. Не удалось удалить запись. Попробуй ещё раз." }
++                            refresh()
++                        }
++                    } else {
++                        if savedLegacy.contains(site) {
++                            Button("Включить с сохранённым паролем") { pendingEnable = site }
++                        }
++                        Button("Ввести логин и пароль") { edited = site }
++                    }
++                } header: {
++                    Text(site.title)
++                } footer: {
++                    Text(site.host)
++                }
++            }
++            Section {
++                Text("После настройки логин и пароль появятся в официальной форме. Кнопку «Войти» нажимаешь ты. Данные не берутся со страниц и остаются в связке ключей этого iPhone. Пароли из приложения Apple «Пароли» здесь не копируются.")
++                    .font(.footnote)
++                    .foregroundStyle(.secondary)
++            }
++        }
++        .navigationTitle("Автозаполнение")
++        .onAppear(perform: refresh)
++        .onChange(of: phase) { phase in
++            if phase == .background { edited = nil; pendingEnable = nil }
++        }
++        .sheet(item: $edited, onDismiss: refresh) { site in
++            UniversityWebCredentialEditor(site: site)
++        }
++        .confirmationDialog("Использовать данные, сохранённые в Арктике?", isPresented: Binding(
++            get: { pendingEnable != nil },
++            set: { if !$0 { pendingEnable = nil } }
++        ), titleVisibility: .visible, presenting: pendingEnable) { site in
++            Button("Включить для \(site.title)") {
++                if let saved = CredentialStore.get(site.host), site.enable(saved) {
++                    Haptics.success()
++                } else {
++                    message = "Подходящего пароля в Арктике нет или запись недоступна. Введи данные для \(site.title) вручную."
++                }
++                refresh()
++                pendingEnable = nil
++            }
++            Button("Отмена", role: .cancel) {}
++        } message: { site in
++            Text("Арктика будет подставлять логин и пароль на \(site.host). Вход не отправляется автоматически.")
++        }
++        .alert("Автозаполнение", isPresented: Binding(
++            get: { message != nil }, set: { if !$0 { message = nil } }
++        )) {
++            Button("Понятно", role: .cancel) {}
++        } message: {
++            Text(message ?? "")
++        }
++    }
++
++    private func refresh() {
++        statuses = Set(UniversityWebSite.allCases.filter { $0.isEnabled() })
++        savedLegacy = Set(UniversityWebSite.allCases.filter { $0.hasPreviousAccount() })
++    }
++}
++
++private struct UniversityWebCredentialEditor: View {
++    let site: UniversityWebSite
++    @Environment(\.dismiss) private var dismiss
++    @Environment(\.scenePhase) private var phase
++    @State private var login = ""
++    @State private var secret = ""
++    @State private var error = false
++
++    var body: some View {
++        NavigationStack {
++            Form {
++                Section(site.host) {
++                    TextField("Логин", text: $login)
++                        .textContentType(.username)
++                        .textInputAutocapitalization(.never)
++                        .autocorrectionDisabled()
++                    SecureField("Пароль", text: $secret)
++                        .textContentType(.password)
++                    Text("После сохранения Арктика будет подставлять эти данные только для \(site.title). Нажимать «Войти» автоматически не будет.")
++                        .font(.footnote)
++                        .foregroundStyle(.secondary)
++                }
++            }
++            .navigationTitle(site.title)
++            .toolbar {
++                ToolbarItem(placement: .cancellationAction) {
++                    Button("Отмена") { dismiss() }
++                }
++                ToolbarItem(placement: .confirmationAction) {
++                    Button("Сохранить") {
++                        let account = SiteCredential(host: site.host,
++                            user: login.trimmingCharacters(in: .whitespacesAndNewlines), pass: secret)
++                        if site.enable(account) {
++                            erase()
++                            Haptics.success()
++                            dismiss()
++                        } else { error = true }
++                    }
++                    .disabled(login.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ||
++                              secret.isEmpty || login.utf8.count > 256 || secret.utf8.count > 2048)
++                }
++            }
++            .alert("Не удалось сохранить данные", isPresented: $error) {
++                Button("Понятно", role: .cancel) {}
++            }
++        }
++        .onChange(of: phase) { phase in
++            if phase == .background { erase(); dismiss() }
++        }
++        .onDisappear(perform: erase)
++    }
++
++    private func erase() {
++        login = ""
++        secret = ""
++    }
++}
+--- a/Sources/WebScreen.swift
++++ b/Sources/WebScreen.swift
+@@ -24,6 +24,7 @@
+     /// Сайты, которые уже один раз обновили после первой загрузки
+     private var reloadedOnce = Set<String>()
+     private var navigationGeneration = 0
++    private var universityProbe: UUID?
+     private var downloadNames: [ObjectIdentifier: URL] = [:]
+     /// В какой предмет кладём скачивание (nil — «Загрузки»)
+     private var downloadSubjects: [ObjectIdentifier: String] = [:]
+@@ -63,8 +64,12 @@
+         config.userContentController.addUserScript(
+             WKUserScript(source: ContrastFix.source, injectionTime: .atDocumentEnd, forMainFrameOnly: false, in: .defaultClient))
+         config.userContentController.addUserScript(SchoolPasswordAutofill.userScript)
++        config.userContentController.addUserScript(UniversityWebAutofill.userScript)
+         webView = WKWebView(frame: .zero, configuration: config)
+         super.init()
++        webView.configuration.userContentController.add(UniversityFormReadyHandler(self),
++                                                         contentWorld: UniversityWebAutofill.world,
++                                                         name: UniversityWebAutofill.messageName)
+         webView.navigationDelegate = self
+         webView.uiDelegate = self
+         webView.allowsBackForwardNavigationGestures = true
+@@ -223,6 +228,7 @@
+         let ucc = webView.configuration.userContentController
+         ucc.removeAllUserScripts()
+         ucc.addUserScript(SchoolPasswordAutofill.userScript)
++        ucc.addUserScript(UniversityWebAutofill.userScript)
+         webView.customUserAgent = Self.mobileUA
+         if on {
+             // набранный текст в почте не должен сливаться с фоном: только поля ввода + светлая тема сайта
+@@ -309,6 +315,7 @@
+     // Only inspect structure and focus, never the values or the pasteboard.
+     private static let plainRefreshAllowed = #"""
+     document.visibilityState === 'visible' &&
++      (!document.activeElement || document.activeElement === document.body || document.activeElement === document.documentElement) &&
+       !document.querySelector('input[type="password" i], input[autocomplete~="username" i], input[autocomplete~="current-password" i], input[autocomplete~="one-time-code" i], input:focus, textarea:focus, [contenteditable]:focus, iframe:focus')
+     """#
+ 
+@@ -319,6 +326,7 @@
+ 
+     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+         navigationGeneration &+= 1
++        universityProbe = nil
+         errorText = nil
+         update()
+     }
+@@ -345,6 +353,55 @@
+             courseTitle = t
+         }
+         applyRestore()
++        considerUniversityAutofill()
++    }
++
++    // Only the isolated, top-frame script can send this notification. It contains
++    // an expiring nonce, never credential or field data.
++    func universityFormReady(_ message: WKScriptMessage) {
++        let origin = message.frameInfo.securityOrigin
++        guard message.name == UniversityWebAutofill.messageName,
++              message.webView === webView, message.frameInfo.isMainFrame,
++              let page = webView.url, let site = UniversityWebSite.forPage(page),
++              origin.protocol == "https", origin.host == site.host,
++              origin.port == 0 || origin.port == 443,
++              let nonce = message.body as? String, Self.isUniversityNonce(nonce) else { return }
++        considerUniversityAutofill(frame: message.frameInfo)
++    }
++
++    private static func isUniversityNonce(_ value: String) -> Bool {
++        value.utf8.count == 32 && value.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
++    }
++
++    func considerUniversityAutofill(frame: WKFrameInfo? = nil) {
++        guard universityProbe == nil, UIApplication.shared.isProtectedDataAvailable,
++              let page = webView.url, let site = UniversityWebSite.forPage(page),
++              site.isEnabled(), canRefreshPlainPage(page, navigationGeneration) else { return }
++        let allowOpen = site == .sakai && frame == nil && site.hasAutofillAccount()
++        let generation = navigationGeneration
++        let request = UUID()
++        universityProbe = request
++        webView.callAsyncJavaScript(
++            "return globalThis.arktikaUniversityAutofill?.offer(page, allowOpen) ?? null;",
++            arguments: ["page": page.absoluteString, "allowOpen": allowOpen], in: frame, contentWorld: UniversityWebAutofill.world
++        ) { [weak self] result in
++            guard let self, self.universityProbe == request else { return }
++            guard self.canRefreshPlainPage(page, generation), UIApplication.shared.isProtectedDataAvailable,
++                  case .success(let value) = result, let nonce = value as? String, Self.isUniversityNonce(nonce),
++                  let account = site.credential(), site.isEnabled() else {
++                self.universityProbe = nil
++                return
++            }
++            // Route, top frame, form identity, nonce and expiry are checked again in JS.
++            // Values are arguments, not executable source.
++            self.webView.callAsyncJavaScript(
++                "return globalThis.arktikaUniversityAutofill?.fill(page, nonce, login, secret) ?? false;",
++                arguments: ["page": page.absoluteString, "nonce": nonce, "login": account.user, "secret": account.pass],
++                in: frame, contentWorld: UniversityWebAutofill.world
++            ) { [weak self] _ in
++                if self?.universityProbe == request { self?.universityProbe = nil }
++            }
++        }
+     }
+ 
+     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
+@@ -712,6 +769,7 @@
+     }
+     @State private var ruzConnected = false
+     @Environment(\.dismiss) private var dismiss
++    @Environment(\.scenePhase) private var webScenePhase
+     @AppStorage("web.light") private var forceLight = true
+ 
+     private var homeURL: URL? { URL(string: resource.url) }
+@@ -737,10 +795,16 @@
+             model.webView.overrideUserInterfaceStyle = forceLight ? .light : .unspecified
+             WebSession.retireLegacyBackup()
+             // развернули свёрнутый сайт — страница уже открыта, ничего не перезагружаем
+-            guard model.webView.url == nil else { return }
++            guard model.webView.url == nil else {
++                model.considerUniversityAutofill()
++                return
++            }
+             let start = model.startOverride ?? store.lastURL(for: resource) ?? homeURL
+             if WebModel.isPlain(start?.host) { model.applyPlain(true) }
+             if let u = start { model.load(u) }
++        }
++        .onChange(of: webScenePhase) { phase in
++            if phase == .active { model.considerUniversityAutofill() }
+         }
+         .onDisappear(perform: remember)
+         .sheet(item: $model.fileList) { list in
+--- a/Sources/ProfileView.swift
++++ b/Sources/ProfileView.swift
+@@ -370,10 +370,18 @@
+                     } label: {
+                         Label("Сохранённые пароли", systemImage: "lock.rectangle.stack")
+                     }
++                    NavigationLink {
++                        LockGate(always: true, title: "Автозаполнение защищено",
++                                 reason: "Настроить автозаполнение для сайтов САФУ", requirePasscode: true) {
++                            UniversityWebAutofillSettings()
++                        }
++                    } label: {
++                        Label("Автозаполнение Sakai и почты", systemImage: "key")
++                    }
+                 } header: {
+                     Text("Пароли и вход")
+                 } footer: {
+-                    Text("На сайтах используй системное автозаполнение. Приложение не считывает пароли со страниц. Сессии сохраняются по правилам сайта.")
++                    Text("Включи подстановку для Sakai и почты по отдельности. Для других сайтов работают «Пароли» iPhone.")
+                 }
+ 
+                 Section("Полезно знать") {
+@@ -758,6 +766,7 @@
+         .confirmationDialog("Выйти со всех сайтов и удалить сохранённые пароли?",
+                             isPresented: $confirmLogout, titleVisibility: .visible) {
+             Button("Выйти и удалить", role: .destructive) {
++                for site in UniversityWebSite.allCases { site.disable() }
+                 CredentialStore.deleteAll()
+                 WebSession.clearAll { list = [] }
+                 Haptics.success()
+--- a/Sources/Passwords.swift
++++ b/Sources/Passwords.swift
+@@ -32,13 +32,13 @@
+     }
+ 
+     @discardableResult
+-    static func set(_ data: Data, for key: String) -> Bool {
++    static func set(_ data: Data, for key: String, whenUnlocked: Bool = false) -> Bool {
+         lock.lock()
+         defer { lock.unlock() }
+         let query = item(key)
+         var values: [String: Any] = [kSecValueData as String: data]
+         #if !targetEnvironment(macCatalyst)
+-        values[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
++        values[kSecAttrAccessible as String] = whenUnlocked ? kSecAttrAccessibleWhenUnlockedThisDeviceOnly : kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+         #endif
+         // Updating in place preserves the previous credential if the write fails.
+         var status = SecItemUpdate(query as CFDictionary, values as CFDictionary)
+@@ -46,23 +46,23 @@
+             status = SecItemAdd(query.merging(values) { _, value in value } as CFDictionary, nil)
+         }
+         guard status == errSecSuccess else { return false }
+-        cache[key] = data
++        if whenUnlocked { cache.removeValue(forKey: key) } else { cache[key] = data }
+         return true
+     }
+ 
+-    static func get(_ key: String) -> Data? {
++    static func get(_ key: String, uncached: Bool = false) -> Data? {
+         lock.lock()
+         defer { lock.unlock() }
+-        if let hit = cache[key] { return hit }
++        if !uncached, let hit = cache[key] { return hit }
+         let query = item(key).merging([
+             kSecReturnData as String: true,
+             kSecMatchLimit as String: kSecMatchLimitOne
+         ]) { _, value in value }
+         var result: AnyObject?
+         let status = SecItemCopyMatching(query as CFDictionary, &result)
+-        if status == errSecItemNotFound { cache[key] = .some(nil) }
++        if !uncached, status == errSecItemNotFound { cache[key] = .some(nil) }
+         guard status == errSecSuccess, let value = result as? Data else { return nil }
+-        cache[key] = value
++        if !uncached { cache[key] = value }
+         return value
+     }
+ 
+--- a/Sources/LockGate.swift
++++ b/Sources/LockGate.swift
+@@ -8,12 +8,15 @@
+     private let content: () -> Content
+     /// true — закрыто всегда (например, сохранённые пароли), без оглядки на настройку «Файлы по Face ID»
+     private let always: Bool
++    private let requirePasscode: Bool
++    @State private var unavailable = false
+     private let title: String
+     private let reason: String
+ 
+     init(always: Bool = false, title: String = "Файлы защищены", reason: String = "Доступ к твоим файлам",
+-         @ViewBuilder content: @escaping () -> Content) {
++         requirePasscode: Bool = false, @ViewBuilder content: @escaping () -> Content) {
+         self.always = always
++        self.requirePasscode = requirePasscode
+         self.title = title
+         self.reason = reason
+         self.content = content
+@@ -41,6 +44,12 @@
+                     .foregroundStyle(brandGradient)
+                 Text(title)
+                     .font(.system(.title3, design: .rounded).weight(.bold))
++                if unavailable {
++                    Text("Сначала установи код-пароль в настройках iPhone.")
++                        .font(.subheadline)
++                        .multilineTextAlignment(.center)
++                        .foregroundStyle(.secondary)
++                }
+                 Button(action: authenticate) {
+                     Label("Разблокировать", systemImage: "faceid")
+                         .font(.headline)
+@@ -59,9 +68,10 @@
+         let context = LAContext()
+         var error: NSError?
+         guard context.canEvaluatePolicy(.deviceOwnerAuthentication, error: &error) else {
+-            unlocked = true
++            if requirePasscode { unavailable = true } else { unlocked = true }
+             return
+         }
++        unavailable = false
+         context.evaluatePolicy(.deviceOwnerAuthentication, localizedReason: reason) { success, _ in
+             DispatchQueue.main.async {
+                 if success {

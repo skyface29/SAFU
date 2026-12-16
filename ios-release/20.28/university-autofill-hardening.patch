@@ -1,0 +1,137 @@
+--- a/Sources/UniversityWebAutofill.swift
++++ b/Sources/UniversityWebAutofill.swift
+@@ -85,11 +85,15 @@
+ 
+       let ticket = null, filled = false, changePending = false, opened = false;
+       function visible(e) {
+-        if (!e || !e.isConnected || !e.getClientRects().length || e.closest('[inert], [hidden], [aria-hidden="true"]')) return false;
+-        const style = getComputedStyle(e);
+-        return style.visibility === 'visible' && style.opacity !== '0';
+-      }
+-      function controls() {
++        if (!e || !e.isConnected || e.closest('[inert], [hidden], [aria-hidden="true"]')) return false;
++        const rect = e.getBoundingClientRect();
++        if (rect.width <= 0 || rect.height <= 0 || getComputedStyle(e).visibility !== 'visible') return false;
++        for (let ancestor = e; ancestor; ancestor = ancestor.parentElement) {
++          if (getComputedStyle(ancestor).opacity === '0') return false;
++        }
++        return true;
++      }
++      function controls(checkOccupied) {
+         if (filled || initialURL !== location.href || document.visibilityState !== 'visible') return null;
+         let form, user, pass, action, scope;
+         if (initialURL === mail) {
+@@ -123,9 +127,9 @@
+             (form.target && form.target.toLowerCase() !== '_self') ||
+             !visible(form) || !visible(user) || !visible(pass) ||
+             user.form !== form || pass.form !== form ||
+-            user.disabled || user.readOnly || pass.disabled || pass.readOnly ||
++            user.matches(':disabled') || user.readOnly || pass.matches(':disabled') || pass.readOnly ||
+             user.classList.contains('is-invalid') || pass.classList.contains('is-invalid') ||
+-            pass.value.length || pass.defaultValue.length) return null;
++            (checkOccupied && (pass.value.length || pass.defaultValue.length))) return null;
+         const inputs = Array.from(form.elements);
+         if (inputs.some(e => e.hasAttribute('formaction') || e.hasAttribute('formmethod') || e.hasAttribute('formtarget'))) return null;
+         const interactive = [...scope.querySelectorAll('input[type="text"], input[type="email"], input[type="password"], input[type="tel"]')].filter(visible);
+@@ -148,9 +152,9 @@
+         button.click();
+       }
+ 
+-      function offer(page, allowOpen) {
++      function offer(page, allowOpen, checkOccupied = true) {
+         if (page !== initialURL) return null;
+-        const fields = controls();
++        const fields = controls(checkOccupied);
+         if (!fields) {
+           ticket = null;
+           if (!filled && allowOpen === true) openGuestSakaiForm();
+@@ -166,7 +170,7 @@
+       function fill(page, nonce, login, secret) {
+         if (page !== initialURL || !ticket || ticket.nonce !== nonce || performance.now() >= ticket.expires ||
+             typeof login !== 'string' || typeof secret !== 'string' || !login.trim() || !secret) return false;
+-        const fields = controls();
++        const fields = controls(true);
+         if (!fields || fields.form !== ticket.form || fields.user !== ticket.user || fields.pass !== ticket.pass) return false;
+         // An iOS/system-filled or user-typed login is kept. Never combine with a different account.
+         if (fields.user.value && fields.user.value !== login) return false;
+@@ -188,7 +192,7 @@
+ 
+       function notify() {
+         changePending = false;
+-        const nonce = offer(initialURL);
++        const nonce = offer(initialURL, false, false);
+         if (!nonce || ticket.sent) return;
+         ticket.sent = true;
+         window.webkit?.messageHandlers?.arktikaUniversityFormReady?.postMessage(nonce);
+--- a/Sources/WebScreen.swift
++++ b/Sources/WebScreen.swift
+@@ -25,6 +25,7 @@
+     private var reloadedOnce = Set<String>()
+     private var navigationGeneration = 0
+     private var universityProbe: UUID?
++    private var reconsiderUniversityForm = false
+     private var downloadNames: [ObjectIdentifier: URL] = [:]
+     /// В какой предмет кладём скачивание (nil — «Загрузки»)
+     private var downloadSubjects: [ObjectIdentifier: String] = [:]
+@@ -327,6 +328,7 @@
+     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
+         navigationGeneration &+= 1
+         universityProbe = nil
++        reconsiderUniversityForm = false
+         errorText = nil
+         update()
+     }
+@@ -366,7 +368,21 @@
+               origin.protocol == "https", origin.host == site.host,
+               origin.port == 0 || origin.port == 443,
+               let nonce = message.body as? String, Self.isUniversityNonce(nonce) else { return }
+-        considerUniversityAutofill(frame: message.frameInfo)
++        if universityProbe != nil {
++            // The mobile modal can appear before the first offer round trip returns.
++            reconsiderUniversityForm = true
++        } else {
++            considerUniversityAutofill(frame: message.frameInfo)
++        }
++    }
++
++    private func finishUniversityProbe(_ request: UUID) {
++        guard universityProbe == request else { return }
++        universityProbe = nil
++        if reconsiderUniversityForm {
++            reconsiderUniversityForm = false
++            considerUniversityAutofill()
++        }
+     }
+ 
+     private static func isUniversityNonce(_ value: String) -> Bool {
+@@ -378,7 +394,7 @@
+               let page = webView.url, let site = UniversityWebSite.forPage(page),
+               site.isEnabled(), canRefreshPlainPage(page, navigationGeneration) else { return }
+         let allowOpen = site == .sakai && frame == nil && site.hasAutofillAccount()
+-        let generation = navigationGeneration
++        let originalGeneration = navigationGeneration
+         let request = UUID()
+         universityProbe = request
+         webView.callAsyncJavaScript(
+@@ -386,10 +402,10 @@
+             arguments: ["page": page.absoluteString, "allowOpen": allowOpen], in: frame, contentWorld: UniversityWebAutofill.world
+         ) { [weak self] result in
+             guard let self, self.universityProbe == request else { return }
+-            guard self.canRefreshPlainPage(page, generation), UIApplication.shared.isProtectedDataAvailable,
++            guard self.canRefreshPlainPage(page, originalGeneration), UIApplication.shared.isProtectedDataAvailable,
+                   case .success(let value) = result, let nonce = value as? String, Self.isUniversityNonce(nonce),
+                   let account = site.credential(), site.isEnabled() else {
+-                self.universityProbe = nil
++                self.finishUniversityProbe(request)
+                 return
+             }
+             // Route, top frame, form identity, nonce and expiry are checked again in JS.
+@@ -399,7 +415,7 @@
+                 arguments: ["page": page.absoluteString, "nonce": nonce, "login": account.user, "secret": account.pass],
+                 in: frame, contentWorld: UniversityWebAutofill.world
+             ) { [weak self] _ in
+-                if self?.universityProbe == request { self?.universityProbe = nil }
++                self?.finishUniversityProbe(request)
+             }
+         }
+     }
