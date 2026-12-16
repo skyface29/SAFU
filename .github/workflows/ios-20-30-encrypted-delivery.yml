@@ -1,0 +1,195 @@
+name: iPhone 20.30 encrypted IPA transfer
+on:
+  push:
+    branches: [qa/iphone-20-30-encrypted-delivery]
+    paths: ['.github/workflows/ios-20-30-encrypted-delivery.yml']
+permissions:
+  contents: read
+concurrency:
+  group: iphone-20-30-intel-transfer
+  cancel-in-progress: false
+jobs:
+  transfer:
+    if: github.repository == 'skyface29/SAFU'
+    runs-on: macos-15-intel
+    timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.0.app/Contents/Developer
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the exact validated iPhone revision
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 6928fdc9b88c8ae1c4d8442cc883ad90a3c1e19d
+          persist-credentials: false
+      - name: Materialize reviewed iPhone source
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = x86_64
+          test "$(git rev-parse HEAD)" = 6928fdc9b88c8ae1c4d8442cc883ad90a3c1e19d
+          test "$(uname -s)" = Darwin
+          bash ios-release/20.30/prepare.sh "$RUNNER_TEMP/arktika-source" --assemble-only
+          test -x "$DEVELOPER_DIR/usr/bin/xcodebuild"
+          chosen="$(xcodebuild -version)"
+          printf '%s\n' "$chosen"
+          grep -Fqx 'Xcode 26.3' <<< "$chosen"
+          grep -Fqx 'Build version 17C529' <<< "$chosen"
+          python3 ios-release/20.30/test-ios-webkit-sdk.py "$RUNNER_TEMP/arktika-source/SAFU"
+          bash ios-release/20.30/prepare.sh "$RUNNER_TEMP/arktika-verified" --verify
+          diff -qr "$RUNNER_TEMP/arktika-verified/SAFU" "$RUNNER_TEMP/arktika-source/SAFU"
+      - name: Build and verify the unsigned iPhone app in isolated temporary storage
+        id: seal
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+          RECIPIENT_CERT_PEM: |
+            -----BEGIN CERTIFICATE-----
+            MIIESDCCArCgAwIBAgIUSB26ku9XV+82TzZlNoFGc5q6Q4AwDQYJKoZIhvcNAQEL
+            BQAwLTErMCkGA1UEAwwiQXJrdGlrYSAyMC4zMCBRQSBvbmUtdGltZSB0cmFuc2Zl
+            cjAeFw0yNjEyMTYwNTAwMTNaFw0yNjEyMTkwNTAwMTNaMC0xKzApBgNVBAMMIkFy
+            a3Rpa2EgMjAuMzAgUUEgb25lLXRpbWUgdHJhbnNmZXIwggGiMA0GCSqGSIb3DQEB
+            AQUAA4IBjwAwggGKAoIBgQDYu2EVqaPADBoVPsDACxYxI7QgxIM868rbuVYsN/du
+            jj8PGMH1jtg0etWG0NWhV8vEk4UfurqJhm1HupYYwbZXWE2GmWrEZd69hiOSSixu
+            iM35Py0MMfA3D+aH+lS/hmLconiXKx/CKKAYOh0lLpzgTfkeuxbes3TPBzKEoEbT
+            M9aA9syYGcTL1CEMfLR+oKuiWm+HTmBNUtLZRGjL+b4vazXuPhYzzjE4B5MJqMwB
+            9EBz2vcZRyr0hhj1jkfn66Rc6M7Wv2Ug9dnXl2lAkUcZTihIoVpG1kWexwmPEJoq
+            hfmoYC4UMtRx4btSTdT2Cn/hEHxuUo01iQWDW/70Kdww9FH4ZXLNfI+FoEt+693E
+            ai819OxWXrrMLb7QvTO50sIoQMcIZNLfmKCTKBDseyqAE8NpvG6yBdFpDWA3Kz6S
+            a3orzpjwZt93r8hQCl/YmAbhnQIJtbnBGpPYw86fBUzSLO61jj/tDBPmlvvHprZ2
+            mbg1MsdE0MPkbF6jaMtuCbMCAwEAAaNgMF4wHQYDVR0OBBYEFGGHzKDEHDlcgfVc
+            De28H5HaP4z/MB8GA1UdIwQYMBaAFGGHzKDEHDlcgfVcDe28H5HaP4z/MAwGA1Ud
+            EwEB/wQCMAAwDgYDVR0PAQH/BAQDAgWgMA0GCSqGSIb3DQEBCwUAA4IBgQDHZGqv
+            0rSUhrrmdFoGkdPHRZIzDvj1NfldKUMzMh1XvsHAwyisWODUiIV7uhEYyJ2ehkFv
+            Z2GTa4oT+Tgv5nISUYhbVCq2T4ohXBQKRBfyhMRn8ia4PRQU66I+sFek13rMk/O/
+            K+eSgudaV43kZRzfF68cKLNq7CaX+xqPgBvdkMmXGCqW3ELxakzlGtLGeCX4jw1h
+            oFdUYw8GFFvKIb9oEvk58dxAlFlQAF1Sx9axC2U4+4GjwFGT5sBFUgule9VNHZXd
+            fYbmoKftxwZmFOW8QCz1XQcl9XIXWKw14yYSQ1wvhPFyEedl0BznlpWTVgE+h8Uz
+            MTN66yGNTGFQbpF3bEJyDgB+9ATgIyX6LD/ZSBaZnTLplZUekeYBy2pu6fz0V+TT
+            PPvRpMPGEjqLzKp/BppNSJ08JwGVEwzu07XkeMCdU1vHTEYGrpaY9JVfbAEWRPTu
+            406d6QSMNSCW+01xC+gZB2rUEO7wu+ZXw0TRU/VZJMju2Ig0KvY80vljmzA=
+            -----END CERTIFICATE-----
+        run: |
+          set -euo pipefail
+          umask 077
+          openssl="$(brew --prefix openssl@3)/bin/openssl"
+          test -x "$openssl"
+          "$openssl" version | grep -E '^OpenSSL 3\.' >/dev/null
+          tmp="$(mktemp -d "$RUNNER_TEMP/arktika-ipa-plain.XXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s\n' "$RECIPIENT_CERT_PEM" > "$tmp/recipient.crt"
+          fingerprint="$("$openssl" x509 -in "$tmp/recipient.crt" -noout -fingerprint -sha256 | sed 's/.*=//; s/://g')"
+          test "$fingerprint" = 4D27312C61F2D448EA01358702E09A945967C969A6FA5AE569A053CE29E34CD0
+          "$openssl" x509 -in "$tmp/recipient.crt" -noout -checkend 0 >/dev/null
+
+          # Pin the official Universal XcodeGen archive; no Intel bottle or installer needed.
+          curl --fail --silent --show-error --location --proto '=https' \
+            --connect-timeout 20 --max-time 120 --retry 2 --retry-max-time 240 \
+            --output "$tmp/xcodegen.zip" \
+            'https://github.com/yonaskolb/XcodeGen/releases/download/2.49.1/xcodegen.zip'
+          printf '%s  %s\n' 85a9fc411a8d0c1679093b9cd56f6cc4d6b360758eb8a0819cc730e10730f63b "$tmp/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q "$tmp/xcodegen.zip" -d "$tmp/tools"
+          xg="$tmp/tools/xcodegen"
+          test -d "$xg/share/xcodegen/SettingPresets"
+          test -x "$xg/bin/xcodegen"
+          xcrun lipo "$xg/bin/xcodegen" -verify_arch x86_64
+          export PATH="$xg/bin:$PATH"
+          "$xg/bin/xcodegen" --version
+          cd "$RUNNER_TEMP/arktika-source/SAFU"
+          "$xg/bin/xcodegen" generate
+          xcodebuild -project SAFU.xcodeproj -scheme SAFU \
+            -configuration Release -sdk iphoneos -destination 'generic/platform=iOS' \
+            SYMROOT="$tmp/build" CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" YANDEX_MAPKIT_KEY="" \
+            -quiet build
+          cd "$tmp"
+          mkdir Payload
+          ditto --norsrc --noextattr --noacl build/Release-iphoneos/SAFU.app Payload/SAFU.app
+          # Before ZIP dereferences symlinks, prove their targets stay inside the app.
+          python3 - <<'PY'
+          from pathlib import Path
+          app = Path("Payload/SAFU.app").resolve(strict=True)
+          for entry in app.rglob("*"):
+              if entry.is_symlink():
+                  entry.resolve(strict=True).relative_to(app)
+          PY
+          for p in Payload/SAFU.app/Info.plist Payload/SAFU.app/PlugIns/*.appex/Info.plist; do
+            plutil -convert xml1 "$p"
+            plutil -lint "$p"
+          done
+          name="Arktika-20.30-181-unsigned.ipa"
+          zip -qX "$name" Payload/ Payload/SAFU.app/ Payload/SAFU.app/Info.plist
+          zip -qrX "$name" Payload -x '*.DS_Store' '*/._*' '__MACOSX*'
+          unzip -tq "$name"
+          unzip -q "$name" -d check
+          if [[ -n "$(find check/Payload -name embedded.mobileprovision -o -name _CodeSignature)" ]]; then
+            echo 'Unexpected signature/profile in the unsigned test IPA.' >&2
+            exit 1
+          fi
+          for product in check/Payload/SAFU.app check/Payload/SAFU.app/PlugIns/*.appex; do
+            info="$product/Info.plist"
+            test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$info")" = 20.30
+            test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleVersion' "$info")" = 181
+            bundle=ru.student.safuhub
+            if [[ "$product" == *.appex ]]; then bundle=ru.student.safuhub.widget; fi
+            test "$(/usr/libexec/PlistBuddy -c 'Print CFBundleIdentifier' "$info")" = "$bundle"
+            exe=$(/usr/libexec/PlistBuddy -c 'Print CFBundleExecutable' "$info")
+            xcrun lipo "$product/$exe" -verify_arch arm64
+          done
+          printf 'IPA_SHA256=%s\n' "$(shasum -a 256 "$name" | cut -d' ' -f1)"
+
+          # Only place a finished, authenticated envelope in the upload directory.
+          "$openssl" cms -encrypt -binary -aes-256-gcm -outform DER \
+            -in "$name" -out "$name.cms" -recip "$tmp/recipient.crt" \
+            -keyopt rsa_padding_mode:oaep -keyopt rsa_oaep_md:sha256 -keyopt rsa_mgf1_md:sha256
+          test -s "$name.cms"
+          structure="$("$openssl" asn1parse -inform DER -in "$name.cms" | cut -c 1-160)"
+          for algorithm in id-smime-ct-authEnvelopedData rsaesOaep aes-256-gcm; do
+            printf '%s\n' "$structure" | grep -F "$algorithm" >/dev/null
+          done
+          printf 'CMS_SHA256=%s\n' "$(shasum -a 256 "$name.cms" | cut -d' ' -f1)"
+          mkdir -m 700 "$RUNNER_TEMP/arktika-encrypted-only"
+          mv "$name.cms" "$RUNNER_TEMP/arktika-encrypted-only/$name.cms"
+      - name: Retain the encrypted envelope only
+        if: ${{ success() && steps.seal.outcome == 'success' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: arktika-iphone-20.30-181-encrypted
+          path: ${{ runner.temp }}/arktika-encrypted-only/Arktika-20.30-181-unsigned.ipa.cms
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  native_wk:
+    name: Native UIKit / WKWebView smoke (Simulator, synthetic)
+    if: github.repository == 'skyface29/SAFU'
+    runs-on: macos-26
+    timeout-minutes: 18
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Check out the exact validated iPhone revision
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with:
+          ref: 6928fdc9b88c8ae1c4d8442cc883ad90a3c1e19d
+          persist-credentials: false
+      - name: Prepare app and check Apple WebKit SDK types (compile only)
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = arm64
+          test "$(git rev-parse HEAD)" = 6928fdc9b88c8ae1c4d8442cc883ad90a3c1e19d
+          xcodebuild -version
+          bash ios-release/20.30/prepare.sh "$RUNNER_TEMP/arktika-native-fixture" --assemble-only
+          python3 ios-release/20.30/test-ios-webkit-sdk.py "$RUNNER_TEMP/arktika-native-fixture/SAFU"
+      - name: Exercise actual UIWindow attach and key transitions in local WKWebView
+        run: |
+          set -euo pipefail
+          SIM="$(python3 .github/ios-stress/pick_sim.py)"
+          printf '%s\n' 'Booting iPhone Simulator; no screenshot or theme changes.'
+          python3 - "$SIM" <<'PY'
+          import subprocess,sys
+          subprocess.run(["xcrun","simctl","bootstatus",sys.argv[1],"-b"],check=True,timeout=420)
+          PY
+          python3 -u ios-release/20.30/test-autofill-iphone-webkit.py "$RUNNER_TEMP/arktika-native-fixture/SAFU" --device "$SIM"
