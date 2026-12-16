@@ -85,10 +85,10 @@ final class Web {
     var invocations: [[String:Any]] = []
     var callbacks: [((Result<Any,Error>) -> Void)] = []
     func callAsyncJavaScript(_ js: String, arguments: [String:Any], in frame: WKFrameInfo?,
-                             contentWorld: String, completionHandler: @escaping (Result<Any,Error>) -> Void) {
+                             in contentWorld: String, completionHandler: ((Result<Any,Error>) -> Void)? = nil) {
         precondition(contentWorld == UniversityWebAutofill.world && frame?.isMainFrame != false)
         invocations.append(arguments)
-        callbacks.append(completionHandler)
+        if let completionHandler { callbacks.append(completionHandler) }
     }
     func complete(_ value: Any) { callbacks.removeFirst()(.success(value)) }
 }

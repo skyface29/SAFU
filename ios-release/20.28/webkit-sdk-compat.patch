@@ -1,0 +1,20 @@
+--- a/Sources/WebScreen.swift
++++ b/Sources/WebScreen.swift
+@@ -399,7 +399,7 @@
+         universityProbe = request
+         webView.callAsyncJavaScript(
+             "return globalThis.arktikaUniversityAutofill?.offer(page, allowOpen) ?? null;",
+-            arguments: ["page": page.absoluteString, "allowOpen": allowOpen], in: frame, contentWorld: UniversityWebAutofill.world
++            arguments: ["page": page.absoluteString, "allowOpen": allowOpen], in: frame, in: UniversityWebAutofill.world
+         ) { [weak self] result in
+             guard let self, self.universityProbe == request else { return }
+             guard self.canRefreshPlainPage(page, originalGeneration), UIApplication.shared.isProtectedDataAvailable,
+@@ -413,7 +413,7 @@
+             self.webView.callAsyncJavaScript(
+                 "return globalThis.arktikaUniversityAutofill?.fill(page, nonce, login, secret) ?? false;",
+                 arguments: ["page": page.absoluteString, "nonce": nonce, "login": account.user, "secret": account.pass],
+-                in: frame, contentWorld: UniversityWebAutofill.world
++                in: frame, in: UniversityWebAutofill.world
+             ) { [weak self] _ in
+                 self?.finishUniversityProbe(request)
+             }

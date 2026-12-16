@@ -15,7 +15,7 @@ app="$out/SAFU"
 release="$root/ios-release/20.28"
 # Historical checks run against the exact earlier version, not the new controls.
 bash "$root/ios-release/20.27/prepare.sh" "$out" "$mode"
-for patch in teacher-long-press university-autofill university-autofill-hardening autofill-delete-retry version; do
+for patch in teacher-long-press university-autofill university-autofill-hardening autofill-delete-retry webkit-sdk-compat version; do
   (
     cd "$app"
     unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
