@@ -1,0 +1,108 @@
+name: macOS package smoke
+
+on:
+  pull_request:
+    paths:
+      - 'SAFU.zip'
+      - '.github/workflows/macos-smoke.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: macos-smoke-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  catalyst:
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+        with:
+          persist-credentials: false
+      - name: Build universal Catalyst app
+        shell: bash
+        run: |
+          set -euo pipefail
+          unzip -q SAFU.zip
+          cd SAFU
+          brew install xcodegen
+          xcodegen generate
+          xcodebuild -project SAFU.xcodeproj -scheme SAFUMac -configuration Release \
+            -destination 'generic/platform=macOS,variant=Mac Catalyst' \
+            ARCHS="arm64 x86_64" ONLY_ACTIVE_ARCH=NO SYMROOT="$PWD/build" \
+            CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY="" build \
+            2>&1 | tee ../mac-build.log
+      - name: Create and verify mountable DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir mac-dmg
+          APP="mac-dmg/Арктика.app"
+          ditto --norsrc --noextattr --noacl SAFU/build/Release-maccatalyst/Arktika.app "$APP"
+          xattr -cr mac-dmg
+          codesign --force --deep --sign - --entitlements SAFU/Mac.entitlements "$APP"
+          codesign --verify --deep --strict "$APP"
+          lipo "$APP/Contents/MacOS/Arktika" -verify_arch arm64 x86_64
+          ln -s /Applications mac-dmg/Applications
+          SIZE=$(du -sm mac-dmg | cut -f1)
+          hdiutil create -volname "Арктика" -srcfolder mac-dmg -size "$((SIZE * 2 + 40))m" \
+            -fs HFS+ -format UDZO Arktika-mac-smoke.dmg
+          hdiutil verify Arktika-mac-smoke.dmg
+      - name: Open packaged app and smoke-test all default tabs
+        shell: bash
+        run: |
+          set -euo pipefail
+          MOUNT=$(mktemp -d)
+          INSTALLED=$(mktemp -d)
+          LOG="$PWD/mac-smoke.log"
+          mkdir mac-shots
+          OPEN_PID=
+          cleanup() {
+            if [[ -n "$OPEN_PID" ]]; then kill "$OPEN_PID" 2>/dev/null || true; wait "$OPEN_PID" 2>/dev/null || true; fi
+            hdiutil detach "$MOUNT" >/dev/null 2>&1 || true
+            rmdir "$MOUNT" || true
+          }
+          trap cleanup EXIT
+          hdiutil attach -nobrowse -readonly -mountpoint "$MOUNT" Arktika-mac-smoke.dmg
+          codesign --verify --deep --strict "$MOUNT/Арктика.app"
+          # Match Finder installation: copy the verified bundle off the read-only volume first.
+          APP="$INSTALLED/Арктика.app"
+          ditto "$MOUNT/Арктика.app" "$APP"
+          codesign --verify --deep --strict "$APP"
+          defaults write ru.student.safuhub onboarded -bool true
+          defaults write ru.student.safuhub tabs.order -string home,schedule,homework,files,profile
+          # Launch through LaunchServices so Catalyst gets a GUI scene. -W waits for this -n invocation.
+          : > "$LOG"
+          open -n -W "$APP" --stdout "$LOG" --stderr "$LOG" --args --smoke-tour &
+          OPEN_PID=$!
+          for i in {1..100}; do
+            kill -0 "$OPEN_PID" 2>/dev/null || { tail -60 "$LOG"; echo '::error::Packaged Catalyst app exited before completing smoke tour'; exit 1; }
+            for tab in home schedule homework files profile; do
+              if grep -Fqx "SMOKE tab $tab" "$LOG" && [[ ! -s "mac-shots/$tab.png" ]]; then
+                screencapture -x "mac-shots/$tab.png"
+                test -s "mac-shots/$tab.png"
+              fi
+            done
+            if grep -Fqx 'SMOKE done' "$LOG"; then break; fi
+            sleep 1
+          done
+          grep -Fqx 'SMOKE done' "$LOG" || { tail -60 "$LOG"; echo '::error::The tab tour did not complete'; exit 1; }
+          for tab in home schedule homework files profile; do
+            grep -Fqx "SMOKE tab $tab" "$LOG"
+            test -s "mac-shots/$tab.png"
+          done
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: macos-smoke-evidence
+          path: |
+            mac-build.log
+            mac-smoke.log
+            mac-shots/
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: Arktika-mac-smoke
+          path: Arktika-mac-smoke.dmg
+          if-no-files-found: error
