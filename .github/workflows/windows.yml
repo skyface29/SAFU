@@ -78,6 +78,15 @@ jobs:
           name: Arktika-Windows-${{ env.APP_VERSION }}
           path: |
             windows/release/*.exe
+      - name: Smoke test упакованного журнала
+        if: github.event_name == 'pull_request'
+        run: node scripts/smoke-journal.mjs
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'pull_request'
+        with:
+          name: Arktika-Windows-journal-screenshot
+          path: windows/release/journal-smoke.png
+          if-no-files-found: error
       - uses: softprops/action-gh-release@v2
         # dev — проверочная сборка: только артефакт, без черновика релиза
         if: github.event_name != 'pull_request' && github.ref != 'refs/heads/dev'

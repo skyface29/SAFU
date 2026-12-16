@@ -81,3 +81,71 @@ test('otmetki: группа сайта открывается, пара сохр
     await assert.rejects(O.api('put', null, { g: k.gid, w: 'x'.repeat(32), items: [{ k: 'meta', d: 'y'.repeat(30) }] }), /код группы не подходит/)
   } finally { globalThis.fetch = realFetch }
 })
+
+
+test('otmetki: если первый маршрут отдал HTML или неполный ответ, открываем сохранённый журнал с другого маршрута', async () => {
+  const realFetch = globalThis.fetch
+  const keys = await O.groupKeys(CODE)
+  const payload = await O.enc(keys.key, { name: 'Пробный журнал', roster: [] })
+  const urls: string[] = []
+  globalThis.fetch = (async (url: string) => {
+    urls.push(url)
+    return urls.length === 1 ? new Response('<html>502</html>') : Response.json({ d: payload })
+  }) as any
+  try {
+    assert.equal((await O.openGroup(CODE)).meta.name, 'Пробный журнал')
+    assert.equal(urls.length, 2)
+    assert.notEqual(new URL(urls[0]).hostname, new URL(urls[1]).hostname)
+    urls.length = 0
+    globalThis.fetch = (async (url: string) => {
+      urls.push(url)
+      return Response.json(urls.length === 1 ? {} : { items: {} })
+    }) as any
+    assert.deepEqual(await O.api('month', { g: keys.gid, m: '2026-12' }), { items: {} })
+    assert.equal(urls.length, 2)
+  } finally { globalThis.fetch = realFetch }
+})
+
+test('otmetki: не подтверждённая запись не меняет локальный состав подгруппы и её можно повторить вручную', async () => {
+  const realFetch = globalThis.fetch
+  const G: O.Group = { ...await O.groupKeys(CODE), meta: {
+    v: 1, name: 'Пробный журнал', ruz: null,
+    roster: [{ id: 'alice', t: 'synthetic-a', n: 'А.' }, { id: 'bob', t: 'synthetic-b', n: 'Б.' }],
+  } }
+  const lesson: O.SiteLesson = { d: '2026-12-11', t: '10:10', e: '11:45', subj: 'Проба', kind: '', teacher: '', sub: '1', marks: { alice: 'p' } }
+  const key = await O.lessonKey(lesson.d, lesson)
+  const writes: any[] = []
+  globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+    writes.push(JSON.parse(String(init?.body)))
+    return writes.length === 1 ? new Response('Temporary error') : Response.json({ ok: 1 })
+  }) as any
+  try {
+    await assert.rejects(O.saveLesson(G, key, lesson, 'Тест'), /неполный ответ/)
+    assert.equal(writes.length, 1)
+    assert.equal(G.meta.subs, undefined)
+    await O.saveLesson(G, key, lesson, 'Тест')
+    assert.deepEqual(G.meta.subs, { '1': ['alice'] })
+    assert.equal(writes.length, 2)
+    assert.deepEqual(writes.map(w => w.items.map((row: any) => row.k)), [[key, 'meta'], [key, 'meta']])
+  } finally { globalThis.fetch = realFetch }
+})
+
+test('otmetki: недоступное расписание не скрывает сохранённые пары, а повтор получает новый запрос', async () => {
+  const realFetch = globalThis.fetch
+  const G: O.Group = { ...await O.groupKeys(CODE), meta: { v: 1, name: 'Тест', ruz: { inst: 0, num: '000000' }, roster: [] } }
+  const saved: O.SiteLesson = { d: '2026-12-11', t: '10:10', e: '11:45', subj: 'Проба', kind: '', teacher: '', sub: '', marks: {} }
+  let requests = 0
+  globalThis.fetch = (async (_url: string, init?: RequestInit) => {
+    requests++
+    assert.ok(init?.signal instanceof AbortSignal)
+    throw new DOMException('synthetic timeout', 'TimeoutError')
+  }) as any
+  try {
+    O.resetRuzCache()
+    for (let n = 1; n <= 2; n++) {
+      const [row] = await O.dayLessons(G, saved.d, { synthetic: saved })
+      assert.equal(row.saved, saved)
+      assert.equal(requests, n)
+    }
+  } finally { O.resetRuzCache(); globalThis.fetch = realFetch }
+})
