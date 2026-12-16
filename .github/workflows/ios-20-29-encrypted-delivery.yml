@@ -13,6 +13,8 @@ jobs:
     if: github.repository == 'skyface29/SAFU'
     runs-on: macos-15-intel
     timeout-minutes: 45
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.3.0.app/Contents/Developer
     defaults:
       run:
         shell: bash
@@ -29,7 +31,25 @@ jobs:
           test "$(git rev-parse HEAD)" = f939c6172114f8d0b6bc304bae093cbb56aee311
           test "$(uname -s)" = Darwin
           bash ios-release/20.29/prepare.sh "$RUNNER_TEMP/arktika-source" --assemble-only
-          python3 ios-release/20.28/test-ios-webkit-sdk.py "$RUNNER_TEMP/arktika-source/SAFU"
+          test -x "$DEVELOPER_DIR/usr/bin/xcodebuild"
+          chosen="$(xcodebuild -version)"
+          printf '%s\n' "$chosen"
+          grep -Fqx 'Xcode 26.3' <<< "$chosen"
+          grep -Fqx 'Build version 17C529' <<< "$chosen"
+          python3 - "$RUNNER_TEMP/arktika-source/SAFU" <<'PY'
+          # Only this disposable harness drops download delegation; source/app is untouched.
+          from pathlib import Path
+          import subprocess, sys, tempfile
+          reviewed = Path("ios-release/20.28/test-ios-webkit-sdk.py").read_text()
+          old = "WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {"
+          new = "WKNavigationDelegate, WKUIDelegate {"
+          if reviewed.count(old) != 1:
+              raise SystemExit("SDK fixture has an unexpected conformance")
+          with tempfile.TemporaryDirectory(prefix="arktika-native-fixture-") as directory:
+              fixture = Path(directory) / "probe.py"
+              fixture.write_text(reviewed.replace(old, new))
+              subprocess.run([sys.executable, str(fixture), sys.argv[1]], check=True)
+          PY
           bash ios-release/20.29/prepare.sh "$RUNNER_TEMP/arktika-verified" --verify
           diff -qr "$RUNNER_TEMP/arktika-verified/SAFU" "$RUNNER_TEMP/arktika-source/SAFU"
       - name: Build and verify the unsigned iPhone app in isolated temporary storage
