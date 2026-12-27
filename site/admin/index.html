@@ -5,21 +5,24 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
-<meta name="theme-color" content="#0e1118">
+<meta name="theme-color" content="#0c090f">
 <title>Доступ закрыт | Арктика</title>
 <style>
+:root{color-scheme:dark;--ink:#f7f3f5;--red:#ff6677}
 *{box-sizing:border-box}
-body{margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;padding:clamp(16px,5vw,56px);background:#0e1118;color:#f5f7fb;font:1rem system-ui,sans-serif}
-main{width:min(100%,52rem);border:1px solid #39465e;border-top:4px solid #ffbd5b;border-radius:20px;padding:clamp(24px,7vw,80px);background:#171d29;text-align:center;box-shadow:0 20px 70px #0006}
-.label{margin:0;color:#ffbd5b;font-weight:700;letter-spacing:.14em;text-transform:uppercase}
-h1{margin:.5em 0 0;font-size:clamp(2rem,7vw,5rem);line-height:1.04;letter-spacing:-.045em;text-wrap:balance}
-.status{margin:.6em 0 0;color:#c7d2e7;font-size:clamp(1.2rem,4vw,2.25rem);font-weight:600}
+body{margin:0;min-height:100vh;min-height:100svh;display:grid;place-items:center;padding:clamp(16px,5vw,56px);background:radial-gradient(ellipse at 50% 0%,#32131c,transparent 65%),#0c090f;color:var(--ink);font:1rem system-ui,sans-serif}
+main{width:min(100%,54rem);position:relative;overflow:hidden;border:1px solid #61303e;border-radius:26px;padding:clamp(30px,8vw,85px) clamp(20px,6vw,65px);background:linear-gradient(155deg,#23131c,#130e16 72%);text-align:center;box-shadow:0 24px 110px #0008}
+main::before{content:"";position:absolute;inset:0 0 auto;height:3px;background:linear-gradient(90deg,transparent,var(--red),transparent)}
+.label{display:inline-block;margin:0;padding:.6em 1em;border:1px solid #693343;border-radius:999px;background:#ff667717;color:#ff9baa;font-size:.73rem;font-weight:800;letter-spacing:.14em;text-transform:uppercase}
+h1{margin:.5em 0 0;font-size:clamp(2rem,8vw,5.6rem);line-height:1.04;letter-spacing:-.05em;text-wrap:balance}
+h1 span{display:block;color:var(--red)}
+.status{margin:1em 0 0;color:#d2bbc4;font-size:clamp(1rem,3vw,1.4rem);font-weight:600;letter-spacing:.04em}
 </style>
 </head>
 <body>
 <main>
 <p class="label">Арктика · Админка</p>
-<h1>Хорошая попытка.</h1>
+<h1>Хорошая попытка, <span>ебанько</span></h1>
 <p class="status">Доступ закрыт.</p>
 </main>
 </body>
