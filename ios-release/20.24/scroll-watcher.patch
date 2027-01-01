@@ -1,0 +1,71 @@
+--- a/Sources/SiteOverlay.swift
++++ b/Sources/SiteOverlay.swift
+@@ -153,9 +153,11 @@
+     private var pan: UIPanGestureRecognizer?
+ 
+     func attach(to w: UIWindow) {
+-        guard window !== w else { return }
++        guard QuickPlace.barAvailable, UIDevice.current.userInterfaceIdiom == .phone,
++              window !== w else { return }
+         if let pan, let old = window { old.removeGestureRecognizer(pan) }
+         let p = UIPanGestureRecognizer(target: self, action: #selector(moved(_:)))
++        p.maximumNumberOfTouches = 1
+         p.cancelsTouchesInView = false
+         p.delaysTouchesBegan = false
+         p.delaysTouchesEnded = false
+@@ -165,26 +167,42 @@
+         window = w
+     }
+ 
++    // Reject irrelevant touches before the pan joins gesture arbitration. Use
++    // UIKit's original touch target instead of repeating a window hit test on
++    // the main thread while the finger is moving.
++    func gestureRecognizer(_ g: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
++        let config = SiteOverlayConfig.shared
++        let tabs = SiteTabs.shared
++        guard g === pan, !config.hidden, !config.followsBar,
++              (UserDefaults.standard.object(forKey: "ui.minimizeTabBar") as? Bool ?? true),
++              tabs.activeID == nil, !tabs.sheetCovering, !tabs.showSwitcher,
++              !tabs.dockTabs.isEmpty else { return false }
++
++        var view = touch.view
++        while let current = view {
++            if let scroll = current as? UIScrollView, scroll.isScrollEnabled,
++               scroll.contentSize.height > scroll.bounds.height + 1 {
++                return true
++            }
++            view = current.superview
++        }
++        return false
++    }
++
++    func gestureRecognizerShouldBegin(_ g: UIGestureRecognizer) -> Bool {
++        guard let p = pan, g === p, let w = window else { return false }
++        let velocity = p.velocity(in: w)
++        return abs(velocity.y) > abs(velocity.x) * 1.5
++    }
++
+     func gestureRecognizer(_ g: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
+ 
+     @objc private func moved(_ g: UIPanGestureRecognizer) {
+         guard g.state == .changed, let w = window else { return }
+         let t = g.translation(in: w)
+-        // явное вертикальное движение, а не случайный сдвиг пальца
+         guard abs(t.y) > 24, abs(t.y) > abs(t.x) * 1.5 else { return }
+-        defer { g.setTranslation(.zero, in: w) }
+-        // только когда под пальцем то, что действительно листается по вертикали
+-        guard scrollsVertically(at: g.location(in: w), in: w) else { return }
++        g.setTranslation(.zero, in: w)
+         // палец вверх — содержимое листается вниз, панель сжимается
+         SiteTabs.shared.setScrolledDown(t.y < 0)
+     }
+-
+-    private func scrollsVertically(at p: CGPoint, in w: UIWindow) -> Bool {
+-        var v = w.hitTest(p, with: nil)
+-        while let x = v {
+-            if let s = x as? UIScrollView, s.isScrollEnabled, s.contentSize.height > s.bounds.height + 1 { return true }
+-            v = x.superview
+-        }
+-        return false
+-    }
+ }

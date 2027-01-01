@@ -1,0 +1,564 @@
+--- a/Sources/SiteAttendance.swift
++++ b/Sources/SiteAttendance.swift
+@@ -7,7 +7,7 @@
+ // и у студентов по их ссылкам. Протокол и шифрование один в один как в site/otmetki/index.html
+ // (HKDF-SHA256 + AES-GCM, ключ из кода группы). Код группы на сервер не уходит.
+ 
+-enum SiteMark: String, CaseIterable, Identifiable {
++enum SiteMark: String, CaseIterable, Identifiable, Hashable, Sendable {
+     case p, l, e, a, r
+     var id: String { rawValue }
+     var symbol: String {
+@@ -116,8 +116,9 @@
+ 
+     static func call(_ op: String, _ params: [String: String] = [:], body: [String: Any]? = nil) async throws -> [String: Any] {
+         var last: Error = OtmetkiError.offline
++        let first = current
+         for n in 0..<bases.count {
+-            let i = (current + n) % bases.count
++            let i = (first + n) % bases.count
+             var comps = URLComponents(string: bases[i])!
+             comps.queryItems = [URLQueryItem(name: "op", value: op)] + params.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+             var req = URLRequest(url: comps.url!, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: body == nil ? 9 : 15)
+@@ -155,7 +156,8 @@
+ 
+     static func getJSON(_ url: String) async throws -> Any {
+         guard let u = URL(string: url) else { throw OtmetkiError.offline }
+-        let (data, resp) = try await URLSession.shared.data(from: u)
++        let request = URLRequest(url: u, timeoutInterval: 5)
++        let (data, resp) = try await URLSession.shared.data(for: request)
+         guard (resp as? HTTPURLResponse)?.statusCode == 200 else { throw OtmetkiError.offline }
+         return try JSONSerialization.jsonObject(with: data)
+     }
+@@ -176,11 +178,42 @@
+     var id: String { key }
+ }
+ 
++enum SiteAttendanceLink {
++    static let legacyKey = "otmetki.code"
++    static let linkedKey = "otmetki.linked"
++    private static let keychainAccount = "otmetki.groupCode"
++
++    static func load() -> String {
++        let defaults = UserDefaults.standard
++        if let data = Keychain.get(keychainAccount), let code = String(data: data, encoding: .utf8), !code.isEmpty {
++            defaults.set(true, forKey: linkedKey)
++            defaults.removeObject(forKey: legacyKey)
++            return code
++        }
++        let legacy = defaults.string(forKey: legacyKey) ?? ""
++        if !legacy.isEmpty { _ = save(legacy) }
++        return legacy
++    }
++
++    static func save(_ code: String) -> Bool {
++        guard Keychain.set(Data(code.utf8), for: keychainAccount) else { return false }
++        let defaults = UserDefaults.standard
++        defaults.set(true, forKey: linkedKey)
++        defaults.removeObject(forKey: legacyKey)
++        return true
++    }
++
++    static func clear() -> Bool {
++        guard Keychain.delete(keychainAccount) else { return false }
++        UserDefaults.standard.removeObject(forKey: legacyKey)
++        UserDefaults.standard.removeObject(forKey: linkedKey)
++        return true
++    }
++}
++
+ @MainActor
+ final class SiteAttendanceModel: ObservableObject {
+-    @Published var code: String = UserDefaults.standard.string(forKey: "otmetki.code") ?? "" {
+-        didSet { UserDefaults.standard.set(code, forKey: "otmetki.code") }
+-    }
++    @Published private(set) var code = SiteAttendanceLink.load()
+     @Published var who: String = UserDefaults.standard.string(forKey: "otmetki.who") ?? "Староста" {
+         didSet { UserDefaults.standard.set(who, forKey: "otmetki.who") }
+     }
+@@ -190,6 +223,7 @@
+     @Published var items: [SiteLessonItem]?
+     @Published var error: String?
+     @Published var loading = false
++    @Published private(set) var mirrorUnavailable = false
+     @Published private(set) var writing = false
+     private var generation = UUID()
+     private var keys: OtmetkiCrypto.GroupKeys?
+@@ -219,14 +253,21 @@
+         let k = OtmetkiCrypto.groupKeys(c)
+         let m = try await readMeta(k)
+         try Task.checkCancellation()
++        guard SiteAttendanceLink.save(c) else {
++            throw OtmetkiError.message("Не удалось сохранить код группы в связке ключей")
++        }
+         code = c; who = w
+         await load(preferred: preferred, metadata: m)
+     }
+ 
+     func disconnect() {
+         guard !writing else { return }
++        guard SiteAttendanceLink.clear() else {
++            error = "Не удалось удалить код группы. Попробуй ещё раз."
++            return
++        }
+         generation = UUID()
+-        code = ""; keys = nil; meta = [:]; roster = []; items = nil; lessons = [:]; error = nil; loading = false
++        code = ""; keys = nil; meta = [:]; roster = []; items = nil; lessons = [:]; error = nil; loading = false; mirrorUnavailable = false
+     }
+ 
+     private func readMeta(_ k: OtmetkiCrypto.GroupKeys) async throws -> [String: Any] {
+@@ -262,21 +303,20 @@
+             var days = (0...7).map { Self.mskString(now.addingTimeInterval(Double($0 - 7) * 86400), "yyyy-MM-dd") }
+             if let target, !days.contains(target) { days.append(target); days.sort() }
+             let months = Set(days.map { String($0.prefix(7)) }).sorted()
+-            var all: [String: [String: Any]] = [:]
+-            for mo in months {
+-                let r = try await readMonth(k, month: mo)
+-                try Task.checkCancellation()
+-                guard generation == epoch else { return }
+-                all.merge(r) { _, recent in recent }
+-            }
++            async let journalRead = readMonths(k, months: months)
++            async let mirrorRead = ruzLessons(Set(days), group: ruz)
++            let all = try await journalRead
++            let calendar = await mirrorRead
++            try Task.checkCancellation()
++            guard generation == epoch else { return }
++            mirrorUnavailable = calendar == nil
+             lessons = all
++            let storedByDay = Dictionary(grouping: all) { $0.value["d"] as? String ?? "" }
+             let soonDate = now.addingTimeInterval(3600)
+             let soon = Self.mskString(soonDate, "yyyy-MM-dd") > today ? "23:59" : Self.mskString(soonDate, "HH:mm")
+             var out: [SiteLessonItem] = []
+             for d in days {
+-                let entries = await dayItems(d)
+-                try Task.checkCancellation()
+-                guard generation == epoch else { return }
++                let entries = dayItems(d, scheduled: calendar?[d] ?? [], saved: storedByDay[d] ?? [])
+                 for x in entries where d == target || x.saved != nil || d < today || x.t <= soon { out.append(x) }
+             }
+             items = Array(out.reversed())
+@@ -289,18 +329,52 @@
+         }
+     }
+ 
++    private func readMonths(_ k: OtmetkiCrypto.GroupKeys, months: [String]) async throws -> [String: [String: Any]] {
++        try await withThrowingTaskGroup(of: [String: [String: Any]].self) { tasks in
++            for month in months {
++                tasks.addTask { try await self.readMonth(k, month: month) }
++            }
++            var result: [String: [String: Any]] = [:]
++            for try await month in tasks {
++                result.merge(month) { current, _ in current }
++            }
++            return result
++        }
++    }
++
++    /// The group code, not the student's personal link, authorizes this view.
++    func studentStats(_ student: SiteStudent, range: SiteStudentStatsRange) async throws -> SiteStudentStats {
++        let epoch = generation
++        guard let k = keys, roster.contains(where: { $0.id == student.id }) else {
++            throw OtmetkiError.message("Студента нет в подключённой группе")
++        }
++        let months = range.months(now: Date(), timeZone: Self.msk)
++        let journal = try await readMonths(k, months: months)
++        try Task.checkCancellation()
++        guard generation == epoch, roster.contains(where: { $0.id == student.id }) else { throw CancellationError() }
++        return SiteStudentStats(studentID: student.id, months: Set(months), journal: journal)
++    }
++
+     private func readMonth(_ k: OtmetkiCrypto.GroupKeys, month: String) async throws -> [String: [String: Any]] {
+         let r = try await OtmetkiAPI.call("month", ["g": k.gid, "m": month])
+         guard let encrypted = r["items"] as? [String: String] else {
+             throw OtmetkiError.message("Сервер вернул неполный журнал")
+         }
+-        return try encrypted.mapValues { v in
++        return try await Self.decodeMonth(encrypted, key: k.key, month: month)
++    }
++
++    private nonisolated static func decodeMonth(_ encrypted: [String: String], key: SymmetricKey,
++                                                  month: String) async throws -> [String: [String: Any]] {
++        try encrypted.reduce(into: [:]) { output, entry in
++            try Task.checkCancellation()
++            let (id, v) = entry
+             guard let wrap = try JSONSerialization.jsonObject(with: Data(v.utf8)) as? [String: Any],
+                   let group = wrap["g"] as? String,
+-                  let lesson = try OtmetkiCrypto.dec(k.key, group) as? [String: Any] else {
++                  let lesson = try OtmetkiCrypto.dec(key, group) as? [String: Any] else {
+                 throw OtmetkiError.message("Не получилось прочитать отметки журнала")
+             }
+-            return lesson
++            guard let date = lesson["d"] as? String, date.hasPrefix(month + "-"), id.hasPrefix("l/" + date + "T") else { return }
++            output[id] = lesson
+         }
+     }
+ 
+@@ -327,51 +401,67 @@
+         return out
+     }
+ 
+-    private func dayItems(_ date: String) async -> [SiteLessonItem] {
++    private func dayItems(_ date: String, scheduled: [RuzLesson], saved: [(key: String, value: [String: Any])]) -> [SiteLessonItem] {
+         var out: [SiteLessonItem] = [], seen = Set<String>()
+-        for l in await ruzLessons(date) {
++        for l in scheduled {
+             let k = OtmetkiCrypto.lessonKey(date: date, t: l.t, subj: l.subj, kind: l.kind, sub: l.sub)
+             if seen.contains(k) { continue }
+             seen.insert(k)
+             if let s = lessons[k] { out.append(item(key: k, date: date, from: s)) }
+             else { out.append(SiteLessonItem(key: k, date: date, t: l.t, e: l.e, subj: l.subj, kind: l.kind, teacher: l.teacher, sub: l.sub, saved: nil, savedBy: nil)) }
+         }
+-        for (k, s) in lessons where (s["d"] as? String) == date && !seen.contains(k) { out.append(item(key: k, date: date, from: s)) }
++        for (k, s) in saved where !seen.contains(k) { out.append(item(key: k, date: date, from: s)) }
+         return out.sorted { $0.t < $1.t }
+     }
+ 
+     // зеркало РУЗ — то же, что берёт сайт: от названия, типа и подгруппы зависит ключ пары
+-    private static var ruzCache: [String: Any] = [:]
+-    private func ruzLessons(_ date: String) async -> [(t: String, e: String, subj: String, kind: String, teacher: String, sub: String)] {
+-        guard let ruz else { return [] }
++    private typealias RuzLesson = (t: String, e: String, subj: String, kind: String, teacher: String, sub: String)
++    private static var ruzCache: [String: (at: Date, json: [String: Any])] = [:]
++
++    private func ruzJSON(_ file: String) async throws -> [String: Any] {
++        if let hit = Self.ruzCache[file], Date().timeIntervalSince(hit.at) < 120 { return hit.json }
++        guard let json = try await OtmetkiAPI.getJSON(OtmetkiAPI.ruzURL + file) as? [String: Any] else {
++            throw OtmetkiError.offline
++        }
++        if Self.ruzCache.count >= 4 { Self.ruzCache.removeAll() }
++        Self.ruzCache[file] = (Date(), json)
++        return json
++    }
++
++    private func ruzLessons(_ dates: Set<String>, group ruz: (num: String, inst: Int)?) async -> [String: [RuzLesson]]? {
++        guard let ruz else { return [:] }
+         do {
+-            let m: [String: Any]
+-            if let c = Self.ruzCache["m"] as? [String: Any] { m = c } else {
+-                m = try await OtmetkiAPI.getJSON(OtmetkiAPI.ruzURL + "m.json") as? [String: Any] ?? [:]; Self.ruzCache["m"] = m
+-            }
+-            guard let file = (m["s"] as? [String: String])?[String(ruz.inst)] else { return [] }
+-            let d: [String: Any]
+-            if let c = Self.ruzCache[file] as? [String: Any] { d = c } else {
+-                d = try await OtmetkiAPI.getJSON(OtmetkiAPI.ruzURL + file) as? [String: Any] ?? [:]; Self.ruzCache[file] = d
+-            }
+-            let S = d["S"] as? [String] ?? [], G = d["G"] as? [[Any]] ?? [], L = d["L"] as? [[NSNumber]] ?? []
+-            let base = (d["base"] as? NSNumber)?.doubleValue ?? 0
+-            guard let gi = G.firstIndex(where: { g in
+-                guard let f = g.first else { return false }
+-                return ((f as? String) ?? (f as? NSNumber)?.stringValue) == ruz.num
+-            }) else { return [] }
+-            func s(_ i: Int) -> String { i >= 0 && i < S.count ? S[i] : "" }
+-            var out: [(t: String, e: String, subj: String, kind: String, teacher: String, sub: String)] = [], seen = Set<String>()
+-            for r in L where r.count > 9 && r[9...].contains(where: { $0.intValue == gi }) {
+-                let st = Date(timeIntervalSince1970: (base + r[0].doubleValue) * 60)
+-                guard Self.mskString(st, "yyyy-MM-dd") == date else { continue }
+-                let l = (t: Self.mskString(st, "HH:mm"), e: Self.mskString(st.addingTimeInterval(r[1].doubleValue * 60), "HH:mm"),
+-                         subj: s(r[2].intValue), kind: s(r[3].intValue), teacher: s(r[4].intValue), sub: s(r[8].intValue))
+-                let k = [l.t, l.subj, l.kind, l.sub].joined(separator: "|")
+-                if seen.insert(k).inserted { out.append(l) }
+-            }
+-            return out
+-        } catch { return [] }
++            let manifest = try await ruzJSON("m.json")
++            guard let file = (manifest["s"] as? [String: String])?[String(ruz.inst)],
++                  file.range(of: #"^[A-Za-z0-9._-]+[.]json$"#, options: .regularExpression) != nil else { return nil }
++            let d = try await ruzJSON(file)
++            return await Self.indexRuz(d, dates: dates, number: ruz.num, timeZone: Self.msk)
++        } catch { return nil }
++    }
++
++    private nonisolated static func indexRuz(_ d: [String: Any], dates: Set<String>, number: String, timeZone: TimeZone) async -> [String: [RuzLesson]]? {
++        guard let S = d["S"] as? [String], let G = d["G"] as? [[Any]], let L = d["L"] as? [[NSNumber]],
++              let base = (d["base"] as? NSNumber)?.doubleValue,
++              let gi = G.firstIndex(where: { g in
++                  guard let f = g.first else { return false }
++                  return ((f as? String) ?? (f as? NSNumber)?.stringValue) == number
++              }) else { return nil }
++        let df = DateFormatter(); df.locale = Locale(identifier: "en_US_POSIX"); df.timeZone = timeZone; df.dateFormat = "yyyy-MM-dd"
++        let tf = DateFormatter(); tf.locale = df.locale; tf.timeZone = timeZone; tf.dateFormat = "HH:mm"
++        func str(_ i: Int) -> String { S.indices.contains(i) ? S[i] : "" }
++        var output: [String: [RuzLesson]] = [:]
++        for (i, r) in L.enumerated() {
++            if i.isMultiple(of: 512), Task.isCancelled { return nil }
++            guard r.count > 9, r[9...].contains(where: { $0.intValue == gi }) else { continue }
++            let start = Date(timeIntervalSince1970: (base + r[0].doubleValue) * 60)
++            let date = df.string(from: start)
++            guard dates.contains(date) else { continue }
++            output[date, default: []].append((
++                t: tf.string(from: start), e: tf.string(from: start.addingTimeInterval(r[1].doubleValue * 60)),
++                subj: str(r[2].intValue), kind: str(r[3].intValue), teacher: str(r[4].intValue), sub: str(r[8].intValue)
++            ))
++        }
++        return output
+     }
+ 
+     /// Отметки для новой пары: перезачёт с сайта ставится сам (кроме чужой подгруппы)
+@@ -452,6 +542,149 @@
+     }
+ }
+ 
++enum SiteStudentStatsRange: String, CaseIterable, Identifiable, Hashable, Sendable {
++    case month = "Месяц"
++    case term = "Семестр"
++    var id: String { rawValue }
++
++    func months(now: Date, timeZone: TimeZone) -> [String] {
++        var calendar = Calendar(identifier: .gregorian)
++        calendar.timeZone = timeZone
++        let date = calendar.dateComponents([.year, .month], from: now)
++        guard let year = date.year, let month = date.month else { return [] }
++        let current = year * 12 + month - 1
++        let first = month >= 9 ? year * 12 + 8 : month == 1 ? (year - 1) * 12 + 8 : year * 12 + 1
++        return ((self == .month ? current : first)...current).map {
++            String(format: "%04d-%02d", $0 / 12, $0 % 12 + 1)
++        }
++    }
++}
++
++struct SiteStudentStats {
++    struct Counts {
++        private var values: [SiteMark: Int] = [:]
++        subscript(mark: SiteMark) -> Int { values[mark, default: 0] }
++        mutating func add(_ mark: SiteMark) { values[mark, default: 0] += 1 }
++        var percentage: Int? {
++            let attended = self[.p] + self[.l] + self[.e]
++            let total = attended + self[.a]
++            return total == 0 ? nil : Int((Double(attended) / Double(total) * 100).rounded())
++        }
++    }
++    struct Entry: Identifiable {
++        let id: String, date: String, time: String, subject: String
++        let mark: SiteMark
++    }
++    var total = Counts()
++    var subjects: [String: Counts] = [:]
++    var history: [Entry] = []
++
++    init(studentID: String, months: Set<String>, journal: [String: [String: Any]]) {
++        for (id, lesson) in journal {
++            guard let date = lesson["d"] as? String, months.contains(String(date.prefix(7))),
++                  let marks = lesson["marks"] as? [String: String], let value = marks[studentID],
++                  let mark = SiteMark(rawValue: value) else { continue }
++            let subject = (lesson["subj"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "Без предмета"
++            total.add(mark)
++            subjects[subject, default: Counts()].add(mark)
++            history.append(Entry(id: id, date: date, time: lesson["t"] as? String ?? "", subject: subject, mark: mark))
++        }
++        history.sort { ($0.date, $0.time, $0.id) > ($1.date, $1.time, $1.id) }
++    }
++}
++
++private struct SiteStudentStatsView: View {
++    let student: SiteStudent
++    @ObservedObject var model: SiteAttendanceModel
++    @Environment(\.dismiss) private var dismiss
++    @State private var range: SiteStudentStatsRange = .term
++    @State private var attempt = UUID()
++    @State private var result: SiteStudentStats?
++    @State private var error: String?
++    @State private var subject: String?
++
++    private var request: String { range.rawValue + attempt.uuidString }
++
++    var body: some View {
++        NavigationStack {
++            List {
++                Picker("Период", selection: $range) {
++                    ForEach(SiteStudentStatsRange.allCases) { Text($0.rawValue).tag($0) }
++                }
++                .pickerStyle(.segmented)
++                if let error {
++                    Section {
++                        Label(error, systemImage: "exclamationmark.triangle")
++                        Button("Повторить") { attempt = UUID() }
++                    }
++                } else if let result {
++                    if result.history.isEmpty {
++                        Text("За этот период отметок нет.").foregroundStyle(.secondary)
++                    } else {
++                        Section {
++                            counts(result.total)
++                        } header: {
++                            Text("Все предметы")
++                        } footer: {
++                            Text("В процент входят посещения, опоздания и уважительные причины. Перезачёты в процент не входят.")
++                        }
++                        Section("По предметам") {
++                            ForEach(result.subjects.keys.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }), id: \.self) { name in
++                                DisclosureGroup(isExpanded: Binding(
++                                    get: { subject == name },
++                                    set: { subject = $0 ? name : nil }
++                                )) {
++                                    ForEach(result.history.filter { $0.subject == name }) { entry in
++                                        HStack {
++                                            Text(entry.date.split(separator: "-").suffix(2).reversed().joined(separator: ".") + " · " + entry.time)
++                                            Spacer()
++                                            Text(entry.mark.title).foregroundStyle(entry.mark.color)
++                                        }
++                                        .font(.subheadline)
++                                    }
++                                } label: {
++                                    VStack(alignment: .leading, spacing: 5) {
++                                        Text(name).font(.headline)
++                                        if let values = result.subjects[name] { counts(values) }
++                                    }
++                                }
++                            }
++                        }
++                    }
++                } else {
++                    HStack { ProgressView(); Text("Загружаю статистику…").foregroundStyle(.secondary) }
++                }
++            }
++            .navigationTitle(student.n)
++            .navigationBarTitleDisplayMode(.inline)
++            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Готово") { dismiss() } } }
++        }
++        .task(id: request) {
++            let requested = request
++            let chosenRange = range
++            result = nil; error = nil; subject = nil
++            do {
++                let stats = try await model.studentStats(student, range: chosenRange)
++                guard !Task.isCancelled, request == requested else { return }
++                result = stats
++            } catch {
++                guard !Task.isCancelled, request == requested, !(error is CancellationError) else { return }
++                self.error = error.localizedDescription
++            }
++        }
++    }
++
++    private func counts(_ value: SiteStudentStats.Counts) -> some View {
++        VStack(alignment: .leading, spacing: 3) {
++            if let pct = value.percentage { Text("\(pct)% посещаемости").font(.subheadline.weight(.semibold)) }
++            Text("Был: \(value[.p]) · Опоздал: \(value[.l]) · Уваж.: \(value[.e])")
++            Text("Нет: \(value[.a]) · Перезачёт: \(value[.r])")
++        }
++        .font(.caption)
++        .foregroundStyle(.secondary)
++    }
++}
++
+ // MARK: - Экран
+ 
+ struct SiteAttendanceView: View {
+@@ -474,6 +707,7 @@
+     @State private var selected: String?
+     @State private var rollCallLesson: SiteLessonItem?
+     @State private var showFullJournal = false
++    @State private var statsStudent: SiteStudent?
+     @State private var draft: [String: SiteMark] = [:]
+     @State private var base: [String: SiteMark] = [:]
+     @State private var confirmUnlink = false
+@@ -538,7 +772,13 @@
+             FullAttendanceJournal(url: OtmetkiAPI.siteURL)
+                 .ignoresSafeArea()
+         }
++        .sheet(item: $statsStudent) { student in
++            SiteStudentStatsView(student: student, model: model)
++        }
+         .task { if !model.code.isEmpty && model.items == nil { await model.load(preferred: preferredDay) } }
++        .onChange(of: model.roster) { roster in
++            if let student = statsStudent, !roster.contains(where: { $0.id == student.id }) { statsStudent = nil }
++        }
+         .onChange(of: scenePhase) { phase in
+             if phase == .active && !model.code.isEmpty && rollCallLesson == nil && !showFullJournal {
+                 Task { await model.load(preferred: preferredDay) }
+@@ -618,12 +858,15 @@
+             } footer: {
+                 Text("Отметки в приложении и на сайте хранятся в одном журнале.")
+             }
++            if model.mirrorUnavailable {
++                Section { Label("Расписание недоступно. Видны пары, сохранённые в журнале.", systemImage: "calendar.badge.exclamationmark").foregroundStyle(.secondary) }
++            }
+             Section("Пары") {
+                 if model.items == nil { HStack { ProgressView(); Text("Загружаю…").foregroundStyle(.secondary) } }
+                 else if model.items?.isEmpty == true { Text("Пар не найдено. Пару можно добавить в полном журнале.").foregroundStyle(.secondary) }
+                 else if initialSlot != nil && current == nil { Text("Проверь день и подгруппу, затем выбери пару вручную.").foregroundStyle(.secondary) }
+                 ScrollView(.horizontal, showsIndicators: false) {
+-                    HStack(spacing: 8) {
++                    LazyHStack(spacing: 8) {
+                         ForEach(model.items ?? []) { x in
+                             let on = current?.key == x.key
+                             Button { pick(x) } label: {
+@@ -650,6 +893,16 @@
+             }
+             if let x = current {
+                 lessonSection(x)
++            } else if !model.roster.isEmpty {
++                Section("По студентам") {
++                    ForEach(model.roster) { student in
++                        Button { statsStudent = student } label: {
++                            Label(student.n, systemImage: "chart.bar.xaxis")
++                        }
++                        .buttonStyle(.borderless)
++                        .accessibilityHint("Посещаемость по всем предметам")
++                    }
++                }
+             }
+         }
+         .refreshable { await model.load(preferred: preferredDay) }
+@@ -780,12 +1033,22 @@
+         Section {
+             ForEach(model.roster) { st in
+                 HStack(spacing: 6) {
+-                    VStack(alignment: .leading, spacing: 1) {
+-                        Text(st.n).font(.subheadline.weight(.semibold)).lineLimit(1)
+-                        if (model.credits[st.id] ?? []).contains(x.subj) {
+-                            Text("перезачёт").font(.caption2.weight(.bold)).foregroundStyle(SiteMark.r.color)
++                    Button { statsStudent = st } label: {
++                        HStack(spacing: 4) {
++                            VStack(alignment: .leading, spacing: 1) {
++                                Text(st.n).font(.subheadline.weight(.semibold)).lineLimit(1)
++                                if (model.credits[st.id] ?? []).contains(x.subj) {
++                                    Text("перезачёт").font(.caption2.weight(.bold)).foregroundStyle(SiteMark.r.color)
++                                }
++                            }
++                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.secondary)
+                         }
++                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
++                        .contentShape(Rectangle())
+                     }
++                    .buttonStyle(.plain)
++                    .accessibilityHint("Посещаемость по всем предметам")
++                    .accessibilityIdentifier("sharedAttendance.studentStats")
+                     Spacer(minLength: 4)
+                     ForEach(SiteMark.allCases) { m in
+                         let isOn = draft[st.id] == m
+--- a/Sources/Attendance.swift
++++ b/Sources/Attendance.swift
+@@ -321,7 +321,9 @@
+     @State private var showExchange = false
+     @State private var showSite = false
+     @State private var showLocal = false
+-    @AppStorage("otmetki.code") private var linkedCode = ""
++    @AppStorage(SiteAttendanceLink.legacyKey) private var legacyLink = ""
++    @AppStorage(SiteAttendanceLink.linkedKey) private var keychainLinked = false
++    private var isSiteLinked: Bool { keychainLinked || !legacyLink.isEmpty }
+     @State private var rollCall: LessonSlot?
+     @State private var share: ShareItem?
+     @State private var copiedFrom: String?
+@@ -344,9 +346,9 @@
+ 
+     var body: some View {
+         Group {
+-            if !linkedCode.isEmpty || showSite {
++            if isSiteLinked || showSite {
+                 SiteAttendanceView(initialSlot: initial, showsDismiss: false, openLocal: {
+-                    if linkedCode.isEmpty { showSite = false } else { showLocal = true }
++                    if !isSiteLinked { showSite = false } else { showLocal = true }
+                 })
+             } else {
+                 localBody
+@@ -364,7 +366,7 @@
+     private var localBody: some View {
+         List {
+             Section {
+-                if linkedCode.isEmpty {
++                if !isSiteLinked {
+                     Button { showSite = true } label: {
+                         menuRow("Общий журнал с сайтом", "globe", .teal, nil)
+                     }

@@ -1,0 +1,300 @@
+--- a/Sources/SAFUApp.swift
++++ b/Sources/SAFUApp.swift
+@@ -7,6 +7,7 @@
+ struct SAFUApp: App {
+     /// Хранилища появляются только когда данные телефона доступны (см. LaunchGuard)
+     @StateObject private var boot = Boot()
++    @Environment(\.scenePhase) private var bootPhase
+ 
+     init() {
+         UNUserNotificationCenter.current().delegate = NotificationDelegate.shared
+@@ -24,10 +25,30 @@
+                     .environmentObject(s.attendance)
+                     .modifier(MacWindowSetup())
+             } else {
+-                // телефон ещё не разблокирован после перезагрузки — ждём, ничего не трогая
+-                Color(.systemBackground)
+-                    .ignoresSafeArea()
+-                    .onAppear { boot.startIfReady() }
++                VStack(spacing: 12) {
++                    ProgressView()
++                    Text("Открываю Арктику")
++                        .font(.headline)
++                    Text("Если iPhone только что перезапустился, разблокируй его.")
++                        .font(.footnote)
++                        .foregroundStyle(.secondary)
++                        .multilineTextAlignment(.center)
++                    if bootPhase == .active {
++                        Button("Повторить") { boot.startIfReady() }
++                    }
++                }
++                .padding()
++                .frame(maxWidth: .infinity, maxHeight: .infinity)
++                .background(Color(.systemBackground).ignoresSafeArea())
++                .task(id: bootPhase) {
++                    // Let the launch view get a frame before loading local stores.
++                    try? await Task.sleep(nanoseconds: 80_000_000)
++                    guard !Task.isCancelled else { return }
++                    boot.startIfReady()
++                }
++                .onReceive(NotificationCenter.default.publisher(for: UIApplication.protectedDataDidBecomeAvailableNotification)) { _ in
++                    boot.startIfReady()
++                }
+             }
+         }
+         // Фоновое обновление: iOS иногда будит приложение, и Live Activity
+@@ -72,7 +93,7 @@
+     static func run() async {
+         schedule()
+         // после перезагрузки телефон ещё не разблокировали — данные зашифрованы, ничего не трогаем
+-        guard LaunchGuard.dataAvailable() else { return }
++        guard await LaunchGuard.dataAvailable() else { return }
+         MailWatch.noteBackgroundRun()
+         // почта — сразу и параллельно: у фоновой задачи ~30 секунд, а раньше почта ждала конца загрузки РУЗ
+         // и часто не успевала вовсе
+@@ -98,8 +119,6 @@
+     @AppStorage("theme.seasonal") private var seasonalTheme = false
+     @AppStorage("look.pack") private var lookPack = ""
+     @State private var showSplash = true
+-    /// Главная собирается, когда анимация заставки уже отыграла: раньше они делили кадры и заставка дёргалась
+-    @State private var contentReady = false
+     /// Хранилища — простыми ссылками, без подписки. Раньше любое их изменение (синхронизация с РУЗ,
+     /// «Недавние», правка задачи) пересобирало корень приложения со всеми вкладками и окнами.
+     /// Экраны, которым нужны данные, подписаны на них сами
+@@ -153,7 +172,7 @@
+ 
+     var body: some View {
+         ZStack {
+-            if contentReady {
++            Group {
+                 TabView(selection: $tab) {
+                     ForEach(AppTab.parse(tabsRaw)) { t in
+                         tabContent(t)
+@@ -176,7 +195,7 @@
+             // даже из листов и окон
+             SiteOverlayInstaller(bottomExtra: quickPlace == "bar" ? 54 : (tab == AppTab.home.rawValue && quickPlace == "dock" ? 80 : 0),
+                                  followsBar: quickPlace == "bar",
+-                                 hidden: !contentReady || showSplash || shielded,
++                                 hidden: showSplash || shielded,
+                                  store: store,
+                                  schedule: schedule)
+                 .frame(width: 0, height: 0)
+@@ -187,6 +206,8 @@
+ 
+             if showSplash {
+                 SplashView()
++                    .allowsHitTesting(false)
++                    .accessibilityHidden(true)
+                     .transition(.opacity)
+                     .zIndex(1)
+             }
+@@ -219,6 +240,7 @@
+             Task.detached(priority: .utility) { _ = AppLock.biometryName }
+             // сначала даём нарисоваться первому экрану — остальное потом и в фоне (раньше это давало микролаги при входе)
+             try? await Task.sleep(nanoseconds: 1_600_000_000)
++            guard !Task.isCancelled else { return }
+             let snapshot = schedule.data
+             let d = UserDefaults.standard
+             let theme = d.string(forKey: "widget.theme") ?? WidgetTheme.night.rawValue
+@@ -244,6 +266,7 @@
+             await SakaiSync.autoImport(tasks)
+             // тяжёлая проверка БРС (невидимый браузер) — позже, чтобы не тормозить первые секунды
+             try? await Task.sleep(nanoseconds: 4_000_000_000)
++            guard !Task.isCancelled else { return }
+             await GradeSync.autoRun(subjects: ScheduleQuery.subjects(schedule.data))
+         }
+         .onAppear {
+@@ -440,11 +463,11 @@
+             // если открытая вкладка убрана из панели — на первую
+             let list = AppTab.parse(tabsRaw)
+             if !list.contains(where: { $0.rawValue == tab }) { tab = list.first?.rawValue ?? "home" }
+-            // сначала плавно отыгрывает заставка, потом под ней собирается главная, потом заставка уходит
+-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { contentReady = true }
+-            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+-                withAnimation(.easeOut(duration: 0.45)) { showSplash = false }
+-            }
++        }
++        .task {
++            try? await Task.sleep(nanoseconds: 450_000_000)
++            guard !Task.isCancelled else { return }
++            withAnimation(.easeOut(duration: 0.22)) { showSplash = false }
+         }
+     }
+ 
+--- a/Sources/LaunchGuard.swift
++++ b/Sources/LaunchGuard.swift
+@@ -16,15 +16,22 @@
+     }
+ 
+     /// Можно ли сейчас читать и писать данные приложения
++    @MainActor
+     static func dataAvailable() -> Bool {
+         let fm = FileManager.default
+         let url = marker
+-        if !fm.fileExists(atPath: url.path) {
+-            try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+-            try? Data("ok".utf8).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
++        if (try? Data(contentsOf: url)) != nil { return true }
++        // fileExists can also return false when the phone is still locked.
++        // Never bootstrap empty stores based on that result alone.
++        guard UIApplication.shared.isProtectedDataAvailable,
++              !fm.fileExists(atPath: url.path) else { return false }
++        do {
++            try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
++            try Data("ok".utf8).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+             return true
++        } catch {
++            return false
+         }
+-        return (try? Data(contentsOf: url)) != nil
+     }
+ }
+ 
+@@ -38,31 +45,15 @@
+     }
+ 
+     @Published private(set) var stores: Stores?
+-    private var observers: [NSObjectProtocol] = []
+-
+-    init() {
+-        if LaunchGuard.dataAvailable() {
+-            start()
+-        } else {
+-            // ждём первой разблокировки
+-            for name in [UIApplication.protectedDataDidBecomeAvailableNotification,
+-                         UIApplication.didBecomeActiveNotification,
+-                         UIApplication.willEnterForegroundNotification] {
+-                observers.append(NotificationCenter.default.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+-                    self?.startIfReady()
+-                })
+-            }
+-        }
+-    }
+ 
++    @MainActor
+     func startIfReady() {
+         guard stores == nil, LaunchGuard.dataAvailable() else { return }
+         start()
+     }
+ 
++    @MainActor
+     private func start() {
+-        for o in observers { NotificationCenter.default.removeObserver(o) }
+-        observers = []
+         RegistrationBackup.restoreIfNeeded()
+         FirstLook.applyIfNew()
+         ThemeChrome.apply()   // панели темы — до первого экрана
+@@ -108,9 +99,10 @@
+     /// Настройки пропали, а копия есть — возвращаем регистрацию
+     static func restoreIfNeeded() {
+         let d = UserDefaults.standard
+-        let stored = SharedSchedule.load()
+-        guard !d.bool(forKey: "onboarded"), !(stored.usesRuz || !stored.lessons.isEmpty),
++        guard !d.bool(forKey: "onboarded"),
+               let raw = Keychain.get(key), let p = try? JSONDecoder().decode(Payload.self, from: raw) else { return }
++        let stored = SharedSchedule.load()
++        guard !(stored.usesRuz || !stored.lessons.isEmpty) else { return }
+         for (k, v) in p.defaults {
+             switch k {
+             case "onboarded", "commute.enabled": d.set(v == "1" || v == "true", forKey: k)
+--- a/Sources/ScheduleStore.swift
++++ b/Sources/ScheduleStore.swift
+@@ -19,10 +19,8 @@
+         let work = DispatchWorkItem {
+             SharedSchedule.save(snapshot)
+             RuzArchive.save(snapshot)            // прошлые пары — ещё и в отдельный файл-архив
+-            DispatchQueue.main.async {
+-                WidgetBridge.publish(snapshot)          // виджету — группа и пары (App Groups после переподписи не работают)
+-                WidgetCenter.shared.reloadAllTimelines()
+-            }
++            WidgetBridge.publish(snapshot)
++            WidgetCenter.shared.reloadAllTimelines()
+         }
+         persistWork = work
+         ScheduleStore.persistQueue.asyncAfter(deadline: .now() + 0.4, execute: work)
+@@ -78,16 +76,19 @@
+         }
+         snapshotCurrentWeek()
+         // память прошлых недель: если в основном хранилище чего-то не хватает — достаём из архива
+-        var restored = data
+-        if restored.usesRuz, restored.restorePast(RuzArchive.load(for: restored)) > 0 {
+-            data = restored
+-        }
+-        // запись на диск — в фоне: раньше всё расписание кодировалось и писалось дважды
+-        // прямо при запуске, ещё до первого кадра
+         let snapshot = data
+-        ScheduleStore.persistQueue.async {
+-            SharedSchedule.save(snapshot)
+-            RuzArchive.save(snapshot)
++        ScheduleStore.persistQueue.async { [weak self] in
++            let archived = snapshot.usesRuz ? RuzArchive.load(for: snapshot) : []
++            DispatchQueue.main.async { [weak self] in
++                guard let self, self.data.usesRuz == snapshot.usesRuz,
++                      self.data.ruzGroupNumber == snapshot.ruzGroupNumber,
++                      self.data.ruzInstitution == snapshot.ruzInstitution,
++                      self.data.ruzGroupID == snapshot.ruzGroupID else { return }
++                // Restore into the current schedule, not the snapshot taken before a refresh.
++                var current = self.data
++                if current.restorePast(archived) > 0 { self.data = current }
++                else { self.schedulePersist() }
++            }
+         }
+     }
+ 
+--- a/Sources/ScheduleView.swift
++++ b/Sources/ScheduleView.swift
+@@ -253,6 +253,7 @@
+     // MARK: body
+ 
+     var body: some View {
++        let subgroupRows = ScheduleEngine.subgroupRows(on: selectedDate, data: schedule.data)
+         ZStack {
+             AmbientBackground()
+ 
+@@ -262,7 +263,7 @@
+                     ScreenHeader(caption: weekCaption, title: "Пары") {
+                         HStack(spacing: 10) {
+                             if schedule.isConfigured { shareMenu }
+-                            menu
++                            menu(subgroupRows)
+                         }
+                     }
+ 
+@@ -309,8 +310,8 @@
+                         // старый и новый день — друг на друге: в общей колонке на время смены они вставали
+                         // один под другим, и всё ниже (звонки) прыгало вниз и обратно — это и было похоже на рывок
+                         ZStack(alignment: .top) {
+-                            dayContent
+-                                .id("\(weekOffset)-\(day)-\(schedule.data.ruzEvents.count)")
++                            dayContent(subgroupRows)
++                                .id("\(weekOffset)-\(day)")
+                                 .transition(.asymmetric(
+                                     insertion: .move(edge: forward ? .trailing : .leading).combined(with: .opacity),
+                                     removal: .opacity))
+@@ -420,7 +421,7 @@
+         share = ShareItem(items: [ScheduleShare.text(span, data: schedule.data)])
+     }
+ 
+-    private var menu: some View {
++    private func menu(_ subgroupRows: [SubgroupRow]) -> some View {
+         Menu {
+             if schedule.data.usesRuz {
+                 Button { Task { await schedule.sync(force: true) } } label: {
+@@ -444,7 +445,6 @@
+             Button { tool = .map } label: { Label("Карта корпусов", systemImage: "map") }
+             Button { showChanges = true } label: { Label("Журнал изменений", systemImage: "clock.arrow.circlepath") }
+             Menu { shareItems } label: { Label("Отправить ребятам", systemImage: "paperplane") }
+-            let subgroupRows = ScheduleEngine.subgroupRows(on: selectedDate, data: schedule.data)
+             if subgroupRows.contains(where: { !$0.choices.isEmpty }) {
+                 subgroupMenu(subgroupRows)
+             }
+@@ -629,8 +629,7 @@
+ 
+     // MARK: пары дня
+ 
+-    @ViewBuilder private var dayContent: some View {
+-        let allRows = ScheduleEngine.subgroupRows(on: selectedDate, data: schedule.data)
++    @ViewBuilder private func dayContent(_ allRows: [SubgroupRow]) -> some View {
+         subgroupDayContent(Subgroups.scheduleBlocks(allRows, mode: schedule.data.subgroupMode),
+                            hasUnfilteredRows: !allRows.isEmpty)
+     }

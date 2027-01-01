@@ -1,0 +1,99 @@
+--- a/Sources/ScheduleView.swift
++++ b/Sources/ScheduleView.swift
+@@ -102,6 +102,23 @@
+ 
+ // MARK: - Экран расписания
+ 
++// BEGIN FIRST PAIR CAPTION
++enum FirstPairCaption {
++    static func label(pair: Int?, time: String) -> String {
++        switch pair {
++        case 1: return "Сегодня к первой паре"
++        case 2: return "Сегодня ко второй паре"
++        case 3: return "Сегодня к третьей паре"
++        case 4: return "Сегодня к четвёртой паре"
++        case 5: return "Сегодня к пятой паре"
++        case 6: return "Сегодня к шестой паре"
++        case 7: return "Сегодня к седьмой паре"
++        default: return "Первая пара сегодня в \(time)"
++        }
++    }
++}
++// END FIRST PAIR CAPTION
++
+ struct ScheduleView: View {
+     @EnvironmentObject private var schedule: ScheduleStore
+     @EnvironmentObject private var tasks: TaskStore
+@@ -576,6 +593,33 @@
+         !ScheduleEngine.slots(on: date(for: d, offset: weekOffset), data: schedule.data).isEmpty
+     }
+ 
++    private func firstPairBadge(_ slot: LessonSlot) -> some View {
++        let start = Fmt.formatter("H:mm").string(from: slot.start)
++        let text = FirstPairCaption.label(pair: slot.displayPair, time: start)
++        return HStack(spacing: 7) {
++            Image(systemName: "clock")
++                .foregroundStyle(Color.brand)
++                .accessibilityHidden(true)
++            Text(text)
++                .foregroundStyle(.primary)
++                .fixedSize(horizontal: false, vertical: true)
++            if let pair = slot.displayPair, (1...7).contains(pair) {
++                Text(start)
++                    .monospacedDigit()
++                    .foregroundStyle(.secondary)
++                    .accessibilityHidden(true)
++            }
++        }
++        .font(.subheadline.weight(.semibold))
++        .padding(.horizontal, 12)
++        .padding(.vertical, 7)
++        .background(Color.brand.opacity(0.13), in: Capsule())
++        .frame(maxWidth: .infinity, alignment: .leading)
++        .accessibilityElement(children: .ignore)
++        .accessibilityLabel(slot.displayPair == nil ? text : "\(text), в \(start)")
++        .accessibilityIdentifier("schedule.firstPairToday")
++    }
++
+     // MARK: пары дня
+ 
+     @ViewBuilder private var dayContent: some View {
+@@ -587,6 +631,10 @@
+                        text: emptyText)
+         } else {
+             VStack(spacing: 10) {
++                if Calendar.current.isDateInToday(selectedDate),
++                   let first = slots.min(by: { $0.start < $1.start }) {
++                    firstPairBadge(first)
++                }
+                 if !schedule.data.usesRuz && schedule.data.isArchived(selectedDate) {
+                     Label("Расписание из архива: так было на этой неделе", systemImage: "clock.arrow.circlepath")
+                         .font(.caption.weight(.semibold))
+--- a/Sources/Developer.swift
++++ b/Sources/Developer.swift
+@@ -22,6 +22,12 @@
+     var id: String { version }
+ 
+     static let all: [ChangelogEntry] = [
++        ChangelogEntry(version: "20.14", items: [
++            "В «Парах» видно, к какой паре сегодня приходить и во сколько она начинается.",
++            "В общем журнале «Отметки» вернулись карточки с четырьмя свайпами и отменой. Список и карточки редактируют один черновик.",
++            "Оформление по СТО открывается прямо в Арктике: используется движок Айсберга, а документ обрабатывается на телефоне.",
++            "«Мои продукты»: отдельные кнопки для СТО и титульника и компактная сетка остальных сервисов.",
++        ]),
+         ChangelogEntry(version: "20.13", items: [
+             "Расписание показывает настоящий номер пары, даже если день начинается со второй или третьей.",
+             "Приложение и сайт «Отметки» открывают общий журнал посещаемости для подключённых групп.",
+--- a/project.yml
++++ b/project.yml
+@@ -14,8 +14,8 @@
+ settings:
+   base:
+     SWIFT_VERSION: "5.0"
+-    MARKETING_VERSION: "20.13"
+-    CURRENT_PROJECT_VERSION: "163"
++    MARKETING_VERSION: "20.14"
++    CURRENT_PROJECT_VERSION: "164"
+     TARGETED_DEVICE_FAMILY: "1"
+     # скорость и размер: весь модуль оптимизируется целиком, неиспользуемый код вырезается
+     SWIFT_COMPILATION_MODE: wholemodule

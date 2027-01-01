@@ -1,0 +1,506 @@
+--- a/Sources/STOStudioView.swift
++++ b/Sources/STOStudioView.swift
+@@ -1,61 +1,432 @@
+ import SwiftUI
++import UniformTypeIdentifiers
++import UIKit
+ import WebKit
+ 
+-/// The same browser-side formatter as the public site, in an isolated reader for Арктика.
++/// Native controls over the same client-side formatter. The browser surface is
++/// only shown when the user explicitly asks for advanced options or print.
++@MainActor
+ struct STOStudioView: View {
++    @StateObject private var studio = STONativeSession()
+     @State private var loading = true
+     @State private var issue: String?
+     @State private var lastFile: URL?
+     @State private var retry = 0
++    @State private var importer = false
++    @State private var advanced = false
++    @State private var quickLook = false
+ 
+     var body: some View {
+-        VStack(spacing: 0) {
+-            HStack(spacing: 9) {
+-                Image(systemName: "doc.badge.gearshape")
+-                    .foregroundStyle(Color.brand)
+-                    .accessibilityHidden(true)
+-                Text("Айсберг в Арктике · СТО САФУ")
+-                    .font(.subheadline.weight(.semibold))
+-                Spacer(minLength: 0)
+-            }
+-            .padding(.horizontal, 16)
+-            .padding(.vertical, 11)
+-            .background(.bar)
+-            if loading { ProgressView().progressViewStyle(.linear).accessibilityLabel("Открывается оформление") }
+-            if let issue {
+-                HStack(spacing: 10) {
+-                    Text(issue).font(.footnote)
+-                    Spacer(minLength: 0)
+-                    Button("Повторить") { retry += 1 }
+-                        .font(.footnote.weight(.semibold))
++        ZStack {
++            STOFormatterWeb(retry: retry, loading: $loading, issue: $issue, lastFile: $lastFile, studio: studio)
++                .opacity(advanced ? 1 : 0.01)
++                .allowsHitTesting(advanced)
++                .accessibilityHidden(!advanced)
++            if !advanced { nativeSurface }
++        }
++        .navigationTitle(advanced ? "Расширенное оформление" : "Айсберг")
++        .navigationBarTitleDisplayMode(.inline)
++        .toolbar {
++            ToolbarItem(placement: .primaryAction) {
++                if advanced {
++                    Button("К Айсбергу") {
++                        advanced = false
++                        Task { await studio.refresh() }
++                    }
++                } else {
++                    Menu {
++                        Button { advanced = true } label: { Label("Расширенные настройки и PDF", systemImage: "slider.horizontal.3") }
++                        Link(destination: STOFormatterWeb.start) { Label("Открыть сайт Айсберга", systemImage: "safari") }
++                        Button { reload() } label: { Label("Перезагрузить движок", systemImage: "arrow.clockwise") }
++                    } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("Действия Айсберга") }
+                 }
+-                .padding(12)
+-                .background(Color.orange.opacity(0.10))
+             }
+-            STOFormatterWeb(retry: retry, loading: $loading, issue: $issue, lastFile: $lastFile)
++        }
++        .fileImporter(isPresented: $importer, allowedContentTypes: [.pdf, .init(filenameExtension: "docx") ?? .item]) { result in
++            switch result {
++            case .success(let url):
++                lastFile = nil
++                Task { await studio.pick(url) }
++            case .failure:
++                studio.message = "Не удалось открыть выбранный файл."
++            }
++        }
++        .sheet(isPresented: $quickLook) {
+             if let lastFile {
+-                HStack(spacing: 10) {
+-                    Label("Сохранено в «Файлы» → «Загрузки»", systemImage: "checkmark.circle.fill")
+-                        .font(.footnote)
+-                        .foregroundStyle(.secondary)
+-                        .frame(maxWidth: .infinity, alignment: .leading)
+-                    ShareLink(item: lastFile) { Label("Поделиться", systemImage: "square.and.arrow.up").labelStyle(.iconOnly) }
++                NavigationStack {
++                    QuickLookController(url: lastFile)
++                        .navigationTitle("Готовый документ")
++                        .navigationBarTitleDisplayMode(.inline)
++                        .toolbar {
++                            ToolbarItem(placement: .cancellationAction) { Button("Готово") { quickLook = false } }
++                            ToolbarItem(placement: .primaryAction) { ShareLink(item: lastFile) }
++                        }
+                 }
+-                .padding(.horizontal, 16).padding(.vertical, 10)
+-                .background(.bar)
+             }
+         }
+-        .navigationTitle("Оформление по СТО")
+-        .navigationBarTitleDisplayMode(.inline)
+-        .toolbar {
+-            ToolbarItem(placement: .primaryAction) {
+-                Menu {
+-                    Link(destination: STOFormatterWeb.start) { Label("Открыть в браузере", systemImage: "safari") }
+-                    Button { retry += 1 } label: { Label("Перезагрузить", systemImage: "arrow.clockwise") }
+-                } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("Действия СТО") }
++    }
++
++    private var nativeSurface: some View {
++        ScrollView {
++            VStack(alignment: .leading, spacing: 16) {
++                VStack(alignment: .leading, spacing: 8) {
++                    Image(systemName: "doc.text.magnifyingglass")
++                        .font(.system(size: 32, weight: .semibold)).foregroundStyle(Color.brand)
++                        .accessibilityHidden(true)
++                    Text("Оформление по СТО").font(.title2.bold())
++                    Text("Подготовь работу по правилам САФУ. Документ обрабатывается на iPhone.")
++                        .font(.subheadline).foregroundStyle(.secondary)
++                }
++                VStack(alignment: .leading, spacing: 12) {
++                    Button { importer = true } label: {
++                        Label(studio.name.isEmpty ? "Выбрать документ" : "Выбрать другой документ", systemImage: "doc.badge.plus")
++                            .frame(maxWidth: .infinity, alignment: .leading)
++                    }
++                    .buttonStyle(.bordered)
++                    .disabled(loading || !studio.ready || studio.busy)
++                    .accessibilityIdentifier("iceberg.pick")
++                    if studio.name.isEmpty {
++                        Text("DOCX или PDF").font(.caption).foregroundStyle(.secondary)
++                    } else {
++                        Label(studio.name, systemImage: "doc.text")
++                            .font(.subheadline).lineLimit(2)
++                        Picker("Вид работы", selection: $studio.kind) {
++                            ForEach(studio.kinds) { item in Text(item.title).tag(item.id) }
++                        }
++                        .pickerStyle(.menu)
++                        .disabled(studio.busy)
++                        Button {
++                            lastFile = nil
++                            Task { await studio.format() }
++                        } label: {
++                            Label("Оформить", systemImage: "checkmark.seal")
++                                .frame(maxWidth: .infinity)
++                        }
++                        .buttonStyle(.borderedProminent)
++                        .tint(Color.brand)
++                        .disabled(studio.kind.isEmpty || studio.busy)
++                        .accessibilityIdentifier("iceberg.format")
++                    }
++                    if loading || studio.busy {
++                        ProgressView(studio.busy ? studio.progress : "Загружаю движок Айсберга")
++                            .font(.caption)
++                    }
++                    if let message = studio.message ?? issue {
++                        Text(message).font(.footnote).foregroundStyle(.secondary)
++                        if !studio.ready && !loading { Button("Повторить") { reload() } }
++                    }
++                }
++                .padding(14).glass(18)
++                if studio.hasResult {
++                    VStack(alignment: .leading, spacing: 12) {
++                        Label("Работа оформлена", systemImage: "checkmark.circle.fill").font(.headline)
++                        if !studio.previewText.isEmpty {
++                            DisclosureGroup("Текстовый предпросмотр") {
++                                Text(studio.previewText).font(.footnote).textSelection(.enabled).padding(.top, 8)
++                            }
++                        }
++                        if let lastFile {
++                            Button { quickLook = true } label: { Label("Предпросмотр DOCX", systemImage: "eye") }
++                                .accessibilityIdentifier("iceberg.preview")
++                            ShareLink(item: lastFile) {
++                                Label("Поделиться DOCX", systemImage: "square.and.arrow.up")
++                            }
++                            Text("Файл сохранён в «Файлы» → «Загрузки».").font(.caption).foregroundStyle(.secondary)
++                        } else {
++                            Button {
++                                Task {
++                                    switch await studio.save() {
++                                    case .saved(let url): lastFile = url
++                                    case .advanced: advanced = true
++                                    case .failed: break
++                                    }
++                                }
++                            } label: {
++                                Label("Сохранить DOCX", systemImage: "arrow.down.doc")
++                                    .frame(maxWidth: .infinity)
++                            }
++                            .buttonStyle(.bordered)
++                            .disabled(studio.busy)
++                            .accessibilityIdentifier("iceberg.save")
++                        }
++                        Button { advanced = true } label: {
++                            Label("Верстка, PDF и печать", systemImage: "printer")
++                        }
++                    }
++                    .padding(14).glass(18)
++                }
++                if !studio.hasResult {
++                    Button { advanced = true } label: {
++                        Label("Титульный лист и дополнительные настройки", systemImage: "slider.horizontal.3")
++                    }
++                    .disabled(loading || studio.busy)
++                    .font(.footnote)
++                }
++            }
++            .padding(20)
++        }
++        .background(Color(.systemGroupedBackground))
++    }
++
++    private func reload() {
++        studio.reset()
++        lastFile = nil
++        retry += 1
++    }
++}
++
++@MainActor
++private final class STONativeSession: ObservableObject {
++    struct Kind: Identifiable {
++        let id: String
++        let title: String
++    }
++
++    @Published var ready = false
++    @Published var busy = false
++    @Published var progress = ""
++    @Published var message: String?
++    @Published var name = ""
++    @Published var kind = ""
++    @Published var kinds: [Kind] = []
++    @Published var previewText = ""
++    @Published var hasResult = false
++    weak var web: WKWebView?
++    private var generation = UUID()
++    private static let cap = 24 * 1024 * 1024
++
++    func reset() {
++        generation = UUID()
++        ready = false; busy = false; message = nil
++        name = ""; kind = ""; kinds = []; previewText = ""; hasResult = false
++    }
++
++    private func run(_ body: String, arguments: [String: Any] = [:]) async throws -> Any {
++        guard let web, let url = web.url, STOFormatterWeb.page(url) else {
++            throw CocoaError(.fileReadNoPermission)
++        }
++        return try await withCheckedThrowingContinuation { (reply: CheckedContinuation<Any, Error>) in
++            web.callAsyncJavaScript(
++                "if (location.origin !== 'https://arktika-app.ru' || !/^\\/antiplagiat\\/(?:index\\.html)?$/.test(location.pathname)) throw Error('origin');\n" + body,
++                arguments: arguments, in: nil, in: .page,
++                completionHandler: { reply.resume(with: $0) }
++            )
++        }
++    }
++
++    func attach(_ web: WKWebView) {
++        self.web = web
++        let token = generation
++        Task {
++            let probe = try? await run("return typeof stoPick === 'function' && typeof stoRun === 'function' && typeof setKind === 'function' && typeof payLocked === 'function';")
++            guard generation == token else { return }
++            ready = probe as? Bool == true
++            if !ready { message = "Движок не готов. Перезагрузи Айсберг или открой расширенный режим." }
++        }
++    }
++
++    func pick(_ url: URL) async {
++        guard ready, !busy else { return }
++        busy = true; progress = "Читаю документ…"; message = nil
++        name = ""; kind = ""; kinds = []; previewText = ""; hasResult = false
++        let token = generation
++        defer { if token == generation { busy = false } }
++        let ext = url.pathExtension.lowercased()
++        guard ["docx", "pdf"].contains(ext) else { message = "Выбери файл DOCX или PDF."; return }
++        let access = url.startAccessingSecurityScopedResource()
++        defer { if access { url.stopAccessingSecurityScopedResource() } }
++        do {
++            let vals = try url.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey])
++            guard vals.isRegularFile == true, let size = vals.fileSize, size > 0 else {
++                message = "Документ пустой или недоступен."; return
++            }
++            guard size <= Self.cap else { message = "Здесь доступны файлы до 24 МБ. Для больших файлов используй сайт."; return }
++            let file = try FileHandle(forReadingFrom: url)
++            defer { try? file.close() }
++            _ = try await run("window.__arktikaSTOChunks = []; return true;")
++            var n = 0
++            let magic: [UInt8] = ext == "pdf" ? [37, 80, 68, 70] : [80, 75, 3, 4]
++            while let chunk = try file.read(upToCount: 384 * 1024), !chunk.isEmpty {
++                if n == 0 && !chunk.starts(with: magic) { throw CocoaError(.fileReadCorruptFile) }
++                n += chunk.count
++                guard n <= Self.cap, generation == token else { throw CocoaError(.fileReadTooLarge) }
++                _ = try await run("""
++                    if (!Array.isArray(window.__arktikaSTOChunks) || window.__arktikaSTOChunks.length >= 64) throw Error('limit');
++                    const raw = atob(chunk);
++                    window.__arktikaSTOChunks.push(Uint8Array.from(raw, c => c.charCodeAt(0)));
++                    return true;
++                    """, arguments: ["chunk": chunk.base64EncodedString()])
++            }
++            guard n > 0, generation == token else { throw CocoaError(.fileReadCorruptFile) }
++            let source = String(url.lastPathComponent.prefix(140))
++            let result = try await run("""
++                const chunks = window.__arktikaSTOChunks;
++                delete window.__arktikaSTOChunks;
++                const f = new File(chunks, name, {type: mime});
++                if (!await stoPick(f)) return {error: document.getElementById('stoErr').textContent};
++                try { await STO.titleP; } catch (_) {}
++                return {selected: STO.kind, ready: STO.kindReady,
++                        options: Object.entries(WorkKinds.KINDS).map(([id,k]) => ({id, title:k.name}))};
++                """, arguments: ["name": source, "mime": ext == "pdf" ? "application/pdf" : "application/vnd.openxmlformats-officedocument.wordprocessingml.document"])
++            guard generation == token else { return }
++            let fields = result as? [String: Any]
++            guard fields?["ready"] as? Bool == true,
++                  let selected = fields?["selected"] as? String,
++                  let options = fields?["options"] as? [[String: String]] else {
++                message = fields?["error"] as? String ?? "Не удалось распознать документ."
++                return
++            }
++            kinds = options.compactMap { row in
++                guard let id = row["id"], let title = row["title"] else { return nil }
++                return Kind(id: id, title: title)
++            }
++            kind = selected
++            name = source
++        } catch {
++            if generation == token {
++                _ = try? await run("delete window.__arktikaSTOChunks; return true;")
++                message = "Не удалось прочитать документ. Проверь файл и попробуй снова."
++            }
++        }
++    }
++
++    func format() async {
++        guard ready, !busy, kinds.contains(where: { $0.id == kind }) else { return }
++        busy = true; progress = "Оформляю по СТО…"; message = nil
++        previewText = ""; hasResult = false
++        let token = generation
++        defer { if token == generation { busy = false } }
++        do {
++            let result = try await run(STONativeScript.format, arguments: ["kind": kind])
++            guard generation == token else { return }
++            let r = result as? [String: Any]
++            hasResult = r?["ok"] as? Bool == true
++            previewText = r?["text"] as? String ?? ""
++            if !hasResult { message = r?["error"] as? String ?? "Не удалось оформить документ." }
++        } catch {
++            if generation == token { message = "Не удалось завершить оформление. Попробуй ещё раз." }
++        }
++    }
++
++    enum Export {
++        case saved(URL), advanced, failed
++    }
++
++    func save() async -> Export {
++        guard ready, !busy, hasResult else { return .failed }
++        busy = true; progress = "Сохраняю DOCX…"; message = nil
++        let token = generation
++        defer { if token == generation { busy = false } }
++        do {
++            // Use the site's entitlement check. A paid/credit export must go through its original UI.
++            let value = try await run(STONativeScript.exportInfo)
++            guard let meta = value as? [String: Any] else { throw CocoaError(.fileReadCorruptFile) }
++            if meta["locked"] as? Bool == true { return .advanced }
++            guard let size = meta["size"] as? Int, size > 0, size <= 48 * 1024 * 1024,
++                  let raw = meta["name"] as? String else { throw CocoaError(.fileReadTooLarge) }
++            let stem = FileService.sanitize((raw as NSString).deletingPathExtension)
++                .trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: ".")))
++            let fileName = String((stem.isEmpty ? "Работа (СТО САФУ)" : stem).prefix(108)) + ".docx"
++            let dir = FileService.root.appendingPathComponent("Загрузки", isDirectory: true)
++            let manager = FileManager.default
++            try manager.createDirectory(at: dir, withIntermediateDirectories: true)
++            let temp = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString)
++            defer { try? manager.removeItem(at: temp) }
++            guard manager.createFile(atPath: temp.path, contents: nil) else { throw CocoaError(.fileWriteUnknown) }
++            let handle = try FileHandle(forWritingTo: temp)
++            defer { try? handle.close() }
++            for start in stride(from: 0, to: size, by: 384 * 1024) {
++                guard token == generation else { return .failed }
++                let length = min(384 * 1024, size - start)
++                let value = try await run(STONativeScript.exportChunk, arguments: ["start": start, "length": length])
++                guard let base64 = value as? String, let data = Data(base64Encoded: base64), data.count == length else {
++                    throw CocoaError(.fileReadCorruptFile)
++                }
++                if start == 0 && !data.starts(with: [UInt8(80), 75, 3, 4]) { throw CocoaError(.fileReadCorruptFile) }
++                try handle.write(contentsOf: data)
+             }
++            guard token == generation else { return .failed }
++            try handle.close()
++            let target = FileService.uniqueURL(in: dir, name: fileName)
++            try manager.moveItem(at: temp, to: target)
++            WebDownloads.shared.add(target, source: STOFormatterWeb.start)
++            Haptics.success()
++            return .saved(target)
++        } catch {
++            if token == generation {
++                message = "Не удалось сохранить DOCX. Попробуй снова или открой расширенный режим."
++            }
++            return .failed
+         }
+     }
++
++    func refresh() async {
++        guard ready, !busy else { return }
++        let result = try? await run("""
++            return {name: (STO.source || STO.file)?.name || '', kind: STO.kind || '',
++                    ready: STO.kindReady, result: !!STO.last,
++                    options: Object.entries(WorkKinds.KINDS).map(([id,k]) => ({id, title:k.name}))};
++            """)
++        guard let r = result as? [String: Any] else { return }
++        name = r["name"] as? String ?? ""
++        kind = r["kind"] as? String ?? ""
++        hasResult = r["result"] as? Bool == true
++        previewText = ""
++        if let options = r["options"] as? [[String: String]] {
++            kinds = options.compactMap { row in
++                guard let id = row["id"], let title = row["title"] else { return nil }
++                return Kind(id: id, title: title)
++            }
++        }
++    }
++}
++
++private enum STONativeScript {
++    static let exportInfo = #"""
++    const f = STO.source || STO.file;
++    if (!STO.last || !f) return {};
++    if (payLocked('format', f)) return {locked:true};
++    const link = document.getElementById('stoDl');
++    return {locked:false, size:STO.last.blob.size, name:link?.download || 'Работа.docx'};
++    """#
++    static let exportChunk = #"""
++    const f = STO.source || STO.file;
++    if (!STO.last || !f || payLocked('format', f)) throw Error('export');
++    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(length) ||
++        start < 0 || length < 1 || length > 393216 || start + length > STO.last.blob.size) throw Error('range');
++    const bytes = new Uint8Array(await STO.last.blob.slice(start, start + length).arrayBuffer());
++    let result = '';
++    for (let i=0; i<bytes.length; i+=8192) result += String.fromCharCode(...bytes.subarray(i,i+8192));
++    return btoa(result);
++    """#
++
++    static let format = #"""
++    const ring = document.getElementById('stoRing');
++    if (ring) { ring.checked = false; ring.disabled = true; }
++    if (!STO.file || !STO.kindReady || !Object.hasOwn(WorkKinds.KINDS, kind)) return {ok:false};
++    setKind(kind);
++    await stoRun();
++    if (!STO.last || !document.getElementById('stoDl')) {
++        return {ok:false,error:document.getElementById('stoErr').textContent};
++    }
++    let text = '';
++    try {
++        const [part] = await Formatter.unzip(await STO.last.blob.arrayBuffer(), 'word/document.xml');
++        if (part && part.data.byteLength <= 16 * 1024 * 1024) {
++            const w = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
++            const xml = new DOMParser().parseFromString(new TextDecoder().decode(part.data), 'application/xml');
++            for (const p of xml.getElementsByTagNameNS(w,'p')) {
++                if (text.length >= 8000) break;
++                for (const t of p.getElementsByTagNameNS(w,'t')) {
++                    text += t.textContent.slice(0, 8000 - text.length);
++                    if (text.length >= 8000) break;
++                }
++                text += '\n';
++            }
++        }
++    } catch (_) {}
++    return {ok:true,text:text.trim()};
++    """#
+ }
+ 
+ private struct STOFormatterWeb: UIViewRepresentable {
+@@ -67,6 +438,7 @@
+     @Binding var loading: Bool
+     @Binding var issue: String?
+     @Binding var lastFile: URL?
++    let studio: STONativeSession
+ 
+     func makeCoordinator() -> Coordinator { Coordinator(owner: self) }
+ 
+@@ -105,7 +477,7 @@
+     }
+ 
+     static func page(_ url: URL) -> Bool {
+-        trusted(url) && ["/antiplagiat", "/antiplagiat/", "/antiplagiat/index.html"].contains(url.path)
++        trusted(url) && ["/antiplagiat/", "/antiplagiat/index.html"].contains(url.path)
+     }
+ 
+     static func trustedBlob(_ url: URL) -> Bool {
+@@ -172,12 +544,14 @@
+ 
+         func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) {
+             owner.loading = false
++            owner.studio.attach(web)
+         }
+ 
+         func webView(_ web: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
+         func webView(_ web: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
+         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+             owner.loading = false
++            owner.studio.reset()
+             owner.issue = "iPhone выгрузил страницу. Открой её снова и выбери файл."
+         }
+ 

@@ -1,0 +1,146 @@
+--- a/Sources/SAFUApp.swift
++++ b/Sources/SAFUApp.swift
+@@ -1,4 +1,6 @@
+ import SwiftUI
++import UIKit
++import QuartzCore
+ import UserNotifications
+ import BackgroundTasks
+ import WidgetKit
+@@ -66,7 +68,7 @@
+                 if !reduceMotion {
+                     // A fast cold launch otherwise removes the view before the
+                     // logo has visibly moved. Count from the actual presentation.
+-                    let remaining = 0.45 - Date().timeIntervalSince(splashVisibleAt)
++                    let remaining = SplashMotion.duration - max(0, Date().timeIntervalSince(splashVisibleAt))
+                     if remaining > 0 {
+                         try? await Task.sleep(nanoseconds: UInt64(remaining * 1_000_000_000))
+                     }
+@@ -547,6 +549,84 @@
+     }
+ }
+ 
++// Пусть поворот идёт на стороне Core Animation, пока главный поток собирает вкладки.
++// Один поворот, без повторного старта при обновлениях SwiftUI и разблокировке.
++private enum SplashMotion {
++    static let duration: CFTimeInterval = 0.45
++
++    static func entrance() -> CAAnimationGroup {
++        let turn = CABasicAnimation(keyPath: "transform.rotation.z")
++        turn.fromValue = -2 * Double.pi / 3
++        turn.toValue = 0.0
++        turn.duration = duration
++        turn.timingFunction = CAMediaTimingFunction(controlPoints: 0.20, 0.12, 0.38, 1)
++
++        // Пружина только в масштабе: снежинка не откатывается назад в конце.
++        let pop = CAKeyframeAnimation(keyPath: "transform.scale")
++        pop.values = [0.4, 1.05, 1.0]
++        pop.keyTimes = [0, 0.68, 1]
++        pop.timingFunctions = [CAMediaTimingFunction(name: .easeOut), CAMediaTimingFunction(name: .easeInEaseOut)]
++        pop.duration = duration
++
++        let motion = CAAnimationGroup()
++        motion.animations = [turn, pop]
++        motion.duration = duration
++        return motion
++    }
++}
++
++private struct SplashSnowflake: UIViewRepresentable {
++    let reduceMotion: Bool
++
++    func makeUIView(context: Context) -> Mark { Mark(frame: .zero) }
++
++    func updateUIView(_ mark: Mark, context: Context) {
++        let colors = [Color.brand, Color.brand2].map { UIColor($0).resolvedColor(with: mark.traitCollection).cgColor }
++        (mark.layer as? CAGradientLayer)?.colors = colors
++        if reduceMotion { mark.finish() }
++    }
++
++    final class Mark: UIView {
++        private let glyph = UIImageView(image: UIImage(systemName: "snowflake",
++            withConfiguration: UIImage.SymbolConfiguration(pointSize: 72, weight: .semibold)))
++        private let motionKey = "launch.snowflake"
++        private var played = false
++
++        override class var layerClass: AnyClass { CAGradientLayer.self }
++        override var intrinsicContentSize: CGSize { glyph.intrinsicContentSize }
++
++        override init(frame: CGRect) {
++            super.init(frame: frame)
++            mask = glyph
++            (layer as? CAGradientLayer)?.startPoint = .zero
++            (layer as? CAGradientLayer)?.endPoint = CGPoint(x: 1, y: 1)
++        }
++
++        required init?(coder: NSCoder) { return nil }
++
++        override func layoutSubviews() {
++            super.layoutSubviews()
++            glyph.frame = bounds
++        }
++
++        override func didMoveToWindow() {
++            super.didMoveToWindow()
++            guard window != nil else {
++                layer.removeAnimation(forKey: motionKey)
++                return
++            }
++            guard !played, !UIAccessibility.isReduceMotionEnabled else { return }
++            played = true
++            layer.add(SplashMotion.entrance(), forKey: motionKey)
++        }
++
++        func finish() {
++            played = true
++            layer.removeAnimation(forKey: motionKey)
++        }
++    }
++}
++
+ struct SplashView: View {
+     var message: String?
+     var retry: (() -> Void)?
+@@ -555,13 +635,6 @@
+     @State private var pop = false
+ 
+     private var presented: Bool { reduceMotion || pop }
+-
+-    private var snowflake: some View {
+-        Image(systemName: "snowflake")
+-            .font(.system(size: 72, weight: .semibold))
+-            .foregroundStyle(brandGradient)
+-            .accessibilityHidden(true)
+-    }
+ 
+     var body: some View {
+         ZStack {
+@@ -573,9 +646,9 @@
+                                         startRadius: 0, endRadius: 300))
+                 .ignoresSafeArea()
+             VStack(spacing: 18) {
+-                snowflake
+-                    .scaleEffect(presented ? 1 : 0.4)
+-                    .rotationEffect(.degrees(presented ? 0 : -120))
++                SplashSnowflake(reduceMotion: reduceMotion)
++                    .fixedSize()
++                    .accessibilityHidden(true)
+                 Text(AppInfo.name)
+                     .font(.system(size: 36, weight: .heavy, design: .rounded))
+                     .opacity(presented ? 1 : 0)
+@@ -594,12 +667,9 @@
+                     .opacity(presented ? 1 : 0)
+             }
+         }
+-        .task(id: reduceMotion) {
+-            guard !reduceMotion, !pop else { return }
+-            // Commit the initial pose before the original, one-shot spring.
+-            try? await Task.sleep(nanoseconds: 20_000_000)
+-            guard !Task.isCancelled else { return }
+-            withAnimation(.spring(response: 0.5, dampingFraction: 0.62)) { pop = true }
++        .onAppear {
++            guard !pop else { return }
++            withAnimation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.62)) { pop = true }
+         }
+         .overlay(alignment: .bottom) {
+             if let message {

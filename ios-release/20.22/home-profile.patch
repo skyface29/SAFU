@@ -1,0 +1,90 @@
+--- a/Sources/Avatar.swift
++++ b/Sources/Avatar.swift
+@@ -12,15 +12,23 @@
+         return dir.appendingPathComponent("avatar.jpg")
+     }
+ 
+-    /// Уже загруженная картинка — чтобы не читать файл на каждой отрисовке
+-    private static var cached: (rev: Int, image: UIImage?)?
++    private actor DecodeCache {
++        private var value: (revision: Int, image: UIImage?)?
+ 
+-    static func image(rev: Int) -> UIImage? {
+-        if let c = cached, c.rev == rev { return c.image }
+-        let img = UIImage(contentsOfFile: fileURL.path)
+-        cached = (rev, img)
+-        return img
++        func load(_ revision: Int, from url: URL) -> UIImage? {
++            if let value, value.revision == revision { return value.image }
++            let original = UIImage(contentsOfFile: url.path)
++            let image = original?.preparingForDisplay() ?? original
++            value = (revision, image)
++            return image
++        }
++    }
++
++    private static let decodeCache = DecodeCache()
++    static func preparedImage(rev: Int) async -> UIImage? {
++        await decodeCache.load(rev, from: fileURL)
+     }
++    static var hasPhoto: Bool { FileManager.default.fileExists(atPath: fileURL.path) }
+ 
+     static func save(_ image: UIImage) {
+         let side = min(image.size.width, image.size.height)
+@@ -52,6 +60,7 @@
+     var size: CGFloat = 44
+     @AppStorage("avatar.rev") private var rev = 0
+     @AppStorage("user.name") private var userName = ""
++    @State private var displayedImage: UIImage?
+ 
+     private var initials: String {
+         let parts = userName.split(separator: " ").prefix(2)
+@@ -60,7 +69,7 @@
+ 
+     var body: some View {
+         ZStack {
+-            if let img = Avatar.image(rev: rev) {
++            if let img = displayedImage {
+                 Image(uiImage: img).resizable().scaledToFill()
+             } else {
+                 Circle().fill(brandGradient)
+@@ -79,13 +88,18 @@
+         .clipShape(Circle())
+         .overlay(Circle().strokeBorder(Color.white.opacity(0.18), lineWidth: 1))
+         .accessibilityLabel("Аватар")
++        .task(id: rev) {
++            let revision = rev
++            let image = await Avatar.preparedImage(rev: revision)
++            guard !Task.isCancelled, revision == rev else { return }
++            displayedImage = image
++        }
+     }
+ }
+ 
+ /// Аватар с меню: выбрать фото, сфоткаться, убрать
+ struct AvatarEditor: View {
+     var size: CGFloat = 64
+-    @AppStorage("avatar.rev") private var rev = 0
+     @State private var menu = false
+     @State private var picker = false
+     @State private var camera = false
+@@ -110,7 +124,7 @@
+         .confirmationDialog("Аватар", isPresented: $menu, titleVisibility: .visible) {
+             Button("Выбрать из фото") { picker = true }
+             Button("Сфоткаться") { camera = true }
+-            if Avatar.image(rev: rev) != nil {
++            if Avatar.hasPhoto {
+                 Button("Убрать фото", role: .destructive) { Avatar.remove() }
+             }
+         }
+--- a/Sources/ResourcesView.swift
++++ b/Sources/ResourcesView.swift
+@@ -63,7 +63,7 @@
+             AmbientBackground()
+ 
+             ScrollView(showsIndicators: false) {
+-                VStack(alignment: .leading, spacing: compact ? 14 : 24) {
++                LazyVStack(alignment: .leading, spacing: compact ? 14 : 24) {
+                     // три кнопки справа — приветствие может ужаться сильнее, чем на других экранах
+                     ScreenHeader(caption: Fmt.today(), title: greetingTitle, minScale: 0.58) {
+                         HStack(spacing: 8) {

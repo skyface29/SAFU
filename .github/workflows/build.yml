@@ -14,10 +14,11 @@ jobs:
     runs-on: macos-15
     steps:
       - uses: actions/checkout@v5
-      - name: Unpack
+      - name: Recreate iPhone 20.26 source
         run: |
-          if [ -f SAFU.zip ]; then unzip -o -q SAFU.zip; fi
-          if [ -d SAFU ]; then cp -R SAFU/. .; fi
+          set -euo pipefail
+          bash ios-release/20.26/prepare.sh "$RUNNER_TEMP/arktika-native" --assemble-only
+          cp -R "$RUNNER_TEMP/arktika-native/SAFU/." .
       - run: brew install xcodegen
       - run: xcodegen generate
       - name: Build

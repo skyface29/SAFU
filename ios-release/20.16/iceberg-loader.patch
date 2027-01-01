@@ -1,0 +1,249 @@
+--- a/Sources/STOStudioView.swift
++++ b/Sources/STOStudioView.swift
+@@ -113,7 +113,11 @@
+                     }
+                     if let message = studio.message ?? issue {
+                         Text(message).font(.footnote).foregroundStyle(.secondary)
+-                        if !studio.ready && !loading { Button("Повторить") { reload() } }
++                        if !studio.ready && !loading {
++                            Button("Повторить") { reload() }
++                                .accessibilityIdentifier("iceberg.retry")
++                            Link("Открыть в браузере", destination: STOFormatterWeb.start)
++                        }
+                     }
+                 }
+                 .padding(14).glass(18)
+@@ -159,7 +163,7 @@
+                     Button { advanced = true } label: {
+                         Label("Титульный лист и дополнительные настройки", systemImage: "slider.horizontal.3")
+                     }
+-                    .disabled(loading || studio.busy)
++                    .disabled(loading || studio.busy || !studio.ready)
+                     .font(.footnote)
+                 }
+             }
+@@ -197,6 +201,7 @@
+ 
+     func reset() {
+         generation = UUID()
++        web = nil
+         ready = false; busy = false; message = nil
+         name = ""; kind = ""; kinds = []; previewText = ""; hasResult = false
+     }
+@@ -214,15 +219,16 @@
+         }
+     }
+ 
+-    func attach(_ web: WKWebView) {
++    func probe(_ web: WKWebView) async -> Bool {
+         self.web = web
+         let token = generation
+-        Task {
+-            let probe = try? await run("return typeof stoPick === 'function' && typeof stoRun === 'function' && typeof setKind === 'function' && typeof payLocked === 'function';")
+-            guard generation == token else { return }
+-            ready = probe as? Bool == true
+-            if !ready { message = "Движок не готов. Перезагрузи Айсберг или открой расширенный режим." }
+-        }
++        let result = try? await run("""
++            return typeof stoPick === 'function' && typeof stoRun === 'function' &&
++                   typeof setKind === 'function' && typeof payLocked === 'function' &&
++                   typeof STO === 'object' && typeof Formatter === 'object' &&
++                   typeof WorkKinds === 'object' && !!document.getElementById('stoFile');
++            """)
++        return generation == token && result as? Bool == true
+     }
+ 
+     func pick(_ url: URL) async {
+@@ -452,7 +458,7 @@
+         web.navigationDelegate = context.coordinator
+         web.uiDelegate = context.coordinator
+         web.allowsBackForwardNavigationGestures = false
+-        context.coordinator.bootstrap(web)
++        context.coordinator.load(web)
+         return web
+     }
+ 
+@@ -465,10 +471,11 @@
+     }
+ 
+     static func dismantleUIView(_ web: WKWebView, coordinator: Coordinator) {
++        coordinator.stop()
+         coordinator.printBridge.uninstall(from: web.configuration.userContentController)
+-        web.stopLoading()
+         web.navigationDelegate = nil
+         web.uiDelegate = nil
++        web.stopLoading()
+     }
+ 
+     static func trusted(_ url: URL) -> Bool {
+@@ -477,7 +484,10 @@
+     }
+ 
+     static func page(_ url: URL) -> Bool {
+-        trusted(url) && ["/antiplagiat/", "/antiplagiat/index.html"].contains(url.path)
++        // URL.path can remove the directory slash; match the encoded path
++        // and allow the same-host bare route used by the canonical redirect.
++        guard trusted(url), let path = URLComponents(url: url, resolvingAgainstBaseURL: false)?.percentEncodedPath else { return false }
++        return ["/antiplagiat", "/antiplagiat/", "/antiplagiat/index.html"].contains(path)
+     }
+ 
+     static func trustedBlob(_ url: URL) -> Bool {
+@@ -489,7 +499,11 @@
+         var owner: STOFormatterWeb
+         var seenRetry: Int
+         private var destinations: [ObjectIdentifier: URL] = [:]
+-        private var initialized = false
++        private var installedRules = false
++        private var attempt: UUID?
++        private var initialNavigation: WKNavigation?
++        private var deadline: Task<Void, Never>?
++        private var readiness: Task<Void, Never>?
+         lazy var printBridge: STOPrintBridge = {
+             let bridge = STOPrintBridge()
+             bridge.onError = { [weak self] message in self?.owner.issue = message }
+@@ -498,25 +512,72 @@
+ 
+         init(owner: STOFormatterWeb) { self.owner = owner; seenRetry = owner.retry }
+ 
+-        func bootstrap(_ web: WKWebView) {
+-            // No analytics traffic from the app. Payment/credit API is a different endpoint and stays intact.
++        func stop() {
++            deadline?.cancel()
++            readiness?.cancel()
++            deadline = nil
++            readiness = nil
++            attempt = nil
++            initialNavigation = nil
++        }
++
++        func load(_ web: WKWebView) {
++            stop()
++            web.stopLoading()
++            let token = UUID()
++            attempt = token
++            // Change bindings after the representable's update. One deadline
++            // covers rule compilation, navigation and the JavaScript handshake.
++            deadline = Task { [weak self, weak web] in
++                guard let self, let web, self.attempt == token else { return }
++                self.owner.studio.reset()
++                self.owner.loading = true
++                self.owner.issue = nil
++                self.prepare(web, token: token)
++                do { try await Task.sleep(nanoseconds: 15_000_000_000) } catch { return }
++                self.fail(web, token: token, message: "Айсберг не ответил. Проверь интернет и попробуй снова.")
++            }
++        }
++
++        private func prepare(_ web: WKWebView, token: UUID) {
++            if installedRules {
++                navigate(web, token: token)
++                return
++            }
++            // Keep the existing app-specific metrics block; fail closed if
++            // WebKit cannot install it instead of loading an unrestricted page.
+             let metricsOnly = #"[{"trigger":{"url-filter":"^https://functions\\.yandexcloud\\.net/d4e43red8p3b1m9jftnf(/|\\?|$)"},"action":{"type":"block"}}]"#
+             WKContentRuleListStore.default().compileContentRuleList(forIdentifier: "arktika-sto-no-metrics-v1", encodedContentRuleList: metricsOnly) { [weak self, weak web] rules, _ in
+                 DispatchQueue.main.async {
+-                    guard let self, let web else { return }
+-                    if let rules { web.configuration.userContentController.add(rules) }
+-                    self.initialized = true
+-                    self.load(web)
++                    guard let self, let web, self.attempt == token else { return }
++                    guard let rules else {
++                        self.fail(web, token: token, message: "Не удалось подготовить Айсберг. Попробуй снова.")
++                        return
++                    }
++                    web.configuration.userContentController.add(rules)
++                    self.installedRules = true
++                    self.navigate(web, token: token)
+                 }
+             }
+         }
+ 
+-        func load(_ web: WKWebView) {
+-            guard initialized else { return }
+-            DispatchQueue.main.async { [weak self] in self?.owner.issue = nil; self?.owner.loading = true }
+-            web.load(URLRequest(url: STOFormatterWeb.start, cachePolicy: .useProtocolCachePolicy, timeoutInterval: 35))
++        private func navigate(_ web: WKWebView, token: UUID) {
++            guard attempt == token else { return }
++            initialNavigation = web.load(URLRequest(url: STOFormatterWeb.start, cachePolicy: seenRetry == 0 ? .useProtocolCachePolicy : .reloadIgnoringLocalCacheData, timeoutInterval: 12))
++            if initialNavigation == nil {
++                fail(web, token: token, message: "Не удалось открыть Айсберг. Проверь интернет.")
++            }
+         }
+ 
++        private func fail(_ web: WKWebView, token: UUID, message: String) {
++            guard attempt == token else { return }
++            stop()
++            web.stopLoading()
++            owner.studio.reset()
++            owner.issue = message
++            owner.loading = false
++        }
++
+         func webView(_ web: WKWebView, decidePolicyFor action: WKNavigationAction,
+                      decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+             guard let url = action.request.url else { decisionHandler(.cancel); return }
+@@ -535,6 +596,10 @@
+                 return
+             }
+             decisionHandler(.cancel)
++            if action.targetFrame?.isMainFrame == true, let token = attempt {
++                fail(web, token: token, message: "Айсберг перенаправил на другую страницу. Попробуй снова или открой сайт.")
++                return
++            }
+             if sourceMain && url.scheme == "https" && action.navigationType == .linkActivated {
+                 UIApplication.shared.open(url)
+             } else if sourceMain && url.scheme == "https" {
+@@ -543,23 +608,39 @@
+         }
+ 
+         func webView(_ web: WKWebView, didFinish navigation: WKNavigation!) {
+-            owner.loading = false
+-            owner.studio.attach(web)
++            guard let token = attempt, let tracked = initialNavigation, navigation === tracked else { return }
++            readiness = Task { [weak self, weak web] in
++                guard let self, let web else { return }
++                let ready = await self.owner.studio.probe(web)
++                guard self.attempt == token else { return }
++                if ready {
++                    self.stop()
++                    self.owner.studio.ready = true
++                    self.owner.loading = false
++                } else {
++                    self.fail(web, token: token, message: "Движок Айсберга не загрузился. Повтори или открой сайт.")
++                }
++            }
+         }
+ 
+-        func webView(_ web: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(error) }
+-        func webView(_ web: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(error) }
++        func webView(_ web: WKWebView, didFail navigation: WKNavigation!, withError error: Error) { failed(web, navigation: navigation) }
++        func webView(_ web: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) { failed(web, navigation: navigation) }
+         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+-            owner.loading = false
+-            owner.studio.reset()
+-            owner.issue = "iPhone выгрузил страницу. Открой её снова и выбери файл."
++            let message = "iPhone выгрузил страницу. Открой её снова и выбери файл."
++            if let token = attempt {
++                fail(webView, token: token, message: message)
++            } else {
++                owner.studio.reset()
++                owner.issue = message
++                owner.loading = false
++            }
+         }
+ 
+-        private func failed(_ error: Error) {
+-            let e = error as NSError
+-            if e.code == NSURLErrorCancelled || (e.domain == "WebKitErrorDomain" && [102, 204].contains(e.code)) { return }
+-            owner.loading = false
+-            owner.issue = "Не удалось открыть Айсберг. Проверь интернет."
++        private func failed(_ web: WKWebView, navigation: WKNavigation?) {
++            // Stale callbacks from a stopped attempt or from advanced mode
++            // must not change the active load or hide its error controls.
++            guard let token = attempt, let tracked = initialNavigation, navigation === tracked else { return }
++            fail(web, token: token, message: "Не удалось открыть Айсберг. Проверь интернет.")
+         }
+ 
+         func webView(_ web: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) {

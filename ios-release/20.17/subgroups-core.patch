@@ -1,0 +1,233 @@
+--- a/Shared/Schedule.swift
++++ b/Shared/Schedule.swift
+@@ -71,6 +71,25 @@
+     /// Мой преподаватель по предмету (для подгрупп): «Иностранный язык» → «Астахова»
+     var teacherPrefs: [String: String] = ScheduleData.defaultTeacherPrefs
+ 
++    // Explicit choices are never inferred from old default teachers or from feed order.
++    var subgroupMode: SubgroupDisplayMode = .showAll
++    private var subgroupChoicesByGroup: [String: [String: String]] = [:]
++
++    private var subgroupScope: String { "\(ruzInstitution):" + Subgroups.key(ruzGroupNumber.isEmpty ? ruzGroupID : ruzGroupNumber) }
++
++    func subgroupChoice(for subject: String) -> String? {
++        subgroupChoicesByGroup[subgroupScope]?[Subgroups.key(subject)]
++    }
++
++    mutating func setSubgroupChoice(_ teacher: String?, for subject: String) {
++        let subjectKey = Subgroups.key(subject)
++        guard usesRuz, !subjectKey.isEmpty else { return }
++        var choices = subgroupChoicesByGroup[subgroupScope] ?? [:]
++        let value = teacher?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
++        choices[subjectKey] = Subgroups.key(value).isEmpty ? nil : value
++        subgroupChoicesByGroup[subgroupScope] = choices.isEmpty ? nil : choices
++    }
++
+     static let defaultTeacherPrefs: [String: String] = [
+         "Иностранный язык": "Астахова",
+         "Цифровая культура": "Патронова"
+@@ -109,7 +128,7 @@
+     enum CodingKeys: String, CodingKey {
+         case lessons, buildings, semesterStart, history
+         case source, ruzGroupNumber, ruzInstitution, ruzGroupID, ruzEvents, lastSync, syncInfo
+-        case teacherPrefs
++        case teacherPrefs, subgroupMode, subgroupChoicesByGroup
+     }
+ 
+     // Старые сохранения (без архива) тоже читаются
+@@ -127,6 +146,8 @@
+         lastSync = try c.decodeIfPresent(Date.self, forKey: .lastSync)
+         syncInfo = try c.decodeIfPresent(String.self, forKey: .syncInfo) ?? ""
+         teacherPrefs = try c.decodeIfPresent([String: String].self, forKey: .teacherPrefs) ?? ScheduleData.defaultTeacherPrefs
++        subgroupMode = (try? c.decodeIfPresent(SubgroupDisplayMode.self, forKey: .subgroupMode)) ?? .showAll
++        subgroupChoicesByGroup = (try? c.decodeIfPresent([String: [String: String]].self, forKey: .subgroupChoicesByGroup)) ?? [:]
+     }
+ 
+     /// Вливаем свежие пары из РУЗ.
+@@ -310,11 +331,25 @@
+         ScheduleCache.shared.slots(on: Calendar.current.startOfDay(for: day), data: data)
+     }
+ 
+-    static func computeSlots(on day: Date, data: ScheduleData) -> [LessonSlot] {
++    static func subgroupRows(on day: Date, data: ScheduleData) -> [SubgroupRow] {
++        let dayStart = Calendar.current.startOfDay(for: day)
++        if !data.usesRuz {
++            return slots(on: dayStart, data: data).map { SubgroupRow(slot: $0, state: .ordinary, choices: []) }
++        }
++        let raw = ScheduleCache.shared.rawSlots(on: dayStart, data: data)
++        let roster = ScheduleCache.shared.subgroupRoster(for: data)
++        return Subgroups.rows(raw, roster: roster, choice: data.subgroupChoice(for:))
++    }
++
++    static func activitySlots(on day: Date, data: ScheduleData) -> [LessonSlot] {
++        Subgroups.personal(subgroupRows(on: day, data: data))
++    }
++
++    static func computeSlots(on day: Date, data: ScheduleData, includeAllSubgroups: Bool = false) -> [LessonSlot] {
+         if data.usesRuz {
+             let cal = Calendar.current
+             let dayStart = cal.startOfDay(for: day)
+-            return ScheduleCache.shared.ruzEvents(on: dayStart, data: data)
++            let slots = ScheduleCache.shared.ruzEvents(on: dayStart, data: data)
+                 .compactMap { raw -> RuzEvent? in
+                     // старые сохранённые пары тоже чистим от «Ссылка на курс…»
+                     var e = raw
+@@ -329,14 +364,14 @@
+                     // коды корпусов РУЗ («А-НСД17/1405») → аудитория + нормальный адрес
+                     let loc = AddressFormat.decode(room: e.room, address: e.address, buildings: data.buildings)
+                     var teacher = e.teacher
+-                    if teacher.isEmpty, let pref = data.teacherPref(for: e.subject) { teacher = pref }
++                    if !includeAllSubgroups, teacher.isEmpty, let pref = data.teacherPref(for: e.subject) { teacher = pref }
+                     return LessonSlot(lesson: Lesson(subject: e.subject, kind: e.kind,
+                                                      weekday: weekday(of: e.start), pair: Bells.pair(for: e.start),
+                                                      room: loc.room, building: loc.address, teacher: teacher),
+                                       start: e.start, end: e.end, address: loc.address, note: e.note,
+                                       displayPair: Mirror.mirrorOnly(data.ruzInstitution) ? nil : Bells.confirmedPair(for: e.start))
+                 }
+-                .filterMySubgroup(data)
++            return includeAllSubgroups ? slots : slots.filterMySubgroup(data)
+         }
+         let wd = weekday(of: day)
+         guard wd <= 6 else { return [] }
+@@ -460,6 +495,8 @@
+     private let lock = NSRecursiveLock()
+     private var token: Int?
+     private var days: [Date: [LessonSlot]] = [:]
++    private var rawDays: [Date: [LessonSlot]] = [:]
++    private var subgroupNames: [String: [String: String]]?
+     /// Готовые диапазоны «с такого-то дня на N дней» — экраны просят их на каждой отрисовке
+     private var ranges: [String: [LessonSlot]] = [:]
+     private var dayIndex: [Date: [RuzEvent]]?
+@@ -515,6 +552,8 @@
+         if t != token {
+             token = t
+             days.removeAll(keepingCapacity: true)
++            rawDays.removeAll(keepingCapacity: true)
++            subgroupNames = nil
+             ranges.removeAll()
+             dayIndex = nil
+             teachMemo.removeAll()
+@@ -548,6 +587,28 @@
+         return result
+     }
+ 
++    func rawSlots(on dayStart: Date, data: ScheduleData) -> [LessonSlot] {
++        lock.lock(); defer { lock.unlock() }
++        sync(data)
++        if let hit = rawDays[dayStart] { return hit }
++        let result = ScheduleEngine.computeSlots(on: dayStart, data: data, includeAllSubgroups: true)
++        if rawDays.count > 160 { rawDays.removeAll(keepingCapacity: true) }
++        rawDays[dayStart] = result
++        return result
++    }
++
++    func subgroupRoster(for data: ScheduleData) -> [String: [String: String]] {
++        lock.lock(); defer { lock.unlock() }
++        sync(data)
++        if let subgroupNames { return subgroupNames }
++        let cutoff = WeekKey.monday(of: data.semesterStart)
++        let roster = Subgroups.roster(data.ruzEvents.lazy.filter { $0.start >= cutoff }.map {
++            (subject: self.clean($0.subject).subject, kind: $0.kind, teacher: $0.teacher, start: $0.start)
++        })
++        subgroupNames = roster
++        return roster
++    }
++
+     func ruzEvents(on dayStart: Date, data: ScheduleData) -> [RuzEvent] {
+         lock.lock(); defer { lock.unlock() }
+         if dayIndex == nil {
+--- /dev/null
++++ b/Shared/Subgroups.swift
+@@ -0,0 +1,92 @@
++import Foundation
++
++enum SubgroupDisplayMode: String, Codable, CaseIterable {
++    case onlyMine, showAll
++}
++
++struct SubgroupRow {
++    enum State: Equatable { case ordinary, unselected, mine, other }
++    let slot: LessonSlot
++    let state: State
++    let choices: [String]
++}
++
++enum Subgroups {
++    private struct SlotKey: Hashable {
++        let subject: String
++        let start: Date
++    }
++
++    // Ignore spacing and punctuation in initials, not surnames or initials.
++    static func key(_ value: String) -> String {
++        value.lowercased().replacingOccurrences(of: "ё", with: "е")
++            .unicodeScalars.filter { CharacterSet.alphanumerics.contains($0) }
++            .map { String($0) }.joined()
++    }
++
++    static func isLecture(_ kind: String) -> Bool { key(kind).hasPrefix("лекц") }
++
++    static func roster<S: Sequence>(_ events: S) -> [String: [String: String]]
++    where S.Element == (subject: String, kind: String, teacher: String, start: Date) {
++        var simultaneous: [SlotKey: [String: String]] = [:]
++        for event in events where !isLecture(event.kind) {
++            let subject = key(event.subject), teacher = key(event.teacher)
++            guard !subject.isEmpty, !teacher.isEmpty else { continue }
++            simultaneous[SlotKey(subject: subject, start: event.start), default: [:]][teacher] = event.teacher
++        }
++        var names: [String: [String: String]] = [:]
++        for (slot, teachers) in simultaneous where teachers.count > 1 {
++            names[slot.subject, default: [:]].merge(teachers) { existing, _ in existing }
++        }
++        return names
++    }
++
++    static func rows(_ slots: [LessonSlot], roster: [String: [String: String]],
++                     choice: (String) -> String?) -> [SubgroupRow] {
++        var local: [SlotKey: [String: String]] = [:]
++        var places: [SlotKey: Set<String>] = [:]
++        for slot in slots where !isLecture(slot.lesson.kind) {
++            let id = SlotKey(subject: key(slot.lesson.subject), start: slot.start)
++            let teacher = key(slot.lesson.teacher)
++            if !teacher.isEmpty { local[id, default: [:]][teacher] = slot.lesson.teacher }
++            places[id, default: []].insert(teacher + "|" + key(slot.lesson.room) + "|" + key(slot.address))
++        }
++        return slots.map { slot in
++            let id = SlotKey(subject: key(slot.lesson.subject), start: slot.start)
++            let names = local[id] ?? [:]
++            let known = roster[id.subject] ?? [:]
++            let saved = choice(slot.lesson.subject).map(key)
++            let possible = (places[id]?.count ?? 0) > 1 || !known.isEmpty || saved != nil
++            guard possible, !isLecture(slot.lesson.kind), !id.subject.isEmpty else {
++                return SubgroupRow(slot: slot, state: .ordinary, choices: [])
++            }
++            let candidates = names.count > 1 ? names : known.merging(names) { _, latest in latest }
++            let choices = candidates.values.sorted { $0.localizedStandardCompare($1) == .orderedAscending }
++            let teacher = key(slot.lesson.teacher)
++            let state: SubgroupRow.State
++            if let saved { state = !teacher.isEmpty && teacher == saved ? .mine : .other }
++            else { state = .unselected }
++            return SubgroupRow(slot: slot, state: state, choices: choices)
++        }
++    }
++
++    static func personal(_ rows: [SubgroupRow]) -> [LessonSlot] {
++        // If a confirmed teacher still has two different rooms for the same pair,
++        // never guess which room belongs to the student.
++        var mine: [SlotKey: Set<String>] = [:]
++        for row in rows where row.state == .mine {
++            let slot = row.slot
++            let id = SlotKey(subject: key(slot.lesson.subject), start: slot.start)
++            mine[id, default: []].insert(key(slot.lesson.room) + "|" + key(slot.address))
++        }
++        var emitted = Set<SlotKey>()
++        return rows.compactMap { row -> LessonSlot? in
++            let slot = row.slot
++            if row.state == .ordinary { return slot }
++            if row.state != .mine { return nil }
++            let id = SlotKey(subject: key(slot.lesson.subject), start: slot.start)
++            guard mine[id]?.count == 1, emitted.insert(id).inserted else { return nil }
++            return slot
++        }
++    }
++}

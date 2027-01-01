@@ -1,0 +1,61 @@
+--- a/Sources/ScheduleView.swift
++++ b/Sources/ScheduleView.swift
+@@ -762,8 +762,21 @@
+         if block.hasSubgroupDeck {
+             let expanded = expandedSubgroups.contains(block.id)
+             VStack(spacing: 8) {
+-                subgroupCover(block, expanded: expanded)
+-                    .zIndex(2)
++                VStack(spacing: 0) {
++                    subgroupCover(block, expanded: expanded)
++                    if !expanded {
++                        // This strip is laid out beneath the complete card, not painted behind its text.
++                        ZStack(alignment: .top) {
++                            subgroupDeckEdge(inset: 20, height: 9)
++                            subgroupDeckEdge(inset: 11, height: 5)
++                        }
++                        .clipped()
++                        .allowsHitTesting(false)
++                        .accessibilityHidden(true)
++                        .transition(reduceMotion ? .identity : .opacity)
++                    }
++                }
++                .zIndex(2)
+                 if expanded {
+                     ForEach(block.deckRows.enumerated().map { DeckAlternative(ordinal: $0.offset,
+                                                                               slot: $0.element.slot,
+@@ -810,21 +823,10 @@
+         .accessibilityValue(expanded ? "Развёрнуто" : "Свёрнуто")
+         .accessibilityHint(expanded ? "Свернуть подгруппы" : "Показать подгруппы")
+         .accessibilityIdentifier("schedule.subgroups.deck")
+-        .background(alignment: .bottom) {
+-            if !expanded {
+-                ZStack(alignment: .bottom) {
+-                    subgroupLayer(inset: 20, drop: 9)
+-                    subgroupLayer(inset: 11, drop: 5)
+-                }
+-                .allowsHitTesting(false)
+-                .accessibilityHidden(true)
+-                .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: -5)))
+-            }
+-        }
+-        .padding(.bottom, expanded ? 0 : 9)
++
+     }
+ 
+-    private func subgroupLayer(inset: CGFloat, drop: CGFloat) -> some View {
++    private func subgroupDeckEdge(inset: CGFloat, height: CGFloat) -> some View {
+         RoundedRectangle(cornerRadius: 16, style: .continuous)
+             .fill(Color(uiColor: .secondarySystemGroupedBackground))
+             .overlay {
+@@ -832,8 +834,9 @@
+                     .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+             }
+             .frame(height: 32)
++            .frame(height: height, alignment: .bottom)
++            .clipped()
+             .padding(.horizontal, inset)
+-            .offset(y: drop)
+     }
+ 
+     private func subgroupCardTransition(_ ordinal: Int) -> AnyTransition {
